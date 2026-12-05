@@ -1,0 +1,140 @@
+"""Colour roles and Qt styles for the iruixos dashboard themes."""
+from dataclasses import dataclass, replace
+
+# These are the original LinkWatch accents from the iruixos Plasma colour schemes.
+ACCENTS = {'Pink': ('#ff99cb', '#f527a5'), 'Coral': ('#ff9bad', '#fb4a79'),
+           'Tangerine': ('#ffb382', '#ff923e')}
+
+
+@dataclass(frozen=True)
+class Palette:
+    bg: str
+    panel: str
+    card: str
+    border: str
+    fg: str
+    muted: str
+    good: str
+    warn: str
+    bad: str
+    accent: str
+    selected: str
+    tx: str
+    brand: tuple[str, str, str]
+    cube_inside: str
+
+
+_PALETTES = {
+    'Dark': Palette(
+        bg='#141116', panel='#211c23', card='#322a33', border='#473b49',
+        fg='#f9f6fa', muted='#b2a8b6', good='#94dbac', warn='#ffae79', bad='#ff898d',
+        accent=ACCENTS['Pink'][0], selected=ACCENTS['Pink'][1], tx='#94dbac',
+        brand=('#f527a5', '#fb4a79', '#ff923e'), cube_inside='#843451'),
+    'Retro Terminal': Palette(
+        bg='#011a0f', panel='#06271a', card='#103a28', border='#57856a',
+        fg='#befbd3', muted='#80b896', good='#8af9b5', warn='#ffdc93', bad='#ff9b88',
+        accent='#00e882', selected='#00c86d', tx='#ffdc93',
+        brand=('#00c86d', '#00e882', '#8af9b5'), cube_inside='#009146'),
+    'Aero': Palette(
+        bg='#10364e', panel='#1a435a', card='#285a73', border='#7399af',
+        fg='#f6fcff', muted='#c9e0eb', good='#c1f5ae', warn='#ffe6a6', bad='#ffb8b6',
+        accent='#abedff', selected='#79dbff', tx='#bff195',
+        brand=('#79dbff', '#8be4dc', '#bff195'), cube_inside='#3585a9'),
+    'Vapourwave': Palette(
+        bg='#160f2c', panel='#251941', card='#362553', border='#82729f',
+        fg='#faf4ff', muted='#bfb2db', good='#85f4cf', warn='#ffd39f', bad='#ff9fae',
+        accent='#ff9ce3', selected='#b398ff', tx='#56eee8',
+        brand=('#ff71d8', '#b398ff', '#56eee8'), cube_inside='#8357bb'),
+}
+THEME_NAMES = tuple(_PALETTES)
+
+
+def appearance(theme: str, accent: str) -> Palette:
+    palette = _PALETTES[theme]
+    if theme == 'Dark':
+        ink, highlight = ACCENTS[accent]
+        return replace(palette, accent=ink, selected=highlight)
+    return palette
+
+
+def stylesheet(theme: str, p: Palette) -> str:
+    base = f"""
+    QWidget {{ background: {p.panel}; color: {p.fg}; font-size: 13px;
+        selection-background-color: {p.selected}; selection-color: {p.bg}; }}
+    QMainWindow, QWidget#body {{ background: {p.bg}; }}
+    QLabel {{ background: transparent; }}
+    QLabel[role="muted"] {{ color: {p.muted}; font-size: 12px; }}
+    QLabel[role="section"] {{ color: {p.accent}; font-size: 12px; font-weight: 650; }}
+    QLabel[role="value"] {{ font-size: 25px; font-weight: 650; }}
+    QLabel#reviewNote {{ background: {p.card}; color: {p.accent};
+        border: 1px solid {p.accent}; border-radius: 12px; padding: 11px; }}
+    QCheckBox {{ spacing: 6px; }}
+    QCheckBox::indicator {{ width: 15px; height: 15px; }}
+    QCheckBox::indicator:unchecked {{ width: 13px; height: 13px; border: 1px solid {p.muted};
+        border-radius: 2px; background: {p.bg}; }}
+    QCheckBox::indicator:unchecked:hover, QCheckBox::indicator:unchecked:focus {{
+        border-color: {p.accent}; background: {p.card}; }}
+    QCheckBox:hover, QCheckBox:focus {{ color: {p.accent}; }}
+    QFrame#panel {{ background: {p.panel}; border: 1px solid {p.border}; border-radius: 12px; }}
+    QFrame#metric {{ background: {p.card}; border: 1px solid {p.border}; border-radius: 10px; }}
+    QFrame#metric QLabel {{ background: transparent; }}
+    QPushButton, QComboBox, QSpinBox, QLineEdit {{ background: {p.card}; color: {p.fg};
+        border: 1px solid {p.border}; border-radius: 7px; padding: 7px 10px; }}
+    QPushButton:hover, QPushButton:focus, QComboBox:hover, QComboBox:focus,
+    QLineEdit:focus, QSpinBox:focus {{ border-color: {p.accent}; }}
+    QPushButton:pressed {{ background: {p.border}; }}
+    QPushButton:disabled, QCheckBox:disabled, QComboBox:disabled, QSpinBox:disabled {{ color: {p.muted}; }}
+    QComboBox QAbstractItemView {{ background: {p.card}; color: {p.fg}; }}
+    QTableWidget {{ background: {p.bg}; alternate-background-color: {p.panel}; color: {p.fg};
+        border: 1px solid {p.border}; border-radius: 8px; gridline-color: {p.border}; }}
+    QHeaderView::section {{ background: {p.card}; color: {p.muted}; border: 0;
+        border-bottom: 1px solid {p.border}; padding: 8px 7px; font-weight: 600; }}
+    QPlainTextEdit {{ background: {p.bg}; border: 1px solid {p.border}; border-radius: 7px;
+        color: {p.muted}; padding: 7px; font-family: monospace; font-size: 12px; }}
+    QTabWidget::pane {{ border: 1px solid {p.border}; border-radius: 7px; }}
+    QTabBar::tab {{ background: {p.panel}; padding: 8px 17px; color: {p.muted}; }}
+    QTabBar::tab:selected {{ color: {p.accent}; background: {p.card}; border-bottom: 2px solid {p.selected}; }}
+    QMenu {{ background: {p.card}; color: {p.fg}; border: 1px solid {p.border}; padding: 5px; }}
+    QMenu::item {{ padding: 7px 23px; }} QMenu::item:selected {{ background: {p.selected}; color: {p.bg}; }}
+    QToolTip {{ background: {p.card}; color: {p.fg}; border: 1px solid {p.border}; }}
+    QScrollBar:vertical {{ background: {p.bg}; width: 10px; margin: 1px; }}
+    QScrollBar::handle:vertical {{ background: {p.border}; border-radius: 4px; min-height: 24px; }}
+    QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
+    """
+    return base + _EXTRA_STYLES.get(theme, '')
+
+
+_EXTRA_STYLES = {
+    'Retro Terminal': """
+        QWidget { font-family: "IBM Plex Mono", "Cascadia Mono", "Liberation Mono", monospace; }
+        QFrame#panel, QFrame#metric, QLabel#reviewNote, QPushButton, QComboBox, QSpinBox,
+        QLineEdit, QPlainTextEdit, QTableWidget, QTabWidget::pane, QScrollBar::handle:vertical {
+            border-radius: 0; }
+        QTabBar::tab:selected { background: #00c86d; color: #011a0f; }
+    """,
+    'Aero': """
+        QWidget#body { background: qlineargradient(x1:0,y1:0,x2:1,y2:1,
+            stop:0 #184862, stop:.6 #10364e, stop:1 #195157); }
+        QFrame#metric { border-color: #84abbe; border-radius: 7px;
+            background: qlineargradient(x1:0,y1:0,x2:0,y2:1,
+            stop:0 #366880, stop:.47 #285a73, stop:.5 #23516a, stop:1 #214861); }
+        QPushButton, QComboBox, QSpinBox, QLineEdit { color: #102f44; border-color: #648396;
+            border-radius: 4px; background: qlineargradient(x1:0,y1:0,x2:0,y2:1,
+            stop:0 #fcfeff, stop:.48 #e2eef6, stop:.5 #bfd7e6, stop:1 #e3f2fa); }
+        QLineEdit, QSpinBox { background: #f4faff; }
+        QLineEdit { placeholder-text-color: #526e7d; }
+        QComboBox QAbstractItemView { background: #f4faff; color: #163448;
+            selection-background-color: #24658c; selection-color: white; }
+        QPushButton:hover, QComboBox:hover { background: #d6edfa; border-color: #2482af; }
+        QPushButton:focus, QComboBox:focus, QLineEdit:focus, QSpinBox:focus { border-color: #06476e; }
+        QPushButton:pressed { background: #b7d7ea; }
+        QPushButton:disabled, QComboBox:disabled, QSpinBox:disabled { background: #dce6ec; color: #596d79; }
+    """,
+    'Vapourwave': """
+        QWidget#body { background: qlineargradient(x1:0,y1:0,x2:1,y2:1,
+            stop:0 #160f2c, stop:.55 #271534, stop:1 #18253b); }
+        QFrame#metric { background: qlineargradient(x1:0,y1:0,x2:1,y2:1,
+            stop:0 #40234f, stop:.55 #362553, stop:1 #25334c); }
+        QTabBar::tab:selected { border-bottom-color: #56eee8; }
+    """,
+}

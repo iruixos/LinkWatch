@@ -1,0 +1,712 @@
+"""Read-only Linux interface observation and persistent event handling.
+
+No Qt dependency, root access, network probes, or network configuration changes.
+"""
+from __future__ import annotations
+
+import csv
+import json
+import os
+import re
+import sqlite3
+import tempfile
+import time
+from bisect import bisect_left
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from itertools import groupby
+from operator import itemgetter
+from pathlib import Path
+from typing import TYPE_CHECKING, Iterable
+
+from .appearance import ACCENTS, THEME_NAMES
+
+if TYPE_CHECKING:
+    from .neighbors import NeighborSnapshot
+
+VERSION = '1.0.0'
+APP = 'iruixos LinkWatch'
+SYS_NET = Path('/sys/class/net')
+SYS_MODULE = Path('/sys/module')
+BOOT_ID = Path('/proc/sys/kernel/random/boot_id')
+ERROR_COUNTERS = ('rx_errors', 'tx_errors', 'rx_crc_errors', 'rx_frame_errors',
+                  'rx_length_errors', 'rx_fifo_errors', 'rx_missed_errors',
+                  'tx_carrier_errors', 'tx_aborted_errors', 'tx_fifo_errors',
+                  'tx_heartbeat_errors', 'tx_window_errors', 'collisions')
+DROP_COUNTERS = ('rx_dropped', 'tx_dropped')
+CARRIER_COUNTERS = ('carrier_changes', 'carrier_up_count', 'carrier_down_count')
+TRAFFIC_COUNTERS = ('rx_bytes', 'tx_bytes', 'rx_packets', 'tx_packets')
+
+
+def xdg(env: str, default: str) -> Path:
+    value = os.environ.get(env)
+    return Path(value).expanduser() if value and Path(value).is_absolute() else Path.home() / default
+
+
+def config_dir() -> Path:
+    return xdg('XDG_CONFIG_HOME', '.config') / 'iruixos-linkwatch'
+
+
+def state_dir() -> Path:
+    return xdg('XDG_STATE_HOME', '.local/state') / 'iruixos-linkwatch'
+
+
+def boot_id() -> str:
+    return BOOT_ID.read_text().strip().replace('-', '')
+
+
+def read_text(path: Path) -> str | None:
+    try:
+        return path.read_text().strip()
+    except (OSError, UnicodeError):
+        return None
+
+
+def number(path: Path, base: int = 10) -> int | None:
+    try:
+        return int(read_text(path) or '', base)
+    except ValueError:
+        return None
+
+
+def list_adapters(root: Path = SYS_NET) -> list[str]:
+    try:
+        # Hardware interfaces first; keep virtual devices available as well.
+        return sorted((p.name for p in root.iterdir() if p.name != 'lo'),
+                      key=lambda n: (not (root / n / 'device').exists(), n))
+    except OSError:
+        return []
+
+
+def valid_iface(name: str) -> bool:
+    # Linux interface names are <= 15 bytes and cannot contain a slash or colon.
+    return bool(name and name not in {'.', '..'} and len(name.encode()) <= 15
+                and not any(c.isspace() or c in '/:\x00' for c in name))
+
+
+@dataclass(frozen=True)
+class Settings:
+    interface: str = 'enp6s0'
+    expected_speed: int = 10000
+    interval: int = 2
+    theme: str = 'Dark'
+    notifications: bool = True
+    log_drops: bool = False
+    exclude_firewall: bool = True
+    journal_exclusions: tuple[str, ...] = ()
+    hardware_interval: int = 30
+    auto_select: bool = True
+    auto_speed: bool = True
+    adapter_id: str = ''
+    speed_profiles: dict[str, tuple[int, bool]] = field(default_factory=dict)
+    aliases: dict[str, str] = field(default_factory=dict)
+    reviewed_inventory: str = ''
+    reviewed_adapter: str = ''
+    legacy_speed: bool = False
+    accent: str = 'Pink'
+    traffic_view: str = 'overlay'
+
+    def __post_init__(self):
+        if self.traffic_view not in ('overlay', 'tabs'):
+            raise ValueError('Unknown live traffic view.')
+        if not isinstance(self.accent, str) or self.accent not in ACCENTS:
+            raise ValueError('Unknown Dark theme accent.')
+        # Up through 1.2 the theme field held a Dark accent, including in
+        # positional constructors. Normalize both those callers and old JSON.
+        if isinstance(self.theme, str) and self.theme in ACCENTS:
+            object.__setattr__(self, 'accent', self.theme)
+            object.__setattr__(self, 'theme', 'Dark')
+        elif self.theme not in THEME_NAMES:
+            raise ValueError('Unknown appearance theme.')
+
+    @classmethod
+    def load(cls, path: Path | None = None) -> 'Settings':
+        path = path or config_dir() / 'settings.json'
+        if not path.exists():
+            adapters = list_adapters()
+            return cls(interface='enp6s0' if 'enp6s0' in adapters or not adapters else adapters[0], expected_speed=0)
+        data = json.loads(path.read_text())
+        if not isinstance(data, dict):
+            raise ValueError('Settings must be a JSON object.')
+        defaults = cls()
+        name = data.get('interface', defaults.interface)
+        speed = data.get('expected_speed', 0)
+        interval = data.get('interval', defaults.interval)
+        theme = data.get('theme', defaults.theme)
+        notifications = data.get('notifications', defaults.notifications)
+        log_drops = data.get('log_drops', defaults.log_drops)
+        if not isinstance(name, str) or not valid_iface(name):
+            raise ValueError('Invalid network interface in settings.')
+        if type(speed) is not int or not 0 <= speed <= 1000000:
+            raise ValueError('Expected speed must be 0–1000000 Mbps.')
+        if type(interval) is not int or not 1 <= interval <= 60:
+            raise ValueError('Sampling interval must be 1–60 seconds.')
+        if type(notifications) is not bool or type(log_drops) is not bool:
+            raise ValueError('Invalid boolean setting.')
+        exclude = data.get('exclude_firewall', True)
+        exclusions = data.get('journal_exclusions', [])
+        hw = data.get('hardware_interval', 30)
+        if type(exclude) is not bool or not isinstance(exclusions, list) or len(exclusions) > 50 or any(not isinstance(x, str) or not x.strip() or len(x) > 200 for x in exclusions):
+            raise ValueError('Invalid journal exclusions.')
+        if type(hw) is not int or not 10 <= hw <= 300:
+            raise ValueError('Hardware interval must be 10–300 seconds.')
+        # Older releases stored a single explicit threshold. Preserve it for
+        # their previously selected interface, and prompt for review on upgrade.
+        legacy = 'auto_speed' not in data and 'expected_speed' in data
+        auto_select = data.get('auto_select', True)
+        auto_speed = data.get('auto_speed', not legacy)
+        adapter_id = data.get('adapter_id', '')
+        reviewed_inventory = data.get('reviewed_inventory', '')
+        reviewed_adapter = data.get('reviewed_adapter', '')
+        legacy = data.get('legacy_speed', legacy)
+        if any(type(v) is not bool for v in (auto_select, auto_speed, legacy)) or any(not isinstance(v, str) or len(v)>200 for v in (adapter_id, reviewed_inventory, reviewed_adapter)):
+            raise ValueError('Invalid adapter discovery preferences.')
+        raw_profiles = data.get('speed_profiles', {})
+        aliases = data.get('aliases', {})
+        if not isinstance(raw_profiles, dict) or len(raw_profiles)>1000 or any(not isinstance(k,str) or len(k)>200 or not isinstance(v,list) or len(v)!=2 or type(v[0]) is not int or not 0<=v[0]<=1000000 or type(v[1]) is not bool for k,v in raw_profiles.items()):
+            raise ValueError('Invalid saved adapter speed profiles.')
+        if not isinstance(aliases,dict) or len(aliases)>1000 or any(not isinstance(k,str) or len(k)>200 or not isinstance(v,str) or len(v)>100 or any(c in v for c in '\r\n\x00') for k,v in aliases.items()):
+            raise ValueError('Invalid adapter aliases.')
+        return cls(name, speed, interval, theme, notifications, log_drops, exclude, tuple(exclusions), hw,
+                   auto_select, auto_speed, adapter_id, {k:tuple(v) for k,v in raw_profiles.items()}, aliases,
+                   reviewed_inventory, reviewed_adapter, legacy, accent=data.get('accent', defaults.accent),
+                   traffic_view=data.get('traffic_view', defaults.traffic_view))
+
+    def save(self, path: Path | None = None) -> None:
+        path = path or config_dir() / 'settings.json'
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        fd, name = tempfile.mkstemp(dir=path.parent)
+        temp = Path(name)
+        try:
+            with os.fdopen(fd, 'w', encoding='utf-8') as stream:
+                json.dump(self.__dict__, stream, indent=2)
+                stream.write('\n')
+            temp.replace(path)
+        finally:
+            temp.unlink(missing_ok=True)
+
+
+@dataclass(frozen=True)
+class Snapshot:
+    interface: str
+    state: str = 'MISSING'
+    speed: int | None = None
+    duplex: str | None = None
+    driver: str | None = None
+    driver_version: str | None = None
+    pci: str | None = None
+    mtu: int | None = None
+    counters: dict[str, int] = field(default_factory=dict)
+    wall: float = field(default_factory=time.time)
+    mono: float = field(default_factory=time.monotonic)
+    wireless: bool = False
+
+
+def snapshot(name: str, root: Path = SYS_NET, modules: Path = SYS_MODULE) -> Snapshot:
+    if not valid_iface(name):
+        raise ValueError('Invalid interface name.')
+    p = root / name
+    if not p.exists():
+        return Snapshot(name)
+    flags = number(p / 'flags', 16)
+    carrier = number(p / 'carrier')
+    state = ('ADMIN DOWN' if flags is not None and not (flags & 1) else
+             'UP' if carrier == 1 else 'DOWN' if carrier == 0 else 'UNKNOWN')
+    speed = number(p / 'speed') if state == 'UP' else None
+    if speed is not None and (speed <= 0 or speed == 0xffffffff):
+        speed = None
+    driver = pci = version = None
+    try:
+        driver_path = p / 'device/driver'
+        if driver_path.exists():
+            driver = driver_path.resolve().name
+            version = read_text(modules / driver / 'version')
+        device = p / 'device'
+        if device.exists():
+            candidate = device.resolve().name
+            if re.fullmatch(r'[0-9a-fA-F]{4}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.[0-7]', candidate):
+                pci = candidate
+    except OSError:
+        pass
+    counters = {}
+    for key in ERROR_COUNTERS + DROP_COUNTERS + TRAFFIC_COUNTERS + CARRIER_COUNTERS:
+        val = number(p / (key if key in CARRIER_COUNTERS else f'statistics/{key}'))
+        if val is not None and val >= 0:
+            counters[key] = val
+    return Snapshot(name, state, speed, read_text(p / 'duplex') if state == 'UP' else None,
+                    driver, version, pci, number(p / 'mtu'), counters, wireless=(p/'wireless').exists() or (p/'phy80211').exists())
+
+
+@dataclass(frozen=True)
+class Event:
+    adapter: str
+    boot: str
+    timestamp: float
+    source: str
+    severity: str
+    kind: str
+    message: str
+    cursor: str | None = None
+    monotonic: float | None = None
+
+
+LABELS = {
+    'link_down': 'Link lost', 'link_up': 'Link restored / up', 'driver_reset': 'Driver reset',
+    'driver_error': 'Driver / PCIe error', 'driver_warning': 'Driver warning',
+    'kernel_info': 'Kernel information', 'observed_down': 'Carrier lost (sampled)',
+    'observed_up': 'Carrier up (sampled)', 'state_change': 'Interface state changed',
+    'carrier_counter': 'Carrier counter changed', 'counter_error': 'Error counters increased',
+    'counter_drop': 'Drop counters increased', 'counter_reset': 'Counters reset',
+    'speed_change': 'Link speed changed', 'speed_low': 'Below expected speed',
+    'duplex_warning': 'Half duplex', 'monitor': 'Monitor status',
+    'hardware_error': 'Hardware counters increased', 'hardware_reset': 'Hardware counters reset',
+    'hardware_link': 'Hardware link interrupts', 'hardware_flow': 'Flow-control counters',
+    'hardware_pressure': 'Queue pressure counters', 'module_alarm': 'Transceiver alarm',
+    'neighbor_discovered': 'Neighbor discovered', 'neighbor_changed': 'Neighbor changed',
+}
+
+
+def contains_token(text: str, token: str | None, *, ignore_case: bool = False) -> bool:
+    flags = re.I if ignore_case else 0
+    return bool(token and re.search(r'(?<![\w.-])' + re.escape(token) + r'(?![\w.-])', text, flags))
+
+
+def is_firewall(message: str) -> bool:
+    return bool(re.match(r'^\s*\[UFW(?:\s+[^\]]+)?\]', message, re.I))
+
+
+def journal_event(record: dict, iface: str, pci: str | None, current_boot: str, settings: Settings | None = None) -> Event | None:
+    if not isinstance(record, dict):
+        return None
+    msg = record.get('MESSAGE')
+    if isinstance(msg, list):  # journalctl encodes non-UTF-8 messages as byte arrays.
+        try:
+            msg = bytes(msg).decode('utf-8', 'replace')
+        except (ValueError, TypeError):
+            return None
+    if not isinstance(msg, str) or not (contains_token(msg, iface) or contains_token(msg, pci, ignore_case=True)):
+        return None
+    # Ignore protocol readiness messages; they are not physical carrier changes.
+    # Preserve all other matching records, with exact raw kernel text.
+    if re.search(r'ADDRCONF\(|IPv6:.*link (?:becomes|is not) ready', msg, re.I):
+        return None
+    settings = settings or Settings()
+    firewall = is_firewall(msg)
+    if settings.exclude_firewall and firewall:
+        return None
+    low = msg.casefold()
+    if firewall:
+        kind, sev = 'kernel_info', 'info'
+    elif re.search(r'\b(?:nic )?link (?:is |has gone )?down\b|\blink lost\b', low):
+        kind, sev = 'link_down', 'critical'
+    elif re.search(r'\b(?:nic )?link (?:is |has come )?up\b', low):
+        kind, sev = 'link_up', 'info'
+    elif re.search(r'\breset(?:ting|s)?\b|\breinitializ\w*\b', low):
+        kind, sev = 'driver_reset', 'warning'
+    elif re.search(r'\b(?:error|failed|failure|fault|timeout|timed out|watchdog|hang|hung|fatal|aer|uncorrectable|corrected)\b', low):
+        kind, sev = 'driver_error', 'warning'
+    elif re.search(r'\b(?:warn(?:ing)?|overheat\w*|unsupported|degraded)\b', low):
+        kind, sev = 'driver_warning', 'warning'
+    else:
+        kind, sev = 'kernel_info', 'info'
+    if kind == 'kernel_info' and any(x.casefold() in low for x in settings.journal_exclusions):
+        return None
+    try:
+        stamps = []
+        for field_name in ('__REALTIME_TIMESTAMP', '__MONOTONIC_TIMESTAMP'):
+            value = record[field_name]
+            if type(value) is not int and not (isinstance(value, str) and value.isascii() and value.isdecimal()):
+                return None
+            usec = int(value)
+            if not 0 <= usec < (1 << 64):
+                return None
+            stamps.append(usec / 1e6)
+        timestamp, monotonic = stamps
+        # Reject dates the history view and exports cannot represent.
+        datetime.fromtimestamp(timestamp).astimezone()
+        cursor = record['__CURSOR']
+        if not isinstance(cursor, str) or not cursor:
+            return None
+        boot = record.get('_BOOT_ID', current_boot).replace('-', '').lower()
+        if not re.fullmatch(r'[a-f0-9]{32}', boot):
+            return None
+        msg.encode('utf-8')
+        cursor.encode('utf-8')
+    except (KeyError, TypeError, ValueError, AttributeError, OverflowError, OSError):
+        return None
+    return Event(iface, boot, timestamp, 'kernel', sev, kind, msg, cursor, monotonic)
+
+
+def changes(old: Snapshot, new: Snapshot, settings: Settings, boot: str) -> list[Event]:
+    """Sampled observations, deliberately not merged into kernel outage counts."""
+    if old.interface != new.interface:
+        return []
+    events: list[Event] = []
+    def add(kind: str, severity: str, message: str) -> None:
+        events.append(Event(new.interface, boot, new.wall, 'sysfs', severity, kind, message,
+                            monotonic=new.mono))
+    if old.state != new.state:
+        if old.state == 'UP' and new.state == 'DOWN':
+            add('observed_down', 'critical', 'Carrier changed from UP to DOWN between samples.')
+        elif old.state == 'DOWN' and new.state == 'UP':
+            add('observed_up', 'info', 'Carrier changed from DOWN to UP between samples.')
+        else:
+            add('state_change', 'warning' if new.state in {'MISSING', 'UNKNOWN'} else 'info',
+                f'Interface state: {old.state} → {new.state}.')
+    if new.state == 'UP' and new.speed is not None:
+        if not new.wireless and old.state == 'UP' and old.speed is not None and old.speed != new.speed:
+            add('speed_change', 'warning' if new.speed < old.speed else 'info',
+                f'Negotiated speed: {old.speed:,} → {new.speed:,} Mbps.')
+        if settings.expected_speed and not (new.wireless and settings.auto_speed) and new.speed < settings.expected_speed and (old.state != 'UP' or old.speed is None or (old.speed >= settings.expected_speed if new.wireless else old.speed != new.speed)):
+            add('speed_low', 'warning', f'Negotiated {new.speed:,} Mbps; expected at least {settings.expected_speed:,} Mbps.')
+    if new.state == 'UP' and (new.duplex or '').lower() == 'half' and (old.state != 'UP' or old.duplex != new.duplex):
+        add('duplex_warning', 'warning', 'Adapter reports half-duplex operation.')
+    if old.state == 'MISSING' or new.state == 'MISSING':
+        return events  # A device disappearing is not a counter reset.
+    delta = {k: v - old.counters[k] for k, v in new.counters.items() if k in old.counters}
+    reset = [k for k, v in delta.items() if v < 0]
+    if reset:
+        add('counter_reset', 'warning', 'Counters decreased (reset, reload or wrap): ' + ', '.join(reset))
+    for keys, kind, severity in ((CARRIER_COUNTERS, 'carrier_counter', 'warning'),
+                                 (ERROR_COUNTERS, 'counter_error', 'warning'),
+                                 (DROP_COUNTERS, 'counter_drop', 'warning')):
+        if kind == 'counter_drop' and not settings.log_drops:
+            continue
+        changed = [f'{k}: +{delta[k]:,} (total {new.counters[k]:,})' for k in keys if delta.get(k, 0) > 0]
+        if changed:
+            add(kind, severity, '; '.join(changed))
+    return events
+
+
+def rates(old: Snapshot | None, new: Snapshot, interval: int) -> tuple[float, float] | None:
+    if old is None or old.interface != new.interface or old.state != 'UP' or new.state != 'UP':
+        return None
+    elapsed = new.mono - old.mono
+    wall_elapsed = new.wall - old.wall
+    if not 0 < elapsed <= max(3, interval * 1.5) or wall_elapsed <= 0 or abs(wall_elapsed - elapsed) > 1:
+        return None
+    if any(old.counters[k] != new.counters[k] for k in CARRIER_COUNTERS
+           if k in old.counters and k in new.counters):
+        return None
+    try:
+        diffs = [new.counters[k] - old.counters[k] for k in ('rx_bytes', 'tx_bytes')]
+    except KeyError:
+        return None
+    if any(v < 0 for v in diffs):
+        return None
+    return tuple(v * 8 / elapsed / 1e6 for v in diffs)
+
+
+@dataclass(frozen=True)
+class OutageStats:
+    losses: int = 0
+    completed: int = 0
+    seconds: float = 0.0
+    longest: float = 0.0
+    open_since: float | None = None
+    last_duration: float | None = None
+
+
+def outage_stats(events: Iterable[tuple[str, float, float | None]]) -> OutageStats:
+    """Ordered (kind, wall, monotonic) kernel events for ONE boot and adapter."""
+    losses = completed = 0
+    durations: list[float] = []
+    pending: tuple[float, float | None] | None = None
+    for kind, wall, mono in events:
+        if kind == 'link_down' and pending is None:
+            pending = (wall, mono)
+            losses += 1
+        elif kind == 'link_up' and pending is not None:
+            start_wall, start_mono = pending
+            duration = mono - start_mono if mono is not None and start_mono is not None else wall - start_wall
+            if duration >= 0:
+                durations.append(duration)
+                completed += 1
+            pending = None
+    return OutageStats(losses, completed, sum(durations), max(durations, default=0.0),
+                       pending[0] if pending else None, durations[-1] if durations else None)
+
+
+class Store:
+    def __init__(self, path: Path):
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.db = sqlite3.connect(path, timeout=5)
+        self.db.row_factory = sqlite3.Row
+        self.db.create_function('is_ufw', 1, is_firewall, deterministic=True)
+        self.db.create_function('casefold', 1, str.casefold, deterministic=True)
+        self.db.execute('PRAGMA journal_mode=WAL')
+        self.db.execute('PRAGMA synchronous=NORMAL')
+        self.db.executescript('''
+        CREATE TABLE IF NOT EXISTS events (
+            id INTEGER PRIMARY KEY, adapter TEXT NOT NULL, boot TEXT NOT NULL,
+            timestamp REAL NOT NULL, source TEXT NOT NULL, severity TEXT NOT NULL,
+            kind TEXT NOT NULL, message TEXT NOT NULL, cursor TEXT, monotonic REAL,
+            UNIQUE(adapter, cursor)
+        );
+        CREATE INDEX IF NOT EXISTS events_adapter_time ON events(adapter, timestamp DESC, id DESC);
+        CREATE INDEX IF NOT EXISTS events_adapter_boot_kind ON events(adapter, boot, kind, monotonic);
+        CREATE INDEX IF NOT EXISTS events_observation_clock ON events(adapter, boot, monotonic)
+            WHERE source IN ('sysfs','ethtool');
+        CREATE TABLE IF NOT EXISTS samples (
+            adapter TEXT NOT NULL, boot TEXT NOT NULL, timestamp REAL NOT NULL,
+            mono REAL NOT NULL, state TEXT NOT NULL, rx REAL, tx REAL,
+            PRIMARY KEY(adapter, boot, mono)
+        );
+        CREATE INDEX IF NOT EXISTS samples_adapter_time ON samples(adapter,timestamp);
+        CREATE TABLE IF NOT EXISTS last_neighbors (
+            adapter TEXT NOT NULL, device_id TEXT NOT NULL, timestamp REAL NOT NULL,
+            identities TEXT NOT NULL, summary TEXT NOT NULL, detail TEXT NOT NULL,
+            PRIMARY KEY(adapter, device_id)
+        );
+        ''')
+        path.chmod(0o600)
+        self.revision = 0
+
+    def add(self, event: Event) -> bool:
+        with self.db:
+            inserted = self._insert_event(event)
+        if inserted:
+            self.revision += 1
+        return inserted
+
+    def _insert_event(self, event: Event) -> bool:
+        cur = self.db.execute('''INSERT OR IGNORE INTO events
+          (adapter, boot, timestamp, source, severity, kind, message, cursor, monotonic)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+          (event.adapter, event.boot, event.timestamp, event.source, event.severity,
+           event.kind, event.message, event.cursor, event.monotonic))
+        return bool(cur.rowcount)
+
+    def last_neighbors(self, adapter: str, device_id: str):
+        return self.db.execute('SELECT * FROM last_neighbors WHERE adapter=? AND device_id=?',
+                               (adapter, device_id)).fetchone()
+
+    def observe_neighbors(self, sample: NeighborSnapshot, device_id: str, boot: str):
+        """Commit the new baseline and any corresponding history row together."""
+        if not sample.peers:
+            raise ValueError('Neighbor observations require at least one advertised peer.')
+        peers = sorted(sample.peers, key=lambda peer: peer.identity)
+        identities = json.dumps([peer.identity for peer in peers])
+        summary = ' / '.join(peer.label for peer in peers)
+        detail = ' / '.join(f'{peer.label} [chassis {peer.chassis_id}]' for peer in peers)
+        previous = self.last_neighbors(sample.interface, device_id)
+        changed = previous is None or previous['identities'] != identities
+        with self.db:
+            self.db.execute('INSERT OR REPLACE INTO last_neighbors VALUES (?,?,?,?,?,?)',
+                            (sample.interface, device_id, sample.timestamp, identities, summary, detail))
+            if changed:
+                kind = 'neighbor_changed' if previous else 'neighbor_discovered'
+                message = f'{previous["detail"]} → {detail}' if previous else detail
+                self._insert_event(Event(sample.interface, boot, sample.timestamp, 'lldp', 'info',
+                                         kind, message, monotonic=sample.mono))
+        if changed:
+            self.revision += 1
+
+    def query(self, adapter: str, boot: str | None = None, severity: str | None = None,
+              source: str | None = None, search: str = '', limit: int | None = 500, settings: Settings | None = None) -> list[sqlite3.Row]:
+        conditions, args = ['adapter = ?'], [adapter]
+        for col, value in (('boot', boot), ('severity', severity), ('source', source)):
+            if value:
+                conditions.append(f'{col} = ?')
+                args.append(value)
+        if settings is not None:
+            if settings.exclude_firewall:
+                conditions.append("NOT (source='kernel' AND is_ufw(message))")
+            for term in settings.journal_exclusions:
+                conditions.append("NOT (source='kernel' AND kind='kernel_info' AND instr(casefold(message),?)>0)")
+                args.append(term.casefold())
+        if search:
+            conditions.append('(instr(casefold(message), ?) > 0 OR instr(casefold(kind), ?) > 0)')
+            args += [search.casefold(), search.casefold()]
+        sql = 'SELECT * FROM events WHERE ' + ' AND '.join(conditions) + ' ORDER BY timestamp DESC, id DESC'
+        if limit is not None:
+            sql += ' LIMIT ?'
+            args.append(limit)
+        return list(self.db.execute(sql, args))
+
+    def _link_events(self, adapter: str, boot: str | None):
+        sql = """SELECT id, boot, kind, timestamp, monotonic, message FROM events
+                 WHERE adapter=? AND source='kernel' AND kind IN ('link_down','link_up')"""
+        args = [adapter]
+        if boot is not None:
+            sql += ' AND boot=?'
+            args.append(boot)
+        rows = self.db.execute(sql + ' ORDER BY boot, monotonic, id', args)
+        for _, group in groupby(rows, key=itemgetter('boot')):
+            first = next(group)
+            if first['monotonic'] is not None:  # SQLite sorts NULLs first.
+                yield first
+                yield from group
+            else:
+                yield from _order_mixed_clocks([first, *group])
+
+    def stats(self, adapter: str, boot: str) -> OutageStats:
+        return outage_stats((r['kind'], r['timestamp'], r['monotonic'])
+                            for r in self._link_events(adapter, boot))
+
+    def sample(self, snap: Snapshot, boot: str, rate: tuple[float, float] | None) -> None:
+        with self.db:
+            self.db.execute('INSERT OR IGNORE INTO samples VALUES (?,?,?,?,?,?,?)',
+                            (snap.interface, boot, snap.wall, snap.mono, snap.state,
+                             *(rate if rate is not None else (None, None))))
+
+    def prune_samples(self, now: float, days: int = 14) -> None:
+        with self.db:
+            self.db.execute('DELETE FROM samples WHERE timestamp < ?', (now - days*86400,))
+
+    def samples(self, adapter: str, since: float, until: float, boot: str | None = None,
+                *, monotonic: bool = False):
+        if monotonic and boot is None:
+            raise ValueError('Boot-relative sample times require a boot ID.')
+        clock = 'mono' if monotonic else 'timestamp'
+        sql = f'SELECT * FROM samples WHERE adapter=? AND {clock} BETWEEN ? AND ?'
+        args = [adapter, since, until]
+        if boot is not None:
+            sql += ' AND boot=?'
+            args.append(boot)
+        return self.db.execute(sql + ' ORDER BY boot, mono', args)
+
+    def outages(self, adapter: str, boot: str | None = None, *, chronological: bool = False):
+        if chronological and boot is None:
+            raise ValueError('Boot-relative outage order requires a boot ID.')
+        return pair_outages(self._link_events(adapter, boot), chronological=chronological)
+
+    def related(self, adapter: str, outage: Outage, margin: float = 10):
+        wall, mono = _observation_bounds(outage, margin)
+        select = """SELECT * FROM events WHERE adapter=? AND boot=?
+                    AND source IN ('sysfs','ethtool') AND """
+        if mono is None:
+            sql = select + 'timestamp BETWEEN ? AND ?'
+            args = (adapter, outage.boot, *wall)
+        else:
+            # Separate disjoint ranges so SQLite can use an index on each clock.
+            sql = (select + 'monotonic BETWEEN ? AND ? UNION ALL ' +
+                   select + 'monotonic IS NULL AND timestamp BETWEEN ? AND ?')
+            args = (adapter, outage.boot, *mono, adapter, outage.boot, *wall)
+        return list(self.db.execute(sql + ' ORDER BY timestamp DESC, id DESC', args))
+
+    def close(self) -> None:
+        self.db.close()
+
+
+def local_time(ts: float) -> str:
+    return datetime.fromtimestamp(ts).astimezone().strftime('%Y-%m-%d %H:%M:%S.%f')[:-3]
+
+
+def duration(value: float | None) -> str:
+    if value is None:
+        return '—'
+    if value < 60:
+        return f'{value:.1f} s'
+    sec = int(value)
+    hours, rest = divmod(sec, 3600)
+    minutes, seconds = divmod(rest, 60)
+    return f'{hours}h {minutes:02}m {seconds:02}s' if hours else f'{minutes}m {seconds:02}s'
+
+
+def csv_text(value: str) -> str:
+    """Keep spreadsheet software from evaluating locally sourced text cells."""
+    return "'" + value if value.lstrip().startswith(('=', '+', '-', '@')) else value
+
+
+def export_csv(path: Path, rows: Iterable[sqlite3.Row]) -> int:
+    count = 0
+    with path.open('w', newline='', encoding='utf-8') as stream:
+        writer = csv.writer(stream)
+        writer.writerow(['timestamp_local', 'timestamp_utc', 'adapter', 'boot_id', 'source',
+                         'severity', 'event', 'monotonic_seconds', 'message'])
+        for row in rows:
+            writer.writerow([datetime.fromtimestamp(row['timestamp']).astimezone().isoformat(),
+                             datetime.fromtimestamp(row['timestamp'], timezone.utc).isoformat(),
+                             *(csv_text(row[k]) for k in ('adapter', 'boot', 'source', 'severity', 'kind')),
+                             row['monotonic'], csv_text(row['message'])])
+            count += 1
+    return count
+
+
+@dataclass(frozen=True)
+class Outage:
+    boot: str
+    start: float
+    end: float | None
+    seconds: float | None
+    start_mono: float | None
+    end_mono: float | None
+    restored: str = ''
+
+
+def _order_mixed_clocks(rows):
+    """Project legacy wall-only rows onto the same clock as their boot's timed records."""
+    anchors = sorted((r['timestamp'], r['monotonic']) for r in rows if r['monotonic'] is not None)
+    if not anchors:
+        return sorted(rows, key=itemgetter('timestamp', 'id'))
+    walls = [wall for wall, _ in anchors]
+
+    def order(row):
+        mono = row['monotonic']
+        if mono is None:
+            wall = row['timestamp']
+            i = bisect_left(walls, wall)
+            nearest = anchors[max(0, i - 1):i + 1]
+            ref_wall, ref_mono = min(nearest, key=lambda anchor: abs(anchor[0] - wall))
+            mono = ref_mono + (wall - ref_wall)
+        return mono, row['id']
+
+    return sorted(rows, key=order)
+
+
+def pair_outages(rows, *, chronological: bool = False) -> list[Outage]:
+    """Pair exact kernel events by boot, never bridge a reboot or count sampled events."""
+    pending = None
+    result = []
+    for row in rows:
+        if pending is not None and pending['boot'] != row['boot']:
+            result.append(Outage(pending['boot'], pending['timestamp'], None, None, pending['monotonic'], None))
+            pending = None
+        if row['kind'] == 'link_down' and pending is None:
+            pending = row
+        elif row['kind'] == 'link_up' and pending is not None:
+            a, b = pending['monotonic'], row['monotonic']
+            elapsed = b-a if a is not None and b is not None else row['timestamp']-pending['timestamp']
+            result.append(Outage(row['boot'], pending['timestamp'], row['timestamp'], elapsed if elapsed >= 0 else None, a, b, row['message']))
+            pending = None
+    if pending is not None:
+        result.append(Outage(pending['boot'], pending['timestamp'], None, None, pending['monotonic'], None))
+    return result if chronological else sorted(result, key=lambda o: o.start, reverse=True)
+
+
+def sampled_uptime(rows, max_gap: float = 10) -> tuple[float, float, float]:
+    """Return up, down, ambiguous seconds. Excludes gaps/reboots and wall-clock jumps.
+    Endpoint agreement is a sampled estimate, not proof of uninterrupted carrier.
+    """
+    up = down = unknown = 0.0
+    old = None
+    for row in rows:
+        if old is not None and old['boot'] == row['boot']:
+            elapsed = row['mono'] - old['mono']
+            wall = row['timestamp'] - old['timestamp']
+            if 0 < elapsed <= max_gap and abs(elapsed-wall) <= 1:
+                if old['state'] == row['state'] == 'UP': up += elapsed
+                elif old['state'] == row['state'] == 'DOWN': down += elapsed
+                else: unknown += elapsed
+        old = row
+    return up, down, unknown
+
+
+def _observation_bounds(outage: Outage, margin: float):
+    end = outage.start if outage.end is None else outage.end
+    wall = min(outage.start, end) - margin, max(outage.start, end) + margin
+    end_mono = outage.start_mono if outage.end is None else outage.end_mono
+    mono = None
+    if outage.start_mono is not None and end_mono is not None:
+        mono = outage.start_mono - margin, end_mono + margin
+    return wall, mono
+
+
+def related_events(rows, outage: Outage, margin: float = 10):
+    """Associate observations in a bounded same-boot window; never infer additional losses."""
+    wall, mono = _observation_bounds(outage, margin)
+    return [r for r in rows if r['boot'] == outage.boot and r['source'] in ('sysfs', 'ethtool') and
+            (mono[0] <= r['monotonic'] <= mono[1]
+             if mono is not None and r['monotonic'] is not None
+             else wall[0] <= r['timestamp'] <= wall[1])]

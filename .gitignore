@@ -1,0 +1,4 @@
+/development/
+/dist/
+__pycache__/
+*.py[cod]

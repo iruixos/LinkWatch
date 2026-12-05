@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>iruixos ix cube</title>
+  <defs>
+    <linearGradient id="ink" x1="4" y1="18" x2="60" y2="41" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#f527a5"/><stop offset=".5" stop-color="#fb4a79"/><stop offset="1" stop-color="#ff923e"/>
+    </linearGradient>
+  </defs>
+  <g fill="url(#ink)">
+    <!-- Two shaded planes leave the upper-left edge free to dot the i. -->
+    <path d="M4 16 32 2 60 16 32 30Z" opacity=".34"/>
+    <path d="m4 25 28 14v23L4 48Z" opacity=".22"/>
+    <path d="m4 16 28-14 8 4-28 14v3.5l-8-4Z"/>
+    <path d="m4 25 8 4v23l-8-4Z"/>
+    <path d="m12 49.5 20 10V62L12 52Z" opacity=".55"/>
+    <!-- The x is cut straight through the right panel, in the plane of that face. -->
+    <path fill-rule="evenodd" d="M32 30 60 16v32L32 62Z M36 34l6-3 4 4 4-8 6-3-7 13.5 7 6.5-6 3-4-4-4 8-6 3 7-13.5Z"/>
+  </g>
+</svg>
