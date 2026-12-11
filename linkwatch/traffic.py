@@ -11,7 +11,10 @@ from .core import valid_iface
 
 
 HELPER = Path('/usr/local/libexec/iruixos-linkwatch/traffic-counter')
-INSTALL_HINT = 'Run sudo ./install-traffic-helper.sh from the release folder.'
+HELPER_MISSING = 'Local and Internet rates need the optional traffic helper.'
+HELPER_DENIED = 'Traffic helper access denied.'
+HELPER_CAPTURE_DENIED = 'Traffic helper needs capture access.'
+HELPER_SETUP_STATUSES = (HELPER_MISSING, HELPER_DENIED, HELPER_CAPTURE_DENIED)
 WAITING = 'Waiting for a complete local/internet traffic interval…'
 SECOND = 1_000_000_000
 
@@ -112,9 +115,9 @@ class TrafficClassifier:
             )
             os.set_blocking(self.process.stdout.fileno(), False)
         except FileNotFoundError:
-            self._fail('Local/internet helper missing. ' + INSTALL_HINT, now)
+            self._fail(HELPER_MISSING, now)
         except PermissionError:
-            self._fail('Traffic helper access denied. ' + INSTALL_HINT, now)
+            self._fail(HELPER_DENIED, now)
         except OSError:
             self._fail('Traffic helper unavailable. Retrying…', now)
         else:
@@ -133,7 +136,7 @@ class TrafficClassifier:
         if code is not None:
             reason = {
                 20: 'Waiting for the monitored interface.',
-                21: 'Traffic helper needs capture access. ' + INSTALL_HINT,
+                21: HELPER_CAPTURE_DENIED,
                 22: 'Linux packet accounting is unavailable. Retrying…',
                 23: 'Traffic counters interrupted. Retrying…',
             }.get(code, 'Traffic helper stopped. Retrying…')

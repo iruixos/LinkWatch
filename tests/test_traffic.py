@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from linkwatch.traffic import SECOND, TrafficClassifier
+from linkwatch.traffic import HELPER_MISSING, SECOND, TrafficClassifier
 
 
 class PipeProcess:
@@ -100,7 +100,7 @@ class TrafficClassifierTests(unittest.TestCase):
         self.assertIn('stopped updating', self.counter.sample(1).status)
         self.popen.side_effect = FileNotFoundError()
         self.now += 11 * SECOND
-        self.assertIn('install-traffic-helper.sh', self.counter.sample(1).status)
+        self.assertEqual(self.counter.sample(1).status, HELPER_MISSING)
         self.counter.sample(1)
         self.assertEqual(self.popen.call_count, 2)
         replacement = PipeProcess()

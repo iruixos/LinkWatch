@@ -17,6 +17,7 @@ try:
     from linkwatch.core import Event, Settings, Snapshot, Store
     from linkwatch.discovery import Adapter, inventory_signature
     from linkwatch.neighbors import NeighborSnapshot
+    from linkwatch.traffic import HELPER_MISSING, WAITING
 except ModuleNotFoundError as exc:
     if exc.name != 'PySide6':
         raise
@@ -60,6 +61,18 @@ class DashboardTests(unittest.TestCase):
         self.window.shutdown()
         self.window.deleteLater()
         self.qt.processEvents()
+
+    def test_ctrl_q_quits_from_a_dashboard_child_with_the_tray_available(self):
+        with (patch.object(app.QSystemTrayIcon, 'isSystemTrayAvailable', return_value=True),
+              patch.object(self.qt, 'quit') as quit_application):
+            self.window.close()
+            quit_application.assert_not_called()
+            self.assertFalse(self.window.isVisible())
+            self.window.show_window()
+            self.window.prefs.setFocus()
+            self.qt.processEvents()
+            QTest.keyClick(self.window.prefs, Qt.Key.Key_Q, Qt.KeyboardModifier.ControlModifier)
+            quit_application.assert_called_once_with()
 
     def test_adapter_header_uses_available_space(self):
         title = self.window.adapter_title
@@ -197,6 +210,37 @@ class DashboardTests(unittest.TestCase):
             w.poll()
         self.assertEqual(w.graph.samples[-1], ((0., 0.), None, None))
         self.assertEqual(w.graph.notice.text(), 'Counter unavailable')
+
+    def test_split_graph_explains_helper_setup_and_recovers_in_place(self):
+        graph = self.window.graph
+        graph.set_mode('tabs')
+        graph.tabs.setCurrentIndex(1)
+        graph.push((2., 1.), status=HELPER_MISSING)
+        self.assertIn('RX —', graph.readout.text())
+        self.assertTrue(graph.setup_button.isVisible())
+        graph.setup_button.click()
+        self.assertTrue(graph.setup_help.isVisible())
+        installer = Path(__file__).resolve().parents[1] / 'install-traffic-helper.sh'
+        self.assertIn(str(installer), graph.setup_help.text())
+        graph.tabs.setCurrentIndex(2)
+        self.assertTrue(graph.setup_help.isVisible())
+        graph.push((2., 1.), status=WAITING)
+        self.assertFalse(graph.setup_help.isVisible())
+        self.assertFalse(graph.setup_button.isVisible())
+        graph.push((2., 1.), (.6, .3), (1.2, .5))
+        self.assertIn('1.2 Mb/s', graph.readout.text())
+        graph.tabs.setCurrentIndex(1)
+        self.assertIn('600.0 kb/s', graph.readout.text())
+
+    def test_appimage_graph_help_uses_the_actual_executable_path(self):
+        graph = self.window.graph
+        image = "/home/test/AppImages/my LinkWatch.appimage"
+        with (patch('linkwatch.trafficgraph.__file__', str(self.profile / 'linkwatch/trafficgraph.py')),
+              patch.dict(os.environ, APPIMAGE=image)):
+            graph.set_status(HELPER_MISSING)
+            graph.setup_button.click()
+        self.assertIn(f"'{image}' --appimage-extract-and-run --extract-traffic-helper", graph.setup_help.text())
+        self.assertIn('&& sudo ./LinkWatch-helper/install-traffic-helper.sh', graph.setup_help.text())
 
     def test_branded_banner_renders_at_both_sizes(self):
         banner = self.window.banner

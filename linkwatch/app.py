@@ -16,10 +16,10 @@ from pathlib import Path
 import sys
 import time
 
-from PySide6.QtCore import (QObject, QProcess, QTimer, Qt, Signal, QUrl, QLockFile,
-                            QPointF, QRectF)
+from PySide6.QtCore import (QObject, QProcess, QTimer, Qt, Signal, QUrl, QLockFile, QMetaObject, Q_ARG,
+                            QPointF, QRectF, qVersion)
 from PySide6.QtGui import (QColor, QDesktopServices, QIcon, QPainter, QPalette, QPen,
-                           QPixmap, QPainterPath, QLinearGradient, QBrush)
+                           QPixmap, QPainterPath, QLinearGradient, QBrush, QKeySequence)
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QGridLayout, QLabel, QPushButton, QComboBox, QLineEdit, QCheckBox, QDialog,
@@ -41,6 +41,30 @@ from .discovery import (discover, inventory_signature, startup_selection, bind_a
                         needs_review, learn_speed, wireless_rate, adapter_identity)
 
 LOG = logging.getLogger('linkwatch')
+
+
+def fatal_error_hook(app, log_file):
+    """Keep the first traceback and end the event loop, including during startup."""
+    exiting = False
+
+    def handle(exc_type, exc_value, traceback):
+        nonlocal exiting
+        if exiting:
+            return
+        exiting = True
+        try:
+            LOG.error('Unexpected application error', exc_info=(exc_type, exc_value, traceback))
+            try:
+                log_file.flush()
+                os.fsync(log_file.stream.fileno())
+            except OSError:
+                pass  # The launching terminal still receives the original traceback.
+            sys.__excepthook__(exc_type, exc_value, traceback)
+        finally:
+            # Queue an exit on the application thread so it also works before exec().
+            QMetaObject.invokeMethod(app, 'exit', Qt.ConnectionType.QueuedConnection, Q_ARG(int, 1))
+
+    return handle
 
 
 def icon_for(color: str) -> QIcon:
@@ -979,7 +1003,9 @@ class MainWindow(QMainWindow):
         self.menu.addAction('Open data folder', self.open_data)
         self.menu.addAction('Export diagnostic report', self.export_diagnostics)
         self.menu.addSeparator()
-        self.menu.addAction('Quit monitoring', self.quit_app)
+        quit_action = self.menu.addAction('Quit monitoring', self.quit_app)
+        quit_action.setShortcut(QKeySequence('Ctrl+Q'))
+        self.addAction(quit_action)
         self.tray.setContextMenu(self.menu)
         self.tray.activated.connect(self.tray_clicked)
         self.tray.messageClicked.connect(self.show_window)
@@ -1507,12 +1533,7 @@ def main() -> int:
     app.setDesktopFileName('org.iruixos.linkwatch')
     app.setStyle('Fusion')
     app.setQuitOnLastWindowClosed(False)
-    def log_uncaught(exc_type, exc_value, traceback):
-        LOG.error('Unexpected application error', exc_info=(exc_type, exc_value, traceback))
-        sys.__excepthook__(exc_type, exc_value, traceback)
-        QMessageBox.critical(None, APP, f'Monitoring encountered an unexpected error:\n{exc_value}\nSee {state_dir() / "app.log"}. The monitor will exit rather than report misleading status.')
-        app.exit(1)
-    sys.excepthook = log_uncaught
+    sys.excepthook = fatal_error_hook(app, handler)
     # Lock the state directory, so two instances cannot duplicate sampled events.
     lock = QLockFile(str(state_dir() / 'instance.lock'))
     lock.setStaleLockTime(0)
@@ -1532,6 +1553,7 @@ def main() -> int:
             QMessageBox.information(None, APP, 'LinkWatch is already running (or its lock is unavailable).')
         return 0
     try:
+        LOG.info('Starting LinkWatch %s with Qt %s on %s', VERSION, qVersion(), app.platformName())
         # Listen before the passive startup traffic comparison. Another launch
         # can connect during discovery and its request waits in the socket queue.
         server = QLocalServer()
@@ -1568,7 +1590,9 @@ def main() -> int:
         app.aboutToQuit.connect(window.shutdown)
         if not args.minimized or not QSystemTrayIcon.isSystemTrayAvailable():
             window.show_window()
-        return app.exec()
+        exit_code = app.exec()
+        LOG.info('LinkWatch event loop exited with code %d', exit_code)
+        return exit_code
     except Exception as exc:
         LOG.exception('Application startup failed')
         QMessageBox.critical(None, APP, f'LinkWatch could not start:\n{exc}\n\nSee {state_dir() / "app.log"}')

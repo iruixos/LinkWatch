@@ -9,17 +9,23 @@ from installer import PROGRAM_FILES, SUPPORT_FILES
 from linkwatch.core import VERSION
 
 
-def build():
+def build(dist=None):
     root = Path(__file__).resolve().parent
     prefix = f'iruixos-linkwatch-{VERSION}'
-    dist = root / 'dist'
+    if dist is None:
+        dist = root / 'dist'
     dist.mkdir(exist_ok=True)
     paths = {Path('linkwatch') / name for name in PROGRAM_FILES}
     paths.update(map(Path, SUPPORT_FILES))
-    paths.update(map(Path, ('install.sh', 'install-traffic-helper.sh', 'native/traffic-counter.c',
-                            'build_release.py', '.gitignore')))
+    paths.update(map(Path, ('install.sh', 'build_release.py', '.gitignore')))
     paths.update(p.relative_to(root) for p in (root / 'tests').iterdir()
                  if p.is_file() and p.suffix in {'.py', '.c'})
+    packaging = Path('packaging/appimage')
+    paths.update(packaging / name for name in ('build.py', 'image.py', 'start.py', 'AppRun', 'arch-qt.sh',
+                                               'system-qt.py', 'portable.py', 'portable_entry.py',
+                                               'portable-runtime-x86_64'))
+    paths.add(Path('.github/workflows/appimage.yml'))
+    paths.update(p.relative_to(root) for p in (root / packaging / 'runtime-licenses').iterdir() if p.is_file())
 
     with TemporaryDirectory(dir=dist) as temp:
         archive = Path(temp) / f'{prefix}.zip'
@@ -27,14 +33,15 @@ def build():
             for path in sorted(paths):
                 entry = ZipInfo(f'{prefix}/{path.as_posix()}')
                 entry.create_system = 3
-                entry.external_attr = (0o100755 if path.suffix == '.sh' else 0o100644) << 16
+                executable = path.suffix == '.sh' or path.name in {'AppRun', 'portable-runtime-x86_64'}
+                entry.external_attr = (0o100755 if executable else 0o100644) << 16
                 bundle.writestr(entry, (root / path).read_bytes(), compress_type=ZIP_DEFLATED)
         checksum = Path(temp) / 'SHA256SUMS'
         checksum.write_text(f'{sha256(archive.read_bytes()).hexdigest()}  {archive.name}\n')
         archive.replace(dist / archive.name)
         checksum.replace(dist / checksum.name)
-    print(dist / archive.name)
+    return dist / archive.name
 
 
 if __name__ == '__main__':
-    build()
+    print(build())

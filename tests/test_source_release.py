@@ -1,0 +1,35 @@
+from hashlib import sha256
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+from zipfile import ZipFile
+
+from build_release import build
+from linkwatch.core import VERSION
+
+
+class SourceReleaseTests(unittest.TestCase):
+    def test_extracted_release_contains_helper_and_rebuilds(self):
+        with TemporaryDirectory() as temp:
+            target = Path(temp)
+            archive = build(target)
+            prefix = f'iruixos-linkwatch-{VERSION}'
+            self.assertEqual(archive.name, f'{prefix}.zip')
+            digest = sha256(archive.read_bytes()).hexdigest()
+            self.assertEqual((target / 'SHA256SUMS').read_text(), f'{digest}  {archive.name}\n')
+            with ZipFile(archive) as bundle:
+                for name, mode in (
+                    ('install.sh', 0o755), ('install-traffic-helper.sh', 0o755),
+                    ('native/traffic-counter.c', 0o644), ('LICENSE', 0o644),
+                    ('packaging/appimage/AppRun', 0o755), ('packaging/appimage/arch-qt.sh', 0o755),
+                    ('packaging/appimage/portable-runtime-x86_64', 0o755),
+                ):
+                    entry = bundle.getinfo(f'{prefix}/{name}')
+                    self.assertEqual((entry.external_attr >> 16) & 0o777, mode, name)
+                bundle.extractall(target)
+            source = target / prefix
+            subprocess.run([sys.executable, 'build_release.py'], cwd=source,
+                           check=True, stdout=subprocess.PIPE)
+            self.assertEqual((source / 'dist' / archive.name).read_bytes(), archive.read_bytes())

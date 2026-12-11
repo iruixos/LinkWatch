@@ -1,4 +1,7 @@
 from pathlib import Path
+from contextlib import redirect_stderr
+from io import StringIO
+import subprocess
 import tempfile
 import os
 import unittest
@@ -6,6 +9,49 @@ from unittest.mock import patch
 import installer
 
 class InstallTests(unittest.TestCase):
+    def test_helper_options_combine_with_autostart(self):
+        self.assertIsNone(installer.install_options([]).traffic_helper)
+        for startup in ('--autostart', '--no-autostart'):
+            for flag, expected in (('--with-traffic-helper', True), ('--without-traffic-helper', False)):
+                for arguments in ([flag, startup], [startup, flag]):
+                    options = installer.install_options(arguments)
+                    self.assertEqual(options.autostart, startup)
+                    self.assertIs(options.traffic_helper, expected)
+        with redirect_stderr(StringIO()), self.assertRaises(SystemExit):
+            installer.install_options(['--with-traffic-helper', '--without-traffic-helper'])
+
+    @patch('installer.subprocess.run')
+    @patch('installer.sys.stdout.isatty', return_value=True)
+    @patch('installer.sys.stdin.isatty', return_value=True)
+    @patch('builtins.input')
+    def test_optional_helper_setup(self, prompt, stdin_tty, stdout_tty, run):
+        with patch('installer.os.access', return_value=False):
+            stdin_tty.return_value = False
+            installer.setup_traffic_helper(None)
+            stdin_tty.return_value = True
+            installer.setup_traffic_helper(False)
+            prompt.assert_not_called()
+            prompt.return_value = ''
+            installer.setup_traffic_helper(None)
+            prompt.assert_called_once()
+            run.assert_not_called()
+            prompt.return_value = 'yes'
+            installer.setup_traffic_helper(None)
+        root, _, _ = installer.locations()
+        command = ['sudo', str(root / 'install-traffic-helper.sh')]
+        run.assert_called_once_with(command, check=True)
+        run.reset_mock()
+        prompt.reset_mock()
+        with patch('installer.os.access', return_value=True):
+            installer.setup_traffic_helper(None)
+            run.assert_not_called()
+            installer.setup_traffic_helper(True)
+        prompt.assert_not_called()
+        run.assert_called_once_with(command, check=True)
+        run.side_effect = subprocess.CalledProcessError(1, command)
+        with self.assertRaisesRegex(RuntimeError, 'LinkWatch is installed.*Traffic helper setup failed'):
+            installer.setup_traffic_helper(True)
+
     def test_install_update_uninstall(self):
         with tempfile.TemporaryDirectory(prefix='linkwatch install ') as td:
             base = Path(td)
@@ -16,6 +62,13 @@ class InstallTests(unittest.TestCase):
                 self.assertTrue((root/'linkwatch-launch').is_file())
                 self.assertTrue((root/'linkwatch/discovery.py').is_file())
                 self.assertTrue((root/'linkwatch/brandcredit.py').is_file())
+                helper_script = root / 'install-traffic-helper.sh'
+                helper_source = root / 'native/traffic-counter.c'
+                self.assertTrue(os.access(helper_script, os.X_OK))
+                self.assertEqual(helper_source.read_bytes(),
+                                 (Path(installer.__file__).parent / 'native/traffic-counter.c').read_bytes())
+                helper_script.unlink()
+                helper_source.unlink()
                 bundled_files = ('brandheader.py', 'brand-cube.svg', 'brand-wordmark.svg',
                                  'network-hardware.svg', 'traffic.py', 'trafficgraph.py', 'neighbors.py')
                 source = Path(installer.__file__).resolve().parent / 'linkwatch'
@@ -30,6 +83,8 @@ class InstallTests(unittest.TestCase):
                 state.write_text('preserve')
                 installer.install('')
                 self.assertTrue(startup.exists())
+                self.assertTrue(os.access(helper_script, os.X_OK))
+                self.assertTrue(helper_source.is_file())
                 for name in bundled_files:
                     self.assertEqual((root / 'linkwatch' / name).read_bytes(), (source / name).read_bytes())
                 installer.install('--no-autostart')
@@ -43,6 +98,8 @@ class InstallTests(unittest.TestCase):
                 self.assertFalse((root/'linkwatch-launch').exists())
                 self.assertFalse((root/'linkwatch/discovery.py').exists())
                 self.assertFalse((root/'linkwatch/brandcredit.py').exists())
+                self.assertFalse(helper_script.exists())
+                self.assertFalse((root / 'native').exists())
                 for name in bundled_files:
                     self.assertFalse((root / 'linkwatch' / name).exists())
                 self.assertEqual(unrelated.read_bytes(), b'preserve')

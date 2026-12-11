@@ -24,7 +24,7 @@ from .appearance import ACCENTS, THEME_NAMES
 if TYPE_CHECKING:
     from .neighbors import NeighborSnapshot
 
-VERSION = '1.0.0'
+VERSION = '1.0.2'
 APP = 'iruixos LinkWatch'
 SYS_NET = Path('/sys/class/net')
 SYS_MODULE = Path('/sys/module')

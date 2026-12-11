@@ -3,17 +3,38 @@ from __future__ import annotations
 
 from collections import deque
 import math
+import os
+from pathlib import Path
+import shlex
 
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QSizePolicy, QTabBar, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QSizePolicy, QTabBar, QToolButton, QVBoxLayout, QWidget
 
 from .appearance import appearance
+from .traffic import HELPER_SETUP_STATUSES
 
 
 _GROUPS = ('All traffic', 'Local only', 'Internet only')
 _LEGEND = ('All', 'Local', 'Internet')
 _WAITING = 'Waiting for local and internet traffic counters…'
+
+
+def _helper_instructions():
+    source = Path(__file__).resolve().parent.parent
+    installer = source / 'install-traffic-helper.sh'
+    if installer.is_file():
+        command = shlex.join(['sudo', str(installer)])
+    elif os.environ.get('APPIMAGE'):
+        image = shlex.quote(os.environ['APPIMAGE'])
+        return ('In a terminal, choose a new directory for the helper. LinkWatch picks it up automatically.\n'
+                f'{image} --appimage-extract-and-run --extract-traffic-helper ./LinkWatch-helper && '
+                'sudo ./LinkWatch-helper/install-traffic-helper.sh')
+    else:
+        return ('From the extracted LinkWatch source directory, '
+                'run sudo ./install-traffic-helper.sh in a terminal.')
+    return ('Run in a terminal as your desktop user. LinkWatch picks up the helper automatically.\n'
+            + command)
 
 
 def _readout(pair):
@@ -174,13 +195,30 @@ class TrafficGraph(QWidget):
         self.notice.setWordWrap(True)
         self.notice.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         foot.addWidget(self.notice, 1)
+        self.setup_button = QToolButton()
+        self.setup_button.setText('Helper setup')
+        self.setup_button.setCheckable(True)
+        foot.addWidget(self.setup_button)
         now = QLabel('Now')
         now.setProperty('role', 'muted')
         foot.addWidget(now, 0, Qt.AlignmentFlag.AlignBottom)
         layout.addLayout(foot)
+        self.setup_help = QLabel()
+        self.setup_help.setTextFormat(Qt.TextFormat.PlainText)
+        self.setup_help.setWordWrap(True)
+        self.setup_help.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse
+                                               | Qt.TextInteractionFlag.TextSelectableByKeyboard)
+        self.setup_help.hide()
+        layout.addWidget(self.setup_help)
+        self.setup_button.toggled.connect(self._show_setup)
 
         self.tabs.currentChanged.connect(self._refresh)
         self.set_mode(self.mode)
+
+    def _show_setup(self, expanded):
+        if expanded:
+            self.setup_help.setText(_helper_instructions())
+        self.setup_help.setVisible(expanded)
 
     def set_mode(self, mode):
         if mode not in ('overlay', 'tabs'):
@@ -233,4 +271,8 @@ class TrafficGraph(QWidget):
         self.plot.setAccessibleDescription('. '.join(summary))
         self.plot.setToolTip('\n'.join(summary))
         self.notice.setText(self.status)
+        needs_setup = self.status in HELPER_SETUP_STATUSES
+        self.setup_button.setVisible(needs_setup)
+        if not needs_setup:
+            self.setup_button.setChecked(False)
         self.plot.update()

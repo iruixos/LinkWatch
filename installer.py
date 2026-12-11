@@ -1,19 +1,62 @@
 """Per-user installation, without a privileged service or Python environment changes."""
+import argparse
 from pathlib import Path
 import os
 import shlex
 import shutil
+import subprocess
 import sys
 import tempfile
 
 from linkwatch.core import xdg, config_dir, state_dir
+from linkwatch.traffic import HELPER
 
 APP_ID = 'org.iruixos.linkwatch'
 PROGRAM_FILES = ('__init__.py', '__main__.py', 'core.py', 'app.py', 'brandcredit.py',
                  'brandheader.py', 'appearance.py', 'traffic.py', 'trafficgraph.py', 'discovery.py', 'hardware.py', 'neighbors.py', 'icon.svg',
                  'brand-cube.svg', 'brand-wordmark.svg', 'network-hardware.svg')
-SUPPORT_FILES = ('README.md', 'CHANGELOG.md', 'RELEASE_NOTES.md', 'TESTING.md',
-                 'docs/dashboard.png', 'uninstall.sh', 'installer.py')
+SUPPORT_FILES = ('README.md', 'CHANGELOG.md', 'RELEASE_NOTES.md', 'TESTING.md', 'LICENSE',
+                 'docs/dashboard.png', 'docs/readme-header.png', 'uninstall.sh', 'installer.py',
+                 'install-traffic-helper.sh', 'native/traffic-counter.c')
+
+
+def install_options(arguments):
+    parser = argparse.ArgumentParser(prog='./install.sh', allow_abbrev=False)
+    startup = parser.add_mutually_exclusive_group()
+    startup.add_argument('--autostart', dest='autostart', action='store_const', const='--autostart',
+                         help='start LinkWatch at login')
+    startup.add_argument('--no-autostart', dest='autostart', action='store_const', const='--no-autostart',
+                         help='disable login autostart')
+    helper = parser.add_mutually_exclusive_group()
+    helper.add_argument('--with-traffic-helper', dest='traffic_helper', action='store_true',
+                        help='install or repair the system counter for Local only and Internet only using sudo')
+    helper.add_argument('--without-traffic-helper', dest='traffic_helper', action='store_false',
+                        help='skip traffic helper setup')
+    parser.set_defaults(autostart='', traffic_helper=None)
+    return parser.parse_args(arguments)
+
+
+def setup_traffic_helper(requested):
+    if requested is False or (requested is None and os.access(HELPER, os.X_OK)):
+        return
+    root, _, _ = locations()
+    script = root / 'install-traffic-helper.sh'
+    command = ['sudo', str(script)]
+    if requested is None:
+        if sys.stdin.isatty() and sys.stdout.isatty():
+            print('Local only and Internet only need a system-wide traffic counter. Setup uses sudo.')
+            try:
+                requested = input('Install the traffic counter now? [y/N] ').strip().lower() in ('y', 'yes')
+            except EOFError:
+                requested = False
+        if not requested:
+            print(f'To enable Local only and Internet only later, run:\n  {shlex.join(command)}')
+            return
+    try:
+        subprocess.run(command, check=True)
+    except (OSError, subprocess.CalledProcessError) as exc:
+        raise RuntimeError(f'LinkWatch is installed. Traffic helper setup failed. To retry, run:\n'
+                           f'  {shlex.join(command)}') from exc
 
 
 def locations():
@@ -63,7 +106,7 @@ def install(autostart):
         raise ValueError('Extract the release archive into a separate directory before installing.')
     # Validate the complete distribution and launcher paths before replacing installed files.
     files = {Path('linkwatch') / name: 0o644 for name in PROGRAM_FILES}
-    files.update({Path(name): 0o755 if name == 'uninstall.sh' else 0o644 for name in SUPPORT_FILES})
+    files.update({Path(name): 0o755 if name.endswith('.sh') else 0o644 for name in SUPPORT_FILES})
     contents = {path: (source / path).read_bytes() for path in files}
     menu_entry = desktop_entry(root)
     for path, mode in files.items():
@@ -101,7 +144,7 @@ def uninstall():
                 path.rmdir()
             except OSError:
                 pass
-    for path in (root / 'linkwatch', root / 'docs', root):
+    for path in (root / 'linkwatch', root / 'docs', root / 'native', root):
         try:
             path.rmdir()
         except OSError:
@@ -116,9 +159,13 @@ if __name__ == '__main__':
     try:
         if sys.argv[1:] == ['uninstall']:
             uninstall()
-        elif len(sys.argv) == 3 and sys.argv[1] == 'install' and sys.argv[2] in ('', '--autostart', '--no-autostart'):
-            install(sys.argv[2])
+        elif sys.argv[1:2] == ['install']:
+            options = install_options(sys.argv[2:])
+            install(options.autostart)
+            setup_traffic_helper(options.traffic_helper)
         else:
             sys.exit('Use install.sh or uninstall.sh.')
+    except RuntimeError as exc:
+        sys.exit(str(exc))
     except (OSError, ValueError) as exc:
         sys.exit(f'Installation operation failed: {exc}')
