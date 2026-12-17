@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.5 · December 16, 2026
+
+Update notices, progress, restart controls and the automatic startup setting now share a modal dialog. Open it from the version number in the footer or **Updates…** in the tray. The dashboard stays in place throughout a download. Ready prompts wait while LinkWatch is hidden or another dialog is open. The event table can also shrink slightly to fit the default window.
+
 ## 1.0.4 · December 16, 2026
 
 Writable AppImages now check for signed releases at startup, download the matching edition in the background and wait for **Restart & install**. **Later** keeps monitoring. The update preserves the launch path and attempts to restore the last working copy if the new version exits during startup. Check manually from the dashboard, tray or Preferences, or turn off automatic downloads in Preferences. Source installations keep their existing manual installer.

@@ -78,13 +78,12 @@ def stylesheet(theme: str, p: Palette) -> str:
     QFrame#panel {{ background: {p.panel}; border: 1px solid {p.border}; border-radius: 12px; }}
     QFrame#metric {{ background: {p.card}; border: 1px solid {p.border}; border-radius: 10px; }}
     QFrame#metric QLabel {{ background: transparent; }}
-    QFrame#updateBar {{ background: {p.panel}; border: 1px solid {p.accent}; border-radius: 9px; }}
-    QFrame#updateBar QLabel {{ background: transparent; }}
-    QProgressBar {{ background: {p.card}; border: none; border-radius: 2px; }}
-    QProgressBar::chunk {{ background: {p.accent}; border-radius: 2px; }}
-    QPushButton#checkUpdate {{ background: transparent; color: {p.accent};
-        border: 1px solid transparent; padding: 2px 5px; font-size: 12px; }}
-    QPushButton#checkUpdate:hover, QPushButton#checkUpdate:focus {{ border-color: {p.accent}; }}
+    QLabel#updateTitle {{ color: {p.fg}; font-size: 18px; font-weight: 650; }}
+    QLabel#updateDescription {{ color: {p.muted}; }}
+    QLabel#updateSettingError {{ color: {p.bad}; }}
+    QFrame#updateDivider {{ background: {p.border}; border: none; }}
+    QDialog#updates QProgressBar {{ background: {p.card}; border: none; border-radius: 3px; }}
+    QDialog#updates QProgressBar::chunk {{ background: {p.accent}; border-radius: 3px; }}
     QPushButton#installUpdate {{ background: {p.accent}; color: {p.bg}; font-weight: 650; }}
     QPushButton#installUpdate:hover, QPushButton#installUpdate:focus {{ border-color: {p.fg}; }}
     QPushButton, QComboBox, QSpinBox, QLineEdit {{ background: {p.card}; color: {p.fg};

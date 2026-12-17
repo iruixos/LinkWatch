@@ -1,4 +1,4 @@
-# Verifying LinkWatch 1.0.4
+# Verifying LinkWatch 1.0.5
 
 ## Automated checks
 
@@ -11,7 +11,7 @@ QT_QPA_PLATFORM=offscreen /usr/bin/python -m unittest discover -s tests -v
 (cd dist && sha256sum -c SHA256SUMS)
 ```
 
-The version command should print `1.0.4`. The suite exercises the Qt dashboard, adapter discovery, journal parsing, outage timing, SQLite storage, CSV export, installer and traffic counters. LLDP fixtures include multiple neighbors, escaped fields, a port move, repeated observations and missing discovery data.
+The version command should print `1.0.5`. The suite exercises the Qt dashboard, adapter discovery, journal parsing, outage timing, SQLite storage, CSV export, installer and traffic counters. LLDP fixtures include multiple neighbors, escaped fields, a port move, repeated observations and missing discovery data.
 
 ## Exercise AppImage updates
 
@@ -24,7 +24,9 @@ python3 -B tests/upgrade_pilot.py --bundled
 
 The [pilot](tests/upgrade_pilot.py) builds three disposable AppImages with a temporary key. It uses the real signer, Qt event loop, progress and restart controls, file exchange and startup acknowledgement. Its HTTPS connection is replaced **only in the temporary builds** with local responses that exercise redirects and asset requests. All profiles and login entries are temporary. It runs with `--appimage-extract-and-run` and offscreen Qt.
 
-The pilot checks opt-out, deferred installation, reuse of the staged file, one startup request pair, version detection, same-path relaunch, settings, SQLite history and the login entry. Its final signed build passes the version probe and then exits before GUI readiness. Confirm that the previous image restarts and that the next check skips the failed download.
+The pilot checks silent background downloads, a modal restart prompt, opt-out, deferred installation, reuse of the staged file, one startup request pair, version detection, same-path relaunch, settings, SQLite history and the login entry. Its final signed build passes the version probe and then exits before GUI readiness. Confirm that the previous image restarts, displays the recovery dialog and skips the failed download on the next check.
+
+The dashboard tests compare module positions and scroll ranges before, during and after the updates dialog in each theme. At 1160 × 830 the Events tab should fit without a vertical scrollbar. At 850 × 680, opening or dismissing the dialog should preserve the existing scroll position. Try **Later**, **Esc** and the window close control. Reopen the same download from the version link or the tray’s **Updates…** action. A hidden or minimised dashboard should wait for you to return before presenting the prompt.
 
 Also check real GitHub downloads after [publishing](UPDATES.md#3-publish-on-github). On a disposable desktop test a normal FUSE launch, login to tray, a manual check, **Later**, ordinary quit and **Restart & install**. Compare the AppImage path and `--update-info` before and after. Confirm a second launch only activates the existing instance. Test offline and with the file stored in a read-only directory. Monitoring should keep working.
 
@@ -38,7 +40,7 @@ Also check real GitHub downloads after [publishing](UPDATES.md#3-publish-on-gith
 
 ## Checking a release installation
 
-Use a temporary desktop profile or test account. Install with `./install.sh --autostart`, launch from the application menu, and check the detected adapter in Preferences. To exercise an upgrade, first populate an older local installation with a saved preference and an event. Quit it, run the 1.0.4 installer without arguments and confirm that preferences, event history and login autostart survive. Close the dashboard to the tray, restore it and use the tray menu to quit. Uninstall with `./uninstall.sh` and check that the user's settings and state directories remain available.
+Use a temporary desktop profile or test account. Install with `./install.sh --autostart`, launch from the application menu, and check the detected adapter in Preferences. To exercise an upgrade, first populate an older local installation with a saved preference and an event. Quit it, run the 1.0.5 installer without arguments and confirm that preferences, event history and login autostart survive. Close the dashboard to the tray, restore it and use the tray menu to quit. Uninstall with `./uninstall.sh` and check that the user's settings and state directories remain available.
 
 ## Login and tray behaviour
 

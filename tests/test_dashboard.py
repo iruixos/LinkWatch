@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 try:
-    from PySide6.QtCore import QEvent, Qt
+    from PySide6.QtCore import QEvent, QPoint, Qt
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QDialog
     from linkwatch import app
@@ -146,114 +146,232 @@ class DashboardTests(unittest.TestCase):
             self.assertTrue(w.isVisible())
             restart.assert_not_called()
 
-    def test_automatic_updates_respect_preferences_and_check_once(self):
-        w = self.window
-        bar = w.updates
-        bar.receive({'type': 'hello', 'supported': True})
-        self.assertTrue(bar.auto.isActive())
-        with patch.object(bar, 'send') as send:
-            w.settings = replace(w.settings, automatic_updates=False)
-            bar.startup_check()
-            send.assert_not_called()
-            bar.button.click()
-            bar.startup_check()
-            bar.check(True)
-            send.assert_called_once_with(type='check')
-        bar.receive({'type': 'error', 'code': 'missing'})
-        self.assertTrue(bar.isVisible())
-        self.assertIn('no update files', bar.description.text())
-        self.assertFalse(bar.install.isVisible())
+    def start_updates(self):
+        dialog = self.window.updates
+        dialog.receive({'type': 'hello', 'supported': True})
+        self.assertTrue(dialog.auto.isActive())
+        self.assertFalse(dialog.isVisible())
+        return dialog
 
-    def test_update_controls_in_preferences(self):
-        w = self.window
-        bar = w.updates
-        bar.receive({'type': 'hello', 'supported': True})
+    def ready_message(self, revision=1):
+        return {'type': 'ready', 'version': '1.0.6', 'revision': revision, 'id': 'a'*64}
 
-        def edit(dialog):
-            self.assertTrue(dialog.automatic_updates.isEnabled())
+    def test_version_link_opens_all_update_controls_and_saves_opt_out(self):
+        w = self.window
+        dialog = self.start_updates()
+        with (patch.dict(os.environ, XDG_CONFIG_HOME=str(self.profile)), patch.object(dialog, 'send') as send,
+              patch.object(w, 'start_monitor') as restart):
+            QTest.mouseClick(w.version_label, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                             QPoint(25, w.version_label.rect().center().y()))
+            self.qt.processEvents()
+            self.assertIs(self.qt.activeModalWidget(), dialog)
             self.assertTrue(dialog.automatic_updates.isChecked())
             dialog.automatic_updates.click()
-            dialog.check_updates.click()
-            self.assertEqual(bar.state, 'checking')
-            self.assertFalse(dialog.check_updates.isEnabled())
-            bar.receive({'type': 'current'})
-            self.assertIn('current', dialog.update_status.text())
-            self.assertTrue(dialog.check_updates.isEnabled())
-            dialog.check_updates.click()
-            bar.receive({'type': 'ready', 'version': '1.0.5', 'revision': 1, 'id': 'a'*64})
-            self.assertFalse(dialog.check_updates.isEnabled())
-            self.assertIn('Close Preferences', dialog.update_status.text())
-            return QDialog.DialogCode.Accepted
-
-        with (patch.dict(os.environ, XDG_CONFIG_HOME=str(self.profile), APPIMAGE=''),
-              patch.object(app, 'discover', return_value=self.adapters),
-              patch.object(w, 'tick_hardware'), patch.object(w, 'start_monitor') as restart,
-              patch.object(bar, 'send') as send, patch.object(app.SettingsDialog, 'exec', edit)):
-            w.open_preferences()
+            self.assertFalse(dialog.auto.isActive())
             self.assertFalse(Settings.load().automatic_updates)
+            self.assertFalse(w.settings.automatic_updates)
+            dialog.startup_check()
+            send.assert_not_called()
+            dialog.check_updates.click()
+            self.assertEqual(dialog.state, 'checking')
+            self.assertFalse(dialog.check_updates.isVisible())
+            dialog.check()
+            dialog.startup_check()
+            send.assert_called_once_with(type='check')
+            dialog.receive({'type': 'error', 'code': 'missing'})
+            self.assertIn('no update files', dialog.description.text())
+            self.assertFalse(dialog.install.isVisible())
+            self.assertTrue(dialog.open_release.isVisible())
+            dialog.check_updates.click()
+            dialog.receive({'type': 'current'})
+            self.assertIn('current', dialog.description.text())
+            self.assertTrue(dialog.check_updates.isVisible())
+            self.assertFalse(dialog.open_release.isVisible())
             self.assertEqual(send.call_count, 2)
-            self.assertTrue(bar.install.isVisible())
+            dialog.dismiss.click()
+            self.assertIsNone(self.qt.activeModalWidget())
             restart.assert_not_called()
 
-    def test_manual_install_does_not_attempt_to_replace_itself(self):
-        bar = self.window.updates
-        with patch.object(bar, 'open_downloads') as page, patch.object(bar, 'send') as send:
-            bar.receive({'type': 'hello', 'supported': False})
-            bar.startup_check()
-            self.assertFalse(bar.auto.isActive())
-            bar.button.click()
+    def test_failed_preference_save_keeps_the_original_choice(self):
+        dialog = self.start_updates()
+        dialog.present()
+        with patch.object(Settings, 'save', side_effect=OSError):
+            dialog.automatic_updates.click()
+        self.assertTrue(dialog.automatic_updates.isChecked())
+        self.assertTrue(self.window.settings.automatic_updates)
+        self.assertTrue(dialog.setting_error.isVisible())
+        self.assertTrue(dialog.auto.isActive())
+
+    def test_manual_copy_needs_explicit_click_to_open_release_page(self):
+        dialog = self.window.updates
+        with patch.object(app.QDesktopServices, 'openUrl') as page, patch.object(dialog, 'send') as send:
+            dialog.receive({'type': 'hello', 'supported': False})
+            dialog.startup_check()
+            self.assertFalse(dialog.auto.isActive())
+            dialog.action.trigger()
+            self.assertTrue(dialog.isVisible())
+            self.assertFalse(dialog.automatic_updates.isVisible())
+            self.assertFalse(dialog.check_updates.isVisible())
+            self.assertTrue(dialog.open_release.isVisible())
+            page.assert_not_called()
+            dialog.open_release.click()
             page.assert_called_once()
             send.assert_not_called()
 
+    def test_modal_does_not_change_dashboard_geometry_or_scroll_position(self):
+        w = self.window
+        dialog = self.start_updates()
+        area = w.centralWidget()
+
+        def geometry():
+            self.qt.processEvents()
+            return (w.size(), area.viewport().size(), area.verticalScrollBar().maximum(),
+                    area.verticalScrollBar().value(), w.banner.geometry(), w.prefs.geometry(),
+                    w.metrics['link'][0].parentWidget().geometry(), w.tabs.geometry(),
+                    w.table.viewport().size(), w.version_label.geometry())
+
+        self.assertTrue(dialog.isWindow() and dialog.isModal())
+        self.assertFalse(area.isAncestorOf(dialog))
+        for widget in (dialog.check_updates, dialog.install, dialog.open_release, dialog.automatic_updates):
+            self.assertTrue(dialog.isAncestorOf(widget))
+        with patch.object(dialog, 'send'):
+            dialog.startup_check()
+            dialog.receive({'type': 'progress', 'received': 4, 'total': 8})
+            self.assertFalse(dialog.isVisible())
+            for theme in ('Dark', 'Retro Terminal', 'Aero', 'Vapourwave'):
+                w.settings = replace(w.settings, theme=theme)
+                w.apply_theme()
+                for width, height in ((1160, 830), (1160, 846), (850, 680)):
+                    with self.subTest(theme=theme, size=(width, height)):
+                        w.resize(width, height)
+                        self.qt.processEvents()
+                        scroll = area.verticalScrollBar()
+                        if height >= 830:
+                            self.assertEqual(scroll.maximum(), 0)
+                            self.assertGreaterEqual(w.table.viewport().height(), 2 * w.table.verticalHeader().defaultSectionSize())
+                        else:
+                            scroll.setValue(scroll.maximum() // 2)
+                        fixed = geometry()
+                        dialog.action.trigger()
+                        self.assertEqual(geometry(), fixed)
+                        self.assertIs(self.qt.activeModalWidget(), dialog)
+                        self.assertTrue(dialog.progress.isVisible())
+                        self.assertEqual(dialog.progress.value(), 50)
+                        dialog.dismiss.click()
+                        self.assertEqual(geometry(), fixed)
+            dialog.receive(self.ready_message())
+            self.assertEqual(geometry(), fixed)
+            self.assertIs(self.qt.activeModalWidget(), dialog)
+            dialog.dismiss.click()
+            self.assertEqual(geometry(), fixed)
+
     def test_ready_later_and_matching_exit(self):
         w = self.window
-        w.resize(850, 680)
-        bar = w.updates
-        bar.receive({'type': 'hello', 'supported': True})
-        with patch.object(bar, 'send') as send, patch.object(w, 'quit_app') as quit_app:
-            bar.startup_check()
-            self.assertFalse(bar.isVisible())
-            bar.receive({'type': 'progress', 'received': 4, 'total': 8})
-            self.assertEqual(bar.progress.value(), 50)
-            self.assertFalse(bar.install.isVisible())
-            item = {'type': 'ready', 'version': '1.0.5', 'revision': 1, 'id': 'a'*64}
-            bar.receive(item)
+        dialog = self.start_updates()
+        with patch.object(dialog, 'send') as send, patch.object(w, 'quit_app') as quit_app:
+            dialog.startup_check()
+            item = self.ready_message()
+            dialog.receive(item)
             self.qt.processEvents()
-            self.assertTrue(bar.install.isVisible())
-            self.assertLessEqual(bar.install.geometry().right(), bar.width())
-            bar.dismiss.click()
-            self.assertFalse(bar.isVisible())
-            bar.receive({'type': 'quit', 'id': item['id']})
+            self.assertIs(self.qt.activeModalWidget(), dialog)
+            self.assertTrue(dialog.install.isVisible())
+            self.assertFalse(dialog.install.isDefault())
+            self.assertFalse(dialog.install.autoDefault())
+            self.assertLessEqual(dialog.install.geometry().right(), dialog.width())
+            self.assertEqual(dialog.dismiss.text(), 'Later')
+            QTest.keyClick(dialog, Qt.Key.Key_Return)
+            self.assertFalse(dialog.restart)
+            self.assertEqual(send.call_count, 1)
+            for dismiss in (dialog.dismiss.click, dialog.close, lambda: QTest.keyClick(dialog, Qt.Key.Key_Escape)):
+                dialog.action.trigger()
+                dismiss()
+                dialog.show_pending()
+                self.assertFalse(dialog.isVisible())
+                self.assertEqual(dialog.state, 'ready')
+                self.assertFalse(dialog.restart)
+            dialog.receive({'type': 'quit', 'id': item['id']})
             quit_app.assert_not_called()
-            bar.action.trigger()
-            self.assertTrue(bar.isVisible())
-            bar.install.click()
-            bar.request_restart()
+            dialog.action.trigger()
+            self.assertTrue(dialog.isVisible())
+            dialog.install.click()
+            dialog.request_restart()
+            QTest.keyClick(dialog, Qt.Key.Key_Escape)
+            self.assertTrue(dialog.isVisible())
             self.assertEqual(send.call_count, 2)
             send.assert_called_with(type='install', id=item['id'], visible=True)
-            bar.receive({'type': 'quit', 'id': 'b'*64})
+            dialog.receive({'type': 'quit', 'id': 'b'*64})
             quit_app.assert_not_called()
-            bar.receive({'type': 'quit', 'id': item['id']})
+            dialog.receive({'type': 'quit', 'id': item['id']})
             quit_app.assert_called_once()
-            self.assertTrue(bar.restart)
+            self.assertTrue(dialog.restart)
 
-    def test_background_check_does_not_interrupt_monitoring(self):
+    def test_background_check_waits_until_dashboard_is_opened(self):
         w = self.window
         w.hide()
-        bar = w.updates
-        with patch.object(bar, 'send'), patch.object(w.tray, 'showMessage') as message:
-            bar.receive({'type': 'hello', 'supported': True})
-            bar.startup_check()
-            bar.receive({'type': 'error', 'code': 'offline'})
+        dialog = self.start_updates()
+        w.settings = replace(w.settings, notifications=True)
+        with (patch.object(dialog, 'send'), patch.object(w.tray, 'showMessage') as message,
+              patch.object(w.tray, 'isVisible', return_value=True)):
+            dialog.startup_check()
+            dialog.receive({'type': 'error', 'code': 'offline'})
             self.assertFalse(w.isVisible())
-            self.assertTrue(bar.isHidden())
-            self.assertIn('GitHub', bar.button.toolTip())
-            bar.check(False)
-            bar.receive({'type': 'ready', 'version': '1.0.5', 'revision': 2, 'id': 'a'*64})
-            self.assertFalse(w.isVisible())
-            self.assertIn('r2', bar.title.text())
+            self.assertTrue(dialog.isHidden())
+            self.assertIn('GitHub', dialog.description.text())
+            dialog.check()
+            dialog.receive(self.ready_message(revision=2))
+            self.assertFalse(w.isVisible() or dialog.isVisible())
+            self.assertIn('r2', dialog.title.text())
             message.assert_not_called()
             self.assertFalse(w.allow_close)
+            w.show_window()
+            self.assertIs(self.qt.activeModalWidget(), dialog)
+            dialog.dismiss.click()
+            w.hide()
+            w.show_window()
+            self.assertFalse(dialog.isVisible())
+
+    def test_ready_waits_for_another_modal_and_for_minimised_dashboard(self):
+        w = self.window
+        dialog = self.start_updates()
+        other = QDialog(w)
+        other.setModal(True)
+        other.show()
+        with patch.object(dialog, 'send'):
+            dialog.startup_check()
+            dialog.receive(self.ready_message())
+            self.assertIs(self.qt.activeModalWidget(), other)
+            self.assertFalse(dialog.isVisible())
+            other.accept()
+            w.showMinimized()
+            dialog.show_pending()
+            self.assertFalse(dialog.isVisible())
+            w.show_window()
+            self.assertIs(self.qt.activeModalWidget(), dialog)
+
+    def test_tray_dialog_can_restart_without_showing_hidden_dashboard(self):
+        w = self.window
+        w.hide()
+        dialog = self.start_updates()
+        with patch.object(dialog, 'send') as send:
+            dialog.startup_check()
+            item = self.ready_message()
+            dialog.receive(item)
+            dialog.action.trigger()
+            self.assertFalse(w.isVisible())
+            self.assertIs(self.qt.activeModalWidget(), dialog)
+            dialog.install.click()
+            send.assert_called_with(type='install', id=item['id'], visible=False)
+
+    def test_restart_result_is_modal_and_dismissible(self):
+        dialog = self.window.updates
+        for result, state in [('updated', 'updated'), ('restored', 'error'), ('unchanged', 'error')]:
+            dialog.receive({'type': 'hello', 'supported': True, 'result': result})
+            self.assertIs(self.qt.activeModalWidget(), dialog)
+            self.assertEqual(dialog.state, state)
+            self.assertFalse(dialog.auto.isActive())
+            dialog.dismiss.click()
+            dialog.show_pending()
+            self.assertFalse(dialog.isVisible())
 
     def test_adapter_header_uses_available_space(self):
         title = self.window.adapter_title

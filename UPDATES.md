@@ -2,7 +2,7 @@
 
 [Using automatic updates](README.md#appimage-updates) · [Test a restart and rollback](TESTING.md#exercise-appimage-updates)
 
-LinkWatch 1.0.4 is the first build with a verifier. Existing users install it once. A subsequent signed release reaches those installations when it becomes the latest public stable release of [iruixos/LinkWatch](https://github.com/iruixos/LinkWatch/releases).
+LinkWatch 1.0.4 was the first build with a verifier. Users on 1.0.3 or earlier can manually install the latest updater-enabled AppImage directly. A subsequent signed release reaches those installations when it becomes the latest public stable release of [iruixos/LinkWatch](https://github.com/iruixos/LinkWatch/releases).
 
 ## 1. Prepare the release
 
@@ -75,7 +75,7 @@ done
 python3 -B sign_updates.py verify --out "$check" "$check"/*.AppImage
 ```
 
-Finally, open an older updater-enabled AppImage in a test account. Check **Later** and **Restart & install**, then confirm the new version, login entry, event history and preferences. Test both mounted and extract-and-run modes on supported desktops.
+Finally, open an older updater-enabled AppImage in a test account. Check **Later** and **Restart & install**, then confirm the new version, login entry, event history and preferences. A 1.0.4 installation presents this upgrade in its original banner. From 1.0.5 onward, update messages and actions appear in the updates dialog. Test both mounted and extract-and-run modes on supported desktops.
 
 ## How LinkWatch applies an update
 

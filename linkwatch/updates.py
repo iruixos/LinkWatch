@@ -1,17 +1,18 @@
 """Qt side of the AppImage parent's private update channel."""
 from __future__ import annotations
 
+from dataclasses import replace
 import json
 import os
 import re
 import stat
 
-from PySide6.QtCore import QSocketNotifier, QTimer, Qt, QUrl, Signal
+from PySide6.QtCore import QSocketNotifier, QTimer, Qt, QUrl
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QProgressBar,
-                               QPushButton, QSystemTrayIcon, QVBoxLayout)
+from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QFrame, QHBoxLayout,
+                               QLabel, QProgressBar, QPushButton, QVBoxLayout)
 
-from .core import APP, VERSION
+from .core import VERSION
 
 EXIT_UPDATE = 42
 RELEASES = 'https://github.com/iruixos/LinkWatch/releases'
@@ -27,7 +28,7 @@ ERRORS = {
     'busy': 'Close other copies of this AppImage and try again.',
     'space': 'Free up space next to the AppImage and try again.',
     'storage': 'Could not save the update. Check free space and folder permissions.',
-    'manual': 'This copy needs a manual update. Use your usual installer or AppImage manager.',
+    'manual': 'Install new versions with your usual installer or AppImage manager.',
     'failed': 'This build failed to start earlier. Wait for a newer release.',
 }
 
@@ -52,59 +53,130 @@ def parent_channel():
     return None
 
 
-class UpdateBar(QFrame):
-    """An in-window prompt, with the same state available from the system tray."""
-    changed = Signal()
+class UpdateDialog(QDialog):
+    """One reusable modal. Monitoring and the parent channel stay on the main event loop."""
 
     def __init__(self, window):
-        super().__init__()
+        super().__init__(window)
         self.owner = window
-        self.setObjectName('updateBar')
+        self.setObjectName('updates')
+        self.setWindowTitle('LinkWatch updates')
+        self.setModal(True)
+        self.setMinimumWidth(460)
         self.channel = None
         self.supported = False
         self.state = 'idle'
-        self.manual = False
+        self.notice_pending = False
         self.restart = False
         self.pending = ''
         self.buffer = b''
-        self.status = 'Automatic updates are available in writable LinkWatch AppImages.'
         self.auto = QTimer(self)
         self.auto.setSingleShot(True)
         self.auto.timeout.connect(self.startup_check)
-        row = QHBoxLayout(self)
-        row.setContentsMargins(13, 9, 13, 9)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(22, 22, 22, 18)
+        layout.setSpacing(16)
+        header = QHBoxLayout()
+        header.setSpacing(14)
+        self.icon = QLabel()
+        header.addWidget(self.icon, 0, Qt.AlignmentFlag.AlignTop)
         details = QVBoxLayout()
-        details.setSpacing(3)
+        details.setSpacing(6)
         self.title = QLabel()
-        self.title.setProperty('role', 'section')
+        self.title.setObjectName('updateTitle')
+        self.title.setTextFormat(Qt.TextFormat.PlainText)
+        self.title.setWordWrap(True)
         self.description = QLabel()
+        self.description.setObjectName('updateDescription')
         self.description.setWordWrap(True)
         self.description.setTextFormat(Qt.TextFormat.PlainText)
+        details.addWidget(self.title)
+        details.addWidget(self.description)
+        header.addLayout(details, 1)
+        layout.addLayout(header)
         self.progress = QProgressBar()
         self.progress.setRange(0, 100)
         self.progress.setAccessibleName('Update download progress')
         self.progress.setTextVisible(False)
-        self.progress.setFixedHeight(5)
-        for widget in (self.title, self.description, self.progress):
-            details.addWidget(widget)
-        row.addLayout(details, 1)
+        self.progress.setFixedHeight(6)
+        layout.addWidget(self.progress)
+        divider = QFrame()
+        divider.setObjectName('updateDivider')
+        divider.setFixedHeight(1)
+        layout.addWidget(divider)
+        self.automatic_updates = QCheckBox('Check and download updates on startup')
+        self.automatic_updates.setChecked(window.settings.automatic_updates)
+        self.automatic_updates.clicked.connect(self.save_automatic)
+        self.automatic_updates.setToolTip('Saved immediately. Restarting always needs your approval.')
+        layout.addWidget(self.automatic_updates)
+        self.setting_error = QLabel('Could not save this preference. Check your settings folder permissions.')
+        self.setting_error.setObjectName('updateSettingError')
+        self.setting_error.setWordWrap(True)
+        self.setting_error.hide()
+        layout.addWidget(self.setting_error)
+        layout.addStretch()
+        row = QHBoxLayout()
+        row.setSpacing(9)
         self.open_release = QPushButton('Open releases')
         self.open_release.clicked.connect(self.open_downloads)
-        self.dismiss = QPushButton('Later')
-        self.dismiss.clicked.connect(self.hide)
+        self.dismiss = QPushButton('Close')
+        self.dismiss.clicked.connect(self.reject)
+        self.check_updates = QPushButton('Check for updates')
+        self.check_updates.clicked.connect(self.check)
         self.install = QPushButton('Restart && install')
         self.install.setObjectName('installUpdate')
         self.install.clicked.connect(self.request_restart)
-        for button in (self.open_release, self.dismiss, self.install):
+        row.addWidget(self.open_release)
+        row.addStretch()
+        for button in (self.dismiss, self.check_updates, self.install):
             row.addWidget(button)
-        self.hide()
-        self.button = QPushButton('Open releases')
-        self.button.setObjectName('checkUpdate')
-        self.button.clicked.connect(self.user_action)
+        for button in (self.dismiss, self.open_release, self.check_updates, self.install):
+            # Enter during a state change must never approve a restart.
+            button.setAutoDefault(False)
+        layout.addLayout(row)
+        self.show_status('idle', f'LinkWatch {VERSION}', ERRORS['manual'])
 
     def attach_tray(self, menu):
-        self.action = menu.addAction('Open releases', self.user_action)
-        self.refresh_actions()
+        self.action = menu.addAction('Updates…', self.present)
+
+    def save_automatic(self, enabled):
+        settings = replace(self.owner.settings, automatic_updates=enabled)
+        try:
+            settings.save()
+        except (ValueError, OSError):
+            self.automatic_updates.setChecked(self.owner.settings.automatic_updates)
+            self.setting_error.show()
+            return
+        self.owner.settings = settings
+        self.setting_error.hide()
+        if not enabled:
+            self.auto.stop()
+
+    def present(self):
+        if self.owner.allow_close:
+            return
+        other = QApplication.activeModalWidget()
+        if other is not None and other is not self:
+            self.notice_pending = True
+            return
+        self.notice_pending = False
+        if not self.isVisible():
+            self.icon.setPixmap(self.owner.windowIcon().pixmap(46, 46))
+            self.automatic_updates.setChecked(self.owner.settings.automatic_updates)
+            self.show()
+            self.dismiss.setFocus()
+        self.raise_()
+        self.activateWindow()
+
+    def show_pending(self):
+        # Deliver a deferred result once, after login, minimisation or another dialog.
+        if (self.notice_pending and self.owner.isVisible() and not self.owner.isMinimized()
+                and not self.owner.preferences_open):
+            self.present()
+
+    def reject(self):
+        if self.state != 'installing' or self.owner.allow_close:
+            super().reject()
 
     def connect_parent(self, channel):
         if channel is None:
@@ -134,8 +206,8 @@ class UpdateBar(QFrame):
                 os.close(fd)
             self.channel = None
         self.supported = False
-        if not self.restart:
-            self.show_status('error', 'Updates unavailable', ERRORS['manual'], show=self.manual)
+        if not self.restart and not self.owner.allow_close:
+            self.show_status('error', 'Updates unavailable', ERRORS['manual'])
 
     def read_messages(self, *_):
         try:
@@ -159,102 +231,85 @@ class UpdateBar(QFrame):
         except (OSError, ValueError, TypeError, KeyError, RecursionError):
             self.disconnect_parent()
 
-    def refresh_actions(self):
-        text = {
-            'checking': 'Checking…', 'progress': 'Downloading…', 'ready': 'Update ready',
-            'installing': 'Preparing restart…',
-        }.get(self.state, 'Check for updates' if self.supported else 'Open releases')
-        for action in (self.button, self.action):
-            action.setText(text)
-            action.setToolTip(self.status)
-            action.setEnabled(self.state not in ('checking', 'progress', 'installing'))
-        self.changed.emit()
-
-    def show_status(self, state, title, description, *, show=True):
+    def show_status(self, state, title, description, *, announce=False):
         self.state = state
-        self.status = f'{title} · {description}' if state == 'ready' else description
+        self.status = f'{title} · {description}'
         self.title.setText(title)
         self.description.setText(description)
         self.progress.setVisible(state == 'progress')
+        self.automatic_updates.setVisible(self.supported)
+        self.automatic_updates.setEnabled(state != 'installing')
+        self.check_updates.setVisible(self.supported and state in ('idle', 'current', 'updated', 'error'))
         self.install.setVisible(state == 'ready')
-        self.open_release.setVisible(state == 'error')
-        self.dismiss.setText('Later' if state == 'ready' else 'Dismiss')
-        self.dismiss.setVisible(state not in ('installing', 'progress', 'checking'))
-        self.refresh_actions()
-        self.setVisible(show)
+        self.open_release.setVisible(state == 'error' or not self.supported)
+        self.dismiss.setText({'ready': 'Later', 'checking': 'Hide', 'progress': 'Hide'}.get(state, 'Close'))
+        self.dismiss.setEnabled(state != 'installing')
+        if announce and not self.isVisible():
+            self.notice_pending = True
+            self.show_pending()
 
     def open_downloads(self):
         QDesktopServices.openUrl(QUrl(RELEASES))
 
     def startup_check(self):
         if self.owner.settings.automatic_updates and self.state == 'idle':
-            self.check(False)
+            self.check()
 
-    def user_action(self):
-        if not self.supported:
-            self.open_downloads()
-        else:
-            self.owner.show_window()
-            if self.state == 'ready':
-                self.show()
-            else:
-                self.check(True)
-            self.owner.centralWidget().ensureWidgetVisible(self)
-
-    def check(self, manual):
+    def check(self):
         if not self.supported or self.state in ('checking', 'progress', 'ready', 'installing'):
             return
         self.auto.stop()
-        self.manual = manual
         self.pending = ''
-        self.show_status('checking', 'Checking for updates', 'Contacting GitHub Releases…', show=manual)
+        self.show_status('checking', 'Checking for updates', 'Contacting GitHub Releases…')
         self.send(type='check')
 
     def request_restart(self):
-        if self.state != 'ready' or not self.pending or self.owner.allow_close:
+        if self.state != 'ready' or not self.pending or not self.isVisible() or self.owner.allow_close:
             return
-        self.manual = True
         self.show_status('installing', 'Preparing restart', 'Rechecking the downloaded AppImage…')
-        self.send(type='install', id=self.pending, visible=self.owner.isVisible())
+        self.send(type='install', id=self.pending,
+                  visible=self.owner.isVisible() and not self.owner.isMinimized())
 
     def receive(self, msg):
         kind = msg['type']
         if kind == 'hello':
             self.supported = msg.get('supported') is True
-            self.status = ('Check GitHub for a new release of this edition.' if self.supported
-                           else ERRORS['manual'])
-            self.refresh_actions()
             result = msg.get('result')
             if result == 'updated':
-                self.show_status('updated', f'LinkWatch {VERSION} installed', 'Monitoring has resumed.')
+                self.show_status('updated', f'LinkWatch {VERSION} installed', 'Monitoring has resumed.',
+                                 announce=True)
             elif result in ('restored', 'unchanged'):
                 self.show_status('error', 'Update could not start',
-                                 f'LinkWatch {VERSION} is running again. Your previous copy is intact.')
-            elif self.supported and self.owner.settings.automatic_updates:
-                self.auto.start(3000)
+                                 f'LinkWatch {VERSION} is running again. Your previous copy is intact.',
+                                 announce=True)
+            else:
+                self.show_status('idle', f'LinkWatch {VERSION}',
+                                 'Check GitHub for a newer version of this edition.' if self.supported
+                                 else ERRORS['manual'])
+                if self.supported and self.owner.settings.automatic_updates:
+                    self.auto.start(3000)
         elif kind == 'progress' and self.state in ('checking', 'progress'):
             received, total = msg['received'], msg['total']
             if not (type(received) is int and type(total) is int and 0 < received <= total):
                 raise ValueError
-            self.progress.setValue(int(100 * received / total))
+            percent = int(100 * received / total)
+            self.progress.setValue(percent)
             self.show_status('progress', 'Downloading LinkWatch',
-                             f'{received / 1048576:.1f} of {total / 1048576:.1f} MiB')
+                             f'{percent}%  ·  {received / 1048576:.1f} of {total / 1048576:.1f} MiB')
         elif kind == 'ready' and self.state in ('checking', 'progress'):
             if not re.fullmatch('[0-9a-f]{64}', msg['id']) or not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', msg['version']):
                 raise ValueError
             self.pending = msg['id']
             revision = '' if msg['revision'] == 1 else f" r{msg['revision']}"
             title = f"LinkWatch {msg['version']}{revision} is ready"
-            self.show_status('ready', title, 'Restart to install. Monitoring will pause briefly.')
-            if (not self.owner.isVisible() and self.owner.settings.notifications
-                    and self.owner.tray.isVisible()):
-                self.owner.tray.showMessage(APP, title + '. Open LinkWatch to restart.',
-                                            QSystemTrayIcon.MessageIcon.Information, 6000)
+            self.show_status('ready', title,
+                             f'Version {VERSION} is installed.\nMonitoring will pause briefly during restart.',
+                             announce=True)
         elif kind == 'current':
-            self.show_status('current', 'Up to date', f'LinkWatch {VERSION} is current.', show=self.manual)
+            self.show_status('current', 'Up to date', f'LinkWatch {VERSION} is current.')
         elif kind == 'error':
             detail = ERRORS.get(msg.get('code'), 'The update could not be verified. Your copy is unchanged.')
-            self.show_status('error', 'Update unavailable', detail, show=self.manual)
+            self.show_status('error', 'Update unavailable', detail)
         elif (kind == 'quit' and self.state == 'installing' and self.pending
               and msg.get('id') == self.pending and not self.owner.allow_close):
             self.restart = True

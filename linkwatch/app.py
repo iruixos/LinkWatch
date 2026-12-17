@@ -33,7 +33,7 @@ from .traffic import TrafficClassifier
 from .trafficgraph import TrafficGraph
 from .brandcredit import BrandCredit
 from .brandheader import BrandHeader
-from .updates import EXIT_UPDATE, UpdateBar, parent_channel
+from .updates import EXIT_UPDATE, UpdateDialog, parent_channel
 from .core import (APP, VERSION, Settings, Snapshot, Event, Store, LABELS,
     config_dir, state_dir, boot_id, snapshot, journal_event,
     changes, rates, duration, local_time, export_csv, csv_text, valid_iface, sampled_uptime)
@@ -434,23 +434,6 @@ class SettingsDialog(QDialog):
         form.addRow('Hardware polling interval', self.hw_interval)
         form.addRow('Startup', self.autostart)
         form.addRow('Main window on startup', self.startup_mode)
-        self.automatic_updates = QCheckBox('Check and download updates on startup')
-        self.automatic_updates.setChecked(settings.automatic_updates)
-        updates = getattr(parent, 'updates', None)
-        self.automatic_updates.setEnabled(False)
-        form.addRow('App updates', self.automatic_updates)
-        if updates is not None:
-            self.update_status = label('', 'muted')
-            self.update_status.setWordWrap(True)
-            self.update_status.setMinimumWidth(215)
-            self.check_updates = QPushButton()
-            update_row = QHBoxLayout()
-            update_row.addWidget(self.update_status, 1)
-            update_row.addWidget(self.check_updates)
-            form.addRow('', update_row)
-            updates.changed.connect(self.refresh_updates)
-            self.check_updates.clicked.connect(self.manual_update)
-            self.refresh_updates()
         note = label('Kernel events are followed continuously. Sampling controls live statistics and counter checks only.', 'muted')
         note.setWordWrap(True)
         layout.addWidget(note)
@@ -471,25 +454,6 @@ class SettingsDialog(QDialog):
                         + scroll.verticalScrollBar().sizeHint().width()),
                     min(available.height() - 64, body.sizeHint().height() + buttons.sizeHint().height()
                         + margins.top() + margins.bottom() + outer.spacing()))
-
-    def refresh_updates(self):
-        updates = self.parent().updates
-        self.automatic_updates.setEnabled(updates.supported)
-        self.automatic_updates.setToolTip(
-            'Check GitHub Releases for this AppImage edition. Restarting always needs your approval.'
-            if updates.supported else 'Available in a writable LinkWatch AppImage.')
-        pending = updates.state == 'ready'
-        self.update_status.setText('Close Preferences to review the downloaded update.' if pending
-                                   else updates.status)
-        self.check_updates.setText('Ready' if pending else updates.button.text())
-        self.check_updates.setEnabled(not pending and updates.button.isEnabled())
-
-    def manual_update(self):
-        updates = self.parent().updates
-        if updates.supported:
-            updates.check(True)
-        else:
-            updates.open_downloads()
 
     def update_accent_row(self, theme):
         dark = theme == 'Dark'
@@ -575,7 +539,6 @@ class SettingsDialog(QDialog):
         return replace(self.draft, interval=self.interval.value(), theme=self.theme.currentText(),
                        accent=self.accent.currentText(), traffic_view=self.traffic_view.currentData(),
                        startup_mode=self.startup_mode.currentData(),
-                       automatic_updates=self.automatic_updates.isChecked(),
                        notifications=self.notify.isChecked(), log_drops=self.drops.isChecked(),
                        exclude_firewall=self.firewall.isChecked(), journal_exclusions=self.exclusion_terms(),
                        hardware_interval=self.hw_interval.value(), auto_select=self.auto_select.isChecked(),
@@ -627,6 +590,7 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(f'{APP}  ·  {VERSION}')
         self.resize(1160, 830)
         self.setMinimumSize(850, 680)
+        self.updates = UpdateDialog(self)
         self._build()
         self.apply_theme()
         self._setup_tray()
@@ -642,6 +606,7 @@ class MainWindow(QMainWindow):
         # Drain the helper even when graph samples are a full minute apart.
         self.refresh_timer.timeout.connect(self.traffic_classifier.drain)
         self.refresh_timer.timeout.connect(self.refresh)
+        self.refresh_timer.timeout.connect(self.updates.show_pending)
         self.refresh_timer.start(1000)
         self.start_monitor()
 
@@ -673,8 +638,6 @@ class MainWindow(QMainWindow):
         self.prefs.clicked.connect(self.open_preferences)
         toolbar.addWidget(self.prefs)
         outer.addLayout(toolbar)
-        self.updates = UpdateBar(self)
-        outer.addWidget(self.updates)
 
         metrics = QGridLayout()
         metrics.setSpacing(9)
@@ -771,7 +734,9 @@ class MainWindow(QMainWindow):
         self.table.setShowGrid(False)
         self.table.verticalHeader().hide()
         self.table.verticalHeader().setDefaultSectionSize(28)
-        self.table.setMinimumHeight(126)
+        # Leave room for the footer at the default window height while retaining
+        # at least two complete rows under the column headings.
+        self.table.setMinimumHeight(110)
         h = self.table.horizontalHeader()
         h.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         h.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
@@ -806,8 +771,14 @@ class MainWindow(QMainWindow):
         footer.setSpacing(14)
         self.brand_credit = BrandCredit()
         footer.addWidget(self.brand_credit)
-        footer.addWidget(label(f'LinkWatch {VERSION}  ·  read-only monitoring', 'muted'))
-        footer.addWidget(self.updates.button)
+        self.version_label = label(role='muted')
+        self.version_label.setTextFormat(Qt.TextFormat.RichText)
+        self.version_label.setTextInteractionFlags(Qt.TextInteractionFlag.LinksAccessibleByMouse
+                                                   | Qt.TextInteractionFlag.LinksAccessibleByKeyboard)
+        self.version_label.setToolTip('Open LinkWatch updates')
+        self.version_label.setAccessibleName(f'LinkWatch {VERSION}, open updates')
+        self.version_label.linkActivated.connect(self.updates.present)
+        footer.addWidget(self.version_label)
         footer.addStretch()
         self.session_label = label('', 'muted')
         footer.addWidget(self.session_label)
@@ -1102,6 +1073,9 @@ class MainWindow(QMainWindow):
         app.setPalette(native)
         app.setStyleSheet(stylesheet(theme, colors))
         self.setWindowIcon(icon_for(self.colors.accent))
+        self.version_label.setText(
+            f'<a href="#updates" style="color: {colors.accent}">LinkWatch {VERSION}</a>'
+            '&nbsp; · &nbsp;read-only monitoring')
         self.banner.set_appearance(theme, self.colors)
         self.brand_credit.set_appearance(self.colors)
         self.graph.set_appearance(self.colors)
@@ -1492,12 +1466,12 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, APP, f'Data directory: {state_dir()}')
 
     def open_preferences(self):
-        if self.preferences_open:
+        if self.preferences_open or self.updates.isVisible():
             return
+        self.preferences_open = True
         self.show_window()
         self.inventory_at = 0.0
         self.check_inventory()
-        self.preferences_open = True
         self.update_review()
         dialog = SettingsDialog(self.settings, self, dict(self.adapters), lambda: self.current)
         try:
@@ -1563,6 +1537,7 @@ class MainWindow(QMainWindow):
         self.raise_()
         self.activateWindow()
         self.refresh()
+        self.updates.show_pending()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -1583,6 +1558,7 @@ class MainWindow(QMainWindow):
         QApplication.instance().quit()
 
     def shutdown(self):
+        self.updates.hide()
         self.updates.disconnect_parent()
         self.timer.stop()
         self.refresh_timer.stop()

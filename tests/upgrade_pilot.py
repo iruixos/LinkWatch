@@ -17,7 +17,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKER = ROOT / 'packaging/appimage'
-FIRST, NEXT, BROKEN = '1.0.4', '1.0.5', '1.0.6'
+FIRST, NEXT, BROKEN = '1.0.5', '1.0.6', '1.0.7'
 
 # Exercise the normal HTTPS redirect and bounded response path, replacing only
 # the connection at its network boundary with a local HTTP response.
@@ -62,36 +62,41 @@ DRIVER = r'''
         # Offscreen pilot only. Trigger actual Qt controls in response to messages.
         from PySide6.QtCore import QTimer as PilotTimer
         mode = (Path.home() / 'scenario').read_text()
-        bar = window.updates
+        dialog = window.updates
         def pilot_event(event):
             with (Path.home() / 'events').open('a') as log:
                 print(VERSION, event, file=log, flush=True)
         def pilot():
-            state = bar.state
+            state = dialog.state
             if mode == 'disabled':
-                assert bar.supported and state == 'idle' and not bar.auto.isActive()
+                assert dialog.supported and state == 'idle' and not dialog.auto.isActive()
                 pilot_event('disabled')
                 window.quit_app()
                 return
-            if state == 'idle' and not bar.supported and not bar.channel:
-                pilot_event(f'{state} {bar.channel} {bar.status}, {os.environ.get("APPIMAGE")} / {os.environ.get("APPDIR")}')
+            if state == 'idle' and not dialog.supported and not dialog.channel:
+                pilot_event(f'{state} {dialog.channel} {dialog.status}, {os.environ.get("APPIMAGE")} / {os.environ.get("APPDIR")}')
                 app.exit(54)
                 return
             if state in ('idle', 'checking', 'progress', 'installing'):
+                assert dialog.isVisible() == (state == 'installing')
                 PilotTimer.singleShot(80, pilot)
                 return
-            pilot_event(state + ' ' + bar.status)
+            pilot_event(state + ' ' + dialog.status)
+            if state in ('ready', 'updated') or mode == 'rollback':
+                assert dialog.isVisible() and app.activeModalWidget() is dialog
+            else:
+                assert not dialog.isVisible()  # silent current build or background error
             if state == 'ready':
-                bar.grab().save(str(Path.home() / 'ready.png'))
+                dialog.grab().save(str(Path.home() / 'ready.png'))
                 if mode == 'later':
-                    bar.dismiss.click()
-                    assert not bar.isVisible() and not bar.restart
-                    bar.button.click()
-                    assert bar.isVisible()
-                    bar.dismiss.click()
+                    dialog.dismiss.click()
+                    assert not dialog.isVisible() and not dialog.restart
+                    window.version_label.linkActivated.emit('#updates')
+                    assert dialog.isVisible()
+                    dialog.dismiss.click()
                     window.quit_app()
                 else:
-                    bar.install.click()
+                    dialog.install.click()
             else:
                 window.quit_app()
         pilot_event('primary')

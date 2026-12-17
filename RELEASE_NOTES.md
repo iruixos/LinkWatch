@@ -1,19 +1,17 @@
-# iruixos LinkWatch 1.0.4
+# iruixos LinkWatch 1.0.5
 
 December 16, 2026
 
-## Signed AppImage updates
+## A separate window for updates
 
-LinkWatch now checks GitHub Releases after startup and downloads a newer stable build of your edition while monitoring continues. Once it verifies the download, choose **Restart & install** to switch versions and reopen the app. Choose **Later** to keep monitoring. Use **Update ready** to return to the prompt.
+Update notices, download progress, the automatic startup setting and restart controls now share one dialog. The dashboard keeps its layout and scroll position. Click the **LinkWatch version number** at the bottom of the dashboard or choose **Updates…** from the tray to open the dialog at any time.
 
-A normal quit never installs a pending update. LinkWatch keeps the current AppImage path, login entry, preferences, event history and optional traffic helper. If the new process exits before the dashboard or tray starts, LinkWatch attempts to restore and reopen the previous copy.
+Startup checks and downloads run in the background. Once an update is verified, choose **Restart & install** or **Later**. Closing the dialog or pressing **Esc** also defers installation. Monitoring continues until you approve a restart. If LinkWatch is minimised or in the tray, the prompt waits until you return.
 
-Use **Preferences → App updates** to see the last result, check manually or turn off startup checks. An offline or unsuccessful automatic check leaves the dashboard undisturbed.
+The **Check and download updates on startup** setting moved from Preferences to the updates dialog. Your current choice is preserved. Changes save immediately. The Events table also fits more easily in the default window.
 
-## Upgrade once to enable future updates
+## Upgrade
 
-Quit older versions with **Ctrl+Q** or **Quit monitoring**. Replace the previous AppImage with the same edition of 1.0.4, using Gear Lever’s replace option if integrated. Open that copy. Older releases lack the updater and cannot fetch this first version automatically.
-
-Use a user-owned AppImage in a writable local folder. In-app updates use host Python 3.10+, OpenSSL 3+ and Linux atomic file exchange. The system Qt edition continues to use the distribution’s PySide6. The bundled v3 edition requires x86-64-v3 and glibc 2.44+. Source users can extract `iruixos-linkwatch-1.0.4.zip` and run `./install.sh` as their desktop user.
+A writable LinkWatch 1.0.4 AppImage can receive this release through its existing update banner once the release is public. The new dialog takes effect after restart. For a manual upgrade, quit LinkWatch and replace the AppImage with the same edition of 1.0.5. Source users can extract `iruixos-linkwatch-1.0.5.zip` and run `./install.sh` as their desktop user.
 
 [Installation](README.md#run-the-appimage) · [Updates and privacy](README.md#appimage-updates) · [Verification](TESTING.md)
