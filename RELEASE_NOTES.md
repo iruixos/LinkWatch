@@ -1,21 +1,13 @@
-# iruixos LinkWatch 1.0.6
+# iruixos LinkWatch 1.0.7
 
 December 16, 2026
 
-## A one-time upgrade to restore AppImage updates
+## AppImage update test
 
-**If you have 1.0.5 or earlier, install 1.0.6 manually once.** Versions 1.0.4 and 1.0.5 looked for downloads under tags such as `v1.0.5`. LinkWatch publishes releases under `release-1.0.5` and similar tags. That mismatch could show “Update unavailable” even when the release was public.
+This version-only release tests the signed in-app update from 1.0.6. There are no feature changes or bug fixes.
 
-1. Download your existing AppImage edition, either **system Qt** or **bundled v3**, and its matching `.AppImage.sha256` file. Verify the checksum and make the AppImage executable.
-2. Choose **Quit monitoring** and replace the old AppImage at the same path. If you use Gear Lever, replace the integrated copy.
-3. Launch LinkWatch and check for **1.0.6** in the footer. Your preferences, event history and login settings stay in place.
+1. Open your **1.0.6 AppImage** with **Include pre-releases** turned off. LinkWatch checks for updates automatically unless you disabled startup checks. To check manually, click the version number and choose **Check for updates**.
+2. When 1.0.7 is ready, choose **Restart & install**. Choose **Later** to keep monitoring and install when convenient.
+3. After LinkWatch reopens, confirm that the footer shows **1.0.7**, monitoring has resumed and your preferences and event history are intact.
 
-## Stable updates and optional pre-releases
-
-LinkWatch now follows GitHub’s Latest release without assuming a tag format. Click the version number or choose **Updates…** from the tray to check manually. When a signed download is ready, choose **Restart & install** or **Later**. If a release file is missing, the dialog now identifies which one.
-
-Stable updates are the default. Enable **Include pre-releases** in the updates dialog to try early builds discovered through GitHub’s Atom feed. These builds go through the same signature and file checks. Turning the setting off keeps your installed version until a newer stable build is available.
-
-Source users can extract `iruixos-linkwatch-1.0.6.zip` and run `./install.sh` as their desktop user.
-
-[Installation](README.md#run-the-appimage) · [Updates and privacy](README.md#appimage-updates) · [Verification](TESTING.md)
+The AppImage keeps its original filename and location. If you’re using 1.0.5 or earlier, [replace the AppImage manually once](README.md#appimage-updates). Source installations continue to use `./install.sh` for upgrades.

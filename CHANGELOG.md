@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.7 · December 16, 2026
+
+Version-only release to test the signed AppImage update from 1.0.6. Features, settings and monitoring behavior are unchanged.
+
 ## 1.0.6 · December 16, 2026
 
 LinkWatch now downloads stable AppImages through GitHub Latest without assuming a tag format. **Include pre-releases** adds signed builds discovered through GitHub’s Atom feed. The updates dialog identifies missing release files. Maintainers can check every signed public download with `sign_updates.py verify --github`. Users of 1.0.5 and earlier need to [replace their AppImage once](README.md#appimage-updates).
