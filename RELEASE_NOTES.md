@@ -1,15 +1,19 @@
-# iruixos LinkWatch 1.0.2
+# iruixos LinkWatch 1.0.4
 
-December 10, 2026
+December 16, 2026
 
-Local and Internet traffic graphs now have a setup path in both distributions. The source installer offers the optional traffic helper, and each AppImage includes the same installer and C source. The **Helper setup** control below the graph shows the command for the copy you are running. After setup, LinkWatch automatically starts collecting classified rates. Prior gaps stay blank.
+## Signed AppImage updates
 
-## Upgrade
+LinkWatch now checks GitHub Releases after startup and downloads a newer stable build of your edition while monitoring continues. Once it verifies the download, choose **Restart & install** to switch versions and reopen the app. Choose **Later** to keep monitoring. Use **Update ready** to return to the prompt.
 
-Quit the previous version with **Ctrl+Q** or **Quit monitoring**. For the Lenovo on CachyOS, replace the previous AppImage in Gear Lever with `LinkWatch-1.0.2-x86_64-system-qt.AppImage`. A working helper carries over. Preferences and recorded history use the same directories as 1.0.0 and 1.0.1-dev.1.
+A normal quit never installs a pending update. LinkWatch keeps the current AppImage path, login entry, preferences, event history and optional traffic helper. If the new process exits before the dashboard or tray starts, LinkWatch attempts to restore and reopen the previous copy.
 
-To install from source with the split graphs enabled, extract `iruixos-linkwatch-1.0.2.zip` and run `./install.sh --with-traffic-helper` as your desktop user. Only the helper setup needs sudo. The README also covers extracting the helper directly from an AppImage, repairing its permissions and removing it. [Installation and traffic setup](README.md#traffic-and-preferences)
+Use **Preferences → App updates** to see the last result, check manually or turn off startup checks. An offline or unsuccessful automatic check leaves the dashboard undisturbed.
 
-## Desktop fixes carried forward
+## Upgrade once to enable future updates
 
-**Ctrl+Q** quits monitoring from the dashboard, including when the tray is active. An uncaught callback exception records its traceback and requests an orderly exit. Startup and exit logs include the display backend, Qt version and event-loop exit code to help investigate desktop input problems.
+Quit older versions with **Ctrl+Q** or **Quit monitoring**. Replace the previous AppImage with the same edition of 1.0.4, using Gear Lever’s replace option if integrated. Open that copy. Older releases lack the updater and cannot fetch this first version automatically.
+
+Use a user-owned AppImage in a writable local folder. In-app updates use host Python 3.10+, OpenSSL 3+ and Linux atomic file exchange. The system Qt edition continues to use the distribution’s PySide6. The bundled v3 edition requires x86-64-v3 and glibc 2.44+. Source users can extract `iruixos-linkwatch-1.0.4.zip` and run `./install.sh` as their desktop user.
+
+[Installation](README.md#run-the-appimage) · [Updates and privacy](README.md#appimage-updates) · [Verification](TESTING.md)

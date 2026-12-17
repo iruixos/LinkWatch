@@ -2,7 +2,7 @@
 
 LinkWatch is a Linux desktop monitor for investigating intermittent network links. It shows carrier state, negotiated speed, the connected switch and port when advertised, and a history of link losses and recoveries. Use it to answer questions such as *When did Ethernet go down?*, *How long did recovery take?* and *Which switch port did the adapter see afterward?*
 
-**1.0.2** includes the native traffic helper source and installer in the source ZIP and AppImages. The optional helper measures **Local only** and **Internet only** rates. If it needs setup, the graph shows instructions for your installation. LinkWatch runs as your desktop user and keeps its history on your computer. [Release notes](RELEASE_NOTES.md)
+**1.0.4** adds [signed AppImage updates](#appimage-updates). LinkWatch can download a new release while it monitors your connection. You choose when to restart. Your event history stays on your computer. [Release notes](RELEASE_NOTES.md)
 
 ![LinkWatch dashboard showing link state, negotiated speed, connected switch, traffic and event history using sample data](docs/dashboard.png)
 
@@ -12,30 +12,47 @@ Choose an AppImage for your x86-64 Linux machine. Both editions monitor the same
 
 ### System Qt edition for CachyOS and Arch
 
-`LinkWatch-1.0.2-x86_64-system-qt.AppImage` uses your system’s `/usr/bin/python3` (Python 3.10+) and PySide6 6.4+ with Qt SVG. This is the option for x86-64-v3 laptops and other x86-64 machines whose distribution supplies the desktop runtime. On CachyOS or Arch, install the dependencies once. If the source installation already runs on this machine, you have them.
+`LinkWatch-1.0.4-x86_64-system-qt.AppImage` uses your system’s `/usr/bin/python3` (Python 3.10+) and PySide6 6.4+ with Qt SVG. This is the option for x86-64-v3 laptops and other x86-64 machines whose distribution supplies the desktop runtime. On CachyOS or Arch, install the dependencies once. If the source installation already runs on this machine, you have them.
 
 ```sh
-sudo pacman -S --needed python pyside6 qt6-svg
-sha256sum -c LinkWatch-1.0.2-x86_64-system-qt.AppImage.sha256
-chmod +x LinkWatch-1.0.2-x86_64-system-qt.AppImage
-./LinkWatch-1.0.2-x86_64-system-qt.AppImage
+sudo pacman -S --needed python pyside6 qt6-svg openssl
+sha256sum -c LinkWatch-1.0.4-x86_64-system-qt.AppImage.sha256
+chmod +x LinkWatch-1.0.4-x86_64-system-qt.AppImage
+./LinkWatch-1.0.4-x86_64-system-qt.AppImage
 ```
 
 Run the AppImage as your desktop user. For application-menu integration, open the system Qt file in Gear Lever. For an existing Gear Lever installation, use its option to replace the previous AppImage.
 
 ### Bundled edition for x86-64-v3
 
-`LinkWatch-1.0.2-x86_64-v3.AppImage` bundles Python, PySide6 and Qt. It requires an **x86-64-v3 CPU and glibc 2.44 or later**. Run `getconf GNU_LIBC_VERSION` to check glibc. In the output of `/lib64/ld-linux-x86-64.so.2 --help`, look for `x86-64-v3 (supported, searched)`. A bare `x86-64-v3` line indicates that this CPU cannot run the bundled edition.
+`LinkWatch-1.0.4-x86_64-v3.AppImage` bundles Python, PySide6 and Qt. It requires an **x86-64-v3 CPU and glibc 2.44 or later**. Run `getconf GNU_LIBC_VERSION` to check glibc. In the output of `/lib64/ld-linux-x86-64.so.2 --help`, look for `x86-64-v3 (supported, searched)`. A bare `x86-64-v3` line indicates that this CPU cannot run the bundled edition.
 
 ```sh
-sha256sum -c LinkWatch-1.0.2-x86_64-v3.AppImage.sha256
-chmod +x LinkWatch-1.0.2-x86_64-v3.AppImage
-./LinkWatch-1.0.2-x86_64-v3.AppImage
+sha256sum -c LinkWatch-1.0.4-x86_64-v3.AppImage.sha256
+chmod +x LinkWatch-1.0.4-x86_64-v3.AppImage
+./LinkWatch-1.0.4-x86_64-v3.AppImage
 ```
 
-For either edition, append `--version` to print the version or `--minimized` to start in the tray. If FUSE mounting is unavailable, append `--appimage-extract-and-run` to the launch command. To remove an AppImage, quit LinkWatch and remove the file or its Gear Lever entry.
+For either edition, append `--version` to print the version or `--minimized` to start in the tray. If FUSE mounting is unavailable, append `--appimage-extract-and-run` to the launch command. Before removing an AppImage, turn off login startup in Preferences, quit LinkWatch and remove the file or its Gear Lever entry.
 
 Both editions use the host’s `journalctl` for kernel logs, `nmcli` for switch discovery, `ethtool` for hardware diagnostics, and `iw` for Wi-Fi bitrate. For the optional Local and Internet graphs, the AppImage can extract its own helper. [Traffic setup](#traffic-and-preferences)
+
+## AppImage updates
+
+**Upgrading from 1.0.3 or earlier?** Quit LinkWatch and replace the old AppImage with 1.0.4 once, using the same edition. If you use Gear Lever, replace the integrated copy and launch that copy. A stable filename such as `~/Applications/LinkWatch.AppImage` is convenient for a standalone installation. In-app updates keep the current path, even when its name contains an older version. Use `--version` to check what is running.
+
+About three seconds after the dashboard or tray starts, LinkWatch checks GitHub Releases for a newer stable build of your edition. A compatible update downloads in the background. After checking the signed release information, file size, SHA-256 and startup compatibility, LinkWatch offers two choices.
+
+![Sample LinkWatch update prompt with Later and Restart & install](docs/update-ready.png)
+
+- **Restart & install** pauses monitoring, closes the event database, replaces the AppImage and opens LinkWatch again. If the new process exits before its dashboard or tray is ready, LinkWatch attempts to restore and open the previous version.
+- **Later** keeps monitoring. Choose **Update ready** on the dashboard or in the tray to return to the prompt. A normal quit leaves the current version installed. On the next check, LinkWatch verifies the release again and reuses a matching download.
+
+Use **Check for updates** on the dashboard, in the tray or in **Preferences** to check manually. In **Preferences → App updates**, clear **Check and download updates on startup** and save to disable future startup checks. Do this if a separate manager handles updates for this copy. If you launch to the tray, an update will wait there without opening the window.
+
+Automatic updates require a user-owned, executable AppImage in a writable folder you own, host Python 3.10+ at `/usr/bin/python3`, OpenSSL 3+ at `/usr/bin/openssl` and a filesystem supporting atomic file exchange. Use a local folder without group or public write access. LinkWatch keeps the download or previous image and update state in a private `.linkwatch-update-…` folder beside the AppImage. It never requests administrator access or replaces the optional traffic helper. Source installations and ineligible copies offer **Open releases** for manual upgrades.
+
+Checks request two small files from GitHub and download a matching AppImage when needed. GitHub and its asset servers receive normal HTTPS request information, including your IP address. LinkWatch sends no adapter details, traffic samples, preferences or event history. Offline checks leave monitoring running. The last result appears in Preferences.
 
 ## Install from source on CachyOS or Arch Linux
 
@@ -45,16 +62,16 @@ You need Bash, Python 3 and PySide6 (Qt 6). The supplied installer uses `/usr/bi
 sudo pacman -S --needed python pyside6 unzip
 ```
 
-Download **iruixos-linkwatch-1.0.2.zip** and **SHA256SUMS** from the same GitHub release. From the download directory, verify and extract the archive, then install as your regular desktop user.
+Download **iruixos-linkwatch-1.0.4.zip** and **SHA256SUMS** from the same GitHub release. From the download directory, verify and extract the archive, then install as your regular desktop user.
 
 ```sh
 sha256sum -c SHA256SUMS
-unzip iruixos-linkwatch-1.0.2.zip
-cd iruixos-linkwatch-1.0.2
+unzip iruixos-linkwatch-1.0.4.zip
+cd iruixos-linkwatch-1.0.4
 ./install.sh
 ```
 
-From a repository checkout, run `./install.sh` at the repository root. If your extractor stripped executable permissions, run `bash install.sh`. Use `./install.sh --autostart` to launch in the tray at login, or `./install.sh --no-autostart` to turn login startup off. Omitting both autostart flags preserves the existing login preference. Interactive installs offer to set up a missing traffic helper. Use `./install.sh --with-traffic-helper` to install or repair it explicitly, or `--without-traffic-helper` to skip setup. Both options work with either autostart flag.
+From a repository checkout, run `./install.sh` at the repository root. If your extractor stripped executable permissions, run `bash install.sh`. Use `./install.sh --autostart` to start at login with your chosen window behaviour, or `./install.sh --no-autostart` to turn login startup off. Omitting both autostart flags preserves the existing login preference. Interactive installs offer to set up a missing traffic helper. Use `./install.sh --with-traffic-helper` to install or repair it explicitly, or `--without-traffic-helper` to skip setup. Both options work with either autostart flag.
 
 Open **iruixos LinkWatch** from the application menu. The installer also prints the launcher path. With the default XDG directories, use the following command.
 
@@ -85,6 +102,20 @@ On Arch-based systems, `ethtool` and `iw` can be installed with `sudo pacman -S 
 5. Close the dashboard to keep monitoring in the tray when the desktop provides one. To end the session, press **Ctrl+Q** in the dashboard or choose **Quit monitoring** in the tray menu. If no system tray is available, LinkWatch opens the dashboard even when launched minimized.
 
 Startup adapter selection samples existing traffic, preferring connected physical adapters. LinkWatch keeps the selected adapter throughout a session, including a disconnect. Each adapter can have a friendly name and speed profile. Wi-Fi’s automatic reference follows different rules from wired minimum-speed warnings because radio rates vary.
+
+## Login and window behaviour
+
+Open **Preferences** from the dashboard or tray. Tick **Start LinkWatch when I log in** to start monitoring automatically for your desktop account. New installations leave this off. Choose **Main window on startup** and select **Save**. Changes take effect the next time LinkWatch starts.
+
+| Main window on startup | Started from the menu | Started at login if enabled |
+| --- | --- | --- |
+| Open the main window | Dashboard | Dashboard |
+| Minimise to the system tray | Tray | Tray |
+| Minimise only at login (default) | Dashboard | Tray |
+
+Click the tray icon or choose **Open LinkWatch** to restore the dashboard. Launching LinkWatch again from the menu also brings the running window forward. If the panel is still starting at login, LinkWatch allows five seconds for a tray to appear before opening the dashboard. The command-line option `--minimized` overrides the window choice for one launch.
+
+With Gear Lever, integrate the AppImage first and enable login startup from that copy. LinkWatch records the AppImage's location. If you move or rename it later, turn login startup off, save, then enable it again from the new location.
 
 ## Identify a switch or trace a port move
 
@@ -141,7 +172,7 @@ The helper installer needs a C compiler and `setcap`. On CachyOS or Arch you can
 **AppImage install.** An existing helper works across upgrades. For a first installation, extract the two setup files and their license to a new directory. Use the path to your AppImage, including its Gear Lever filename if you integrated it.
 
 ```sh
-./LinkWatch-1.0.2-x86_64-system-qt.AppImage --appimage-extract-and-run --extract-traffic-helper ./LinkWatch-helper && sudo ./LinkWatch-helper/install-traffic-helper.sh
+./LinkWatch-1.0.4-x86_64-system-qt.AppImage --appimage-extract-and-run --extract-traffic-helper ./LinkWatch-helper && sudo ./LinkWatch-helper/install-traffic-helper.sh
 ```
 
 LinkWatch retries automatically and starts drawing the split graphs after a complete sampling interval. Earlier gaps stay blank.
@@ -154,7 +185,7 @@ Preferences also control sample intervals, notifications, error-counter logging,
 
 ## Existing installations and local data
 
-To upgrade a source install to 1.0.2, choose **Quit monitoring**, then run the installer in the new source directory. For an AppImage install, quit LinkWatch and use your AppImage manager to replace the previous version with the same edition. The same per-user paths are used, including when upgrading from a development build numbered 1.4.0. Running `./install.sh` preserves the existing settings, history and login startup choice. Relaunch and check the installed version with `linkwatch-launch --version` using the launcher path printed by the installer.
+To upgrade a source install to 1.0.4, choose **Quit monitoring**, then run the installer in the new source directory. For an AppImage install, quit LinkWatch and use your AppImage manager to replace the previous version with the same edition. The same per-user paths are used, including when upgrading from a development build numbered 1.4.0. Running `./install.sh` preserves the existing settings, history and login startup choice. Relaunch and check the installed version with `linkwatch-launch --version` using the launcher path printed by the installer.
 
 | Item | Default location |
 | --- | --- |
@@ -181,9 +212,11 @@ QT_QPA_PLATFORM=offscreen /usr/bin/python -m unittest discover -s tests -v
 /usr/bin/python build_release.py
 ```
 
-The build writes `dist/iruixos-linkwatch-1.0.2.zip` and `dist/SHA256SUMS`. The repository root contains the official source. Archived development builds and generated release artifacts are excluded from the release payload. [Verification guide](TESTING.md) · [Release notes](RELEASE_NOTES.md)
+The build writes `dist/iruixos-linkwatch-1.0.4.zip` and `dist/SHA256SUMS`. The repository root contains the official source. Archived development builds and generated release artifacts are excluded from the release payload. [Verification guide](TESTING.md) · [Release notes](RELEASE_NOTES.md) · [Sign and publish an AppImage update](UPDATES.md)
 
-The bundled AppImage builder uses Arch or CachyOS packages for Python, PySide6, Qt SVG and the Qt Wayland plugins. It also uses `pacman`, GNU binutils, `qmake6` from `qt6-base` and `mksquashfs` from `squashfs-tools`. The 1.0.2 release uses the x86-64 Type 2 AppImage runtime at revision `fedfad5` with SHA-256 `617aa77314d57c8b8e4fae9c3f0b35af7b30d5529cb69e98f64f92510ed98a46`. Supply the runtime file to the packager, which builds the executable and its matching SHA-256 file in `dist/` as your desktop user. [Upstream Type 2 runtimes](https://github.com/AppImage/type2-runtime/releases)
+Build AppImages using Python 3.11+ and OpenSSL 3+. Each image includes the public verification key. Run `--update-info` on the finished AppImage to inspect its edition, version, revision and key fingerprint.
+
+The bundled AppImage builder uses Arch or CachyOS packages for Python, PySide6, Qt SVG and the Qt Wayland plugins. It also uses `pacman`, GNU binutils, `qmake6` from `qt6-base` and `mksquashfs` from `squashfs-tools`. The 1.0.4 release uses the x86-64 Type 2 AppImage runtime at revision `fedfad5` with SHA-256 `617aa77314d57c8b8e4fae9c3f0b35af7b30d5529cb69e98f64f92510ed98a46`. Supply the runtime file to the packager, which builds the executable and its matching SHA-256 file in `dist/` as your desktop user. [Upstream Type 2 runtimes](https://github.com/AppImage/type2-runtime/releases)
 
 ```sh
 /usr/bin/python packaging/appimage/build.py --runtime /path/to/runtime-x86_64

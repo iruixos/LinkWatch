@@ -1,5 +1,6 @@
 """The system Qt image must stay independent of the build machine's CPU tier."""
 import hashlib
+import json
 import os
 from pathlib import Path
 import platform
@@ -31,6 +32,14 @@ class SystemQtImageTests(unittest.TestCase):
             subprocess.run([image, '--appimage-extract'], cwd=directory, check=True,
                            stdout=subprocess.DEVNULL)
             appdir = directory / 'squashfs-root'
+            public = appdir / 'usr/updates/public.pem'
+            self.assertEqual(public.read_bytes(), (ROOT / 'packaging/updater/public.pem').read_bytes())
+            der = subprocess.check_output(['openssl', 'pkey', '-pubin', '-in', public, '-outform', 'DER'])
+            details = subprocess.check_output([image, '--appimage-extract-and-run', '--update-info'])
+            self.assertEqual(json.loads(details), dict(app='LinkWatch', version=VERSION, revision=1,
+                edition='x86_64-system-qt', channel='stable', key_sha256=hashlib.sha256(der).hexdigest()))
+            self.assertEqual(details.strip(), (appdir / 'usr/updates/build.json').read_bytes())
+            self.assertTrue((appdir / 'usr/updates/supervisor.py').is_file())
             for path in appdir.rglob('*'):
                 if path.is_file():
                     with path.open('rb') as content:

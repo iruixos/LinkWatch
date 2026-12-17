@@ -74,6 +74,187 @@ class DashboardTests(unittest.TestCase):
             QTest.keyClick(self.window.prefs, Qt.Key.Key_Q, Qt.KeyboardModifier.ControlModifier)
             quit_application.assert_called_once_with()
 
+    def test_startup_modes_and_explicit_minimized_override(self):
+        w = self.window
+        with patch.object(app.QSystemTrayIcon, 'isSystemTrayAvailable', return_value=True):
+            for mode in ('login-tray', 'tray', 'window'):
+                w.settings = replace(w.settings, startup_mode=mode)
+                for login in (True, False):
+                    with self.subTest(mode=mode, login=login):
+                        w.hide()
+                        w.show_on_startup(login=login, minimized=False)
+                        self.assertEqual(w.isVisible(), mode == 'window' or (mode == 'login-tray' and not login))
+            w.hide()
+            w.show_on_startup(login=False, minimized=True)
+            self.assertFalse(w.isVisible())
+            w.tray_clicked(app.QSystemTrayIcon.ActivationReason.Trigger)
+            self.assertTrue(w.isVisible())
+
+    def test_late_or_missing_tray(self):
+        w = self.window
+        w.hide()
+        with (patch.object(app.QSystemTrayIcon, 'isSystemTrayAvailable', return_value=False) as tray,
+              patch.object(app.QTimer, 'singleShot') as wait):
+            w.show_on_startup(login=True, minimized=False)
+            self.assertFalse(w.isVisible())
+            wait.assert_called_once()
+            tray.return_value = True
+            wait.call_args.args[1]()
+            self.assertFalse(w.isVisible())
+            tray.return_value = False
+            w.show_on_startup(login=True, minimized=False)
+            wait.call_args.args[1]()
+            self.assertTrue(w.isVisible())
+            w.hide()
+            w.show_on_startup(login=False, minimized=True)
+            self.assertTrue(w.isVisible())
+
+    def test_edit_startup_without_restarting_monitor(self):
+        w = self.window
+        desktop = self.profile / 'autostart/org.iruixos.linkwatch.desktop'
+        desktop.parent.mkdir()
+        desktop.write_text('[Desktop Entry]\nExec="/old/linkwatch-launch" --minimized\n')
+        original = desktop.read_bytes()
+
+        def choose(mode, login, accepted=True):
+            def edit(dialog):
+                self.assertEqual(dialog.autostart.isChecked(), desktop.exists())
+                self.assertEqual(dialog.startup_mode.currentData(), w.settings.startup_mode)
+                dialog.autostart.setChecked(login)
+                dialog.startup_mode.setCurrentIndex(dialog.startup_mode.findData(mode))
+                return QDialog.DialogCode.Accepted if accepted else QDialog.DialogCode.Rejected
+            with patch.object(app.SettingsDialog, 'exec', edit):
+                w.open_preferences()
+
+        with (patch.dict(os.environ, XDG_CONFIG_HOME=str(self.profile), APPIMAGE=''),
+              patch.object(app, 'discover', return_value=self.adapters),
+              patch.object(w, 'tick_hardware'), patch.object(w, 'start_monitor') as restart):
+            choose('tray', False, accepted=False)
+            self.assertEqual(w.settings.startup_mode, 'login-tray')
+            self.assertEqual(desktop.read_bytes(), original)
+            choose('window', True)
+            self.assertIn(' --login\n', desktop.read_text())
+            self.assertNotIn('--minimized', desktop.read_text())
+            self.assertEqual(Settings.load().startup_mode, 'window')
+            choose('window', False)
+            self.assertFalse(desktop.exists())
+            choose('tray', False)
+            self.assertFalse(desktop.exists())
+            self.assertEqual(Settings.load().startup_mode, 'tray')
+            choose('tray', True)
+            self.assertTrue(desktop.is_file())
+            self.assertTrue(w.isVisible())
+            restart.assert_not_called()
+
+    def test_automatic_updates_respect_preferences_and_check_once(self):
+        w = self.window
+        bar = w.updates
+        bar.receive({'type': 'hello', 'supported': True})
+        self.assertTrue(bar.auto.isActive())
+        with patch.object(bar, 'send') as send:
+            w.settings = replace(w.settings, automatic_updates=False)
+            bar.startup_check()
+            send.assert_not_called()
+            bar.button.click()
+            bar.startup_check()
+            bar.check(True)
+            send.assert_called_once_with(type='check')
+        bar.receive({'type': 'error', 'code': 'missing'})
+        self.assertTrue(bar.isVisible())
+        self.assertIn('no update files', bar.description.text())
+        self.assertFalse(bar.install.isVisible())
+
+    def test_update_controls_in_preferences(self):
+        w = self.window
+        bar = w.updates
+        bar.receive({'type': 'hello', 'supported': True})
+
+        def edit(dialog):
+            self.assertTrue(dialog.automatic_updates.isEnabled())
+            self.assertTrue(dialog.automatic_updates.isChecked())
+            dialog.automatic_updates.click()
+            dialog.check_updates.click()
+            self.assertEqual(bar.state, 'checking')
+            self.assertFalse(dialog.check_updates.isEnabled())
+            bar.receive({'type': 'current'})
+            self.assertIn('current', dialog.update_status.text())
+            self.assertTrue(dialog.check_updates.isEnabled())
+            dialog.check_updates.click()
+            bar.receive({'type': 'ready', 'version': '1.0.5', 'revision': 1, 'id': 'a'*64})
+            self.assertFalse(dialog.check_updates.isEnabled())
+            self.assertIn('Close Preferences', dialog.update_status.text())
+            return QDialog.DialogCode.Accepted
+
+        with (patch.dict(os.environ, XDG_CONFIG_HOME=str(self.profile), APPIMAGE=''),
+              patch.object(app, 'discover', return_value=self.adapters),
+              patch.object(w, 'tick_hardware'), patch.object(w, 'start_monitor') as restart,
+              patch.object(bar, 'send') as send, patch.object(app.SettingsDialog, 'exec', edit)):
+            w.open_preferences()
+            self.assertFalse(Settings.load().automatic_updates)
+            self.assertEqual(send.call_count, 2)
+            self.assertTrue(bar.install.isVisible())
+            restart.assert_not_called()
+
+    def test_manual_install_does_not_attempt_to_replace_itself(self):
+        bar = self.window.updates
+        with patch.object(bar, 'open_downloads') as page, patch.object(bar, 'send') as send:
+            bar.receive({'type': 'hello', 'supported': False})
+            bar.startup_check()
+            self.assertFalse(bar.auto.isActive())
+            bar.button.click()
+            page.assert_called_once()
+            send.assert_not_called()
+
+    def test_ready_later_and_matching_exit(self):
+        w = self.window
+        w.resize(850, 680)
+        bar = w.updates
+        bar.receive({'type': 'hello', 'supported': True})
+        with patch.object(bar, 'send') as send, patch.object(w, 'quit_app') as quit_app:
+            bar.startup_check()
+            self.assertFalse(bar.isVisible())
+            bar.receive({'type': 'progress', 'received': 4, 'total': 8})
+            self.assertEqual(bar.progress.value(), 50)
+            self.assertFalse(bar.install.isVisible())
+            item = {'type': 'ready', 'version': '1.0.5', 'revision': 1, 'id': 'a'*64}
+            bar.receive(item)
+            self.qt.processEvents()
+            self.assertTrue(bar.install.isVisible())
+            self.assertLessEqual(bar.install.geometry().right(), bar.width())
+            bar.dismiss.click()
+            self.assertFalse(bar.isVisible())
+            bar.receive({'type': 'quit', 'id': item['id']})
+            quit_app.assert_not_called()
+            bar.action.trigger()
+            self.assertTrue(bar.isVisible())
+            bar.install.click()
+            bar.request_restart()
+            self.assertEqual(send.call_count, 2)
+            send.assert_called_with(type='install', id=item['id'], visible=True)
+            bar.receive({'type': 'quit', 'id': 'b'*64})
+            quit_app.assert_not_called()
+            bar.receive({'type': 'quit', 'id': item['id']})
+            quit_app.assert_called_once()
+            self.assertTrue(bar.restart)
+
+    def test_background_check_does_not_interrupt_monitoring(self):
+        w = self.window
+        w.hide()
+        bar = w.updates
+        with patch.object(bar, 'send'), patch.object(w.tray, 'showMessage') as message:
+            bar.receive({'type': 'hello', 'supported': True})
+            bar.startup_check()
+            bar.receive({'type': 'error', 'code': 'offline'})
+            self.assertFalse(w.isVisible())
+            self.assertTrue(bar.isHidden())
+            self.assertIn('GitHub', bar.button.toolTip())
+            bar.check(False)
+            bar.receive({'type': 'ready', 'version': '1.0.5', 'revision': 2, 'id': 'a'*64})
+            self.assertFalse(w.isVisible())
+            self.assertIn('r2', bar.title.text())
+            message.assert_not_called()
+            self.assertFalse(w.allow_close)
+
     def test_adapter_header_uses_available_space(self):
         title = self.window.adapter_title
         name = self.window.friendly_name()

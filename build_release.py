@@ -2,6 +2,7 @@
 
 from hashlib import sha256
 from pathlib import Path
+import re
 from tempfile import TemporaryDirectory
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
@@ -17,7 +18,7 @@ def build(dist=None):
     dist.mkdir(exist_ok=True)
     paths = {Path('linkwatch') / name for name in PROGRAM_FILES}
     paths.update(map(Path, SUPPORT_FILES))
-    paths.update(map(Path, ('install.sh', 'build_release.py', '.gitignore')))
+    paths.update(map(Path, ('install.sh', 'build_release.py', 'sign_updates.py', '.gitignore')))
     paths.update(p.relative_to(root) for p in (root / 'tests').iterdir()
                  if p.is_file() and p.suffix in {'.py', '.c'})
     packaging = Path('packaging/appimage')
@@ -25,6 +26,8 @@ def build(dist=None):
                                                'system-qt.py', 'portable.py', 'portable_entry.py',
                                                'portable-runtime-x86_64'))
     paths.add(Path('.github/workflows/appimage.yml'))
+    paths.update(Path('packaging/updater') / name for name in
+                 ('supervisor.py', 'installation.py', 'releases.py', 'public.pem'))
     paths.update(p.relative_to(root) for p in (root / packaging / 'runtime-licenses').iterdir() if p.is_file())
 
     with TemporaryDirectory(dir=dist) as temp:
@@ -35,7 +38,12 @@ def build(dist=None):
                 entry.create_system = 3
                 executable = path.suffix == '.sh' or path.name in {'AppRun', 'portable-runtime-x86_64'}
                 entry.external_attr = (0o100755 if executable else 0o100644) << 16
-                bundle.writestr(entry, (root / path).read_bytes(), compress_type=ZIP_DEFLATED)
+                payload = (root / path).read_bytes()
+                if path.name == 'public.pem' and not re.fullmatch(
+                        rb'-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA[A-Za-z0-9+/]{43}=\n'
+                        rb'-----END PUBLIC KEY-----\n?', payload):
+                    raise ValueError('Include only a single Ed25519 public key in public.pem')
+                bundle.writestr(entry, payload, compress_type=ZIP_DEFLATED)
         checksum = Path(temp) / 'SHA256SUMS'
         checksum.write_text(f'{sha256(archive.read_bytes()).hexdigest()}  {archive.name}\n')
         archive.replace(dist / archive.name)

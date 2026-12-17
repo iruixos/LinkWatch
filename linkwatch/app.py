@@ -28,10 +28,12 @@ from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, 
     QMessageBox, QFileDialog, QScrollArea, QSizePolicy, QTabWidget)
 
 from .appearance import ACCENTS, THEME_NAMES, appearance, stylesheet
+from .startup import APP_ID, autostart_enabled, save_preferences
 from .traffic import TrafficClassifier
 from .trafficgraph import TrafficGraph
 from .brandcredit import BrandCredit
 from .brandheader import BrandHeader
+from .updates import EXIT_UPDATE, UpdateBar, parent_channel
 from .core import (APP, VERSION, Settings, Snapshot, Event, Store, LABELS,
     config_dir, state_dir, boot_id, snapshot, journal_event,
     changes, rates, duration, local_time, export_csv, csv_text, valid_iface, sampled_uptime)
@@ -380,6 +382,22 @@ class SettingsDialog(QDialog):
         self.accent.setAccessibleName('Accent')
         self.accent.addItems(list(ACCENTS))
         self.accent.setCurrentText(settings.accent)
+        self.autostart = QCheckBox('Start LinkWatch when I log in')
+        try:
+            self.login_enabled = autostart_enabled()
+            self.autostart.setChecked(self.login_enabled)
+        except OSError as exc:
+            self.login_enabled = None
+            self.autostart.setEnabled(False)
+            self.autostart.setText('Login setting unavailable')
+            self.autostart.setToolTip(str(exc))
+        self.startup_mode = QComboBox()
+        self.startup_mode.setAccessibleName('Main window on startup')
+        self.startup_mode.addItem('Open the main window', 'window')
+        self.startup_mode.addItem('Minimise to the system tray', 'tray')
+        self.startup_mode.addItem('Minimise only at login', 'login-tray')
+        self.startup_mode.setCurrentIndex(self.startup_mode.findData(settings.startup_mode))
+        self.startup_mode.setToolTip('Applies on the next launch. If there is no system tray, the main window opens.')
         self.notify = QCheckBox('Show desktop notifications for anomalies and recovery')
         self.notify.setChecked(settings.notifications)
         self.drops = QCheckBox('Log RX/TX drop counter increases (can be noisy)')
@@ -414,6 +432,25 @@ class SettingsDialog(QDialog):
         self.hw_interval.setSuffix(' s')
         self.hw_interval.setValue(settings.hardware_interval)
         form.addRow('Hardware polling interval', self.hw_interval)
+        form.addRow('Startup', self.autostart)
+        form.addRow('Main window on startup', self.startup_mode)
+        self.automatic_updates = QCheckBox('Check and download updates on startup')
+        self.automatic_updates.setChecked(settings.automatic_updates)
+        updates = getattr(parent, 'updates', None)
+        self.automatic_updates.setEnabled(False)
+        form.addRow('App updates', self.automatic_updates)
+        if updates is not None:
+            self.update_status = label('', 'muted')
+            self.update_status.setWordWrap(True)
+            self.update_status.setMinimumWidth(215)
+            self.check_updates = QPushButton()
+            update_row = QHBoxLayout()
+            update_row.addWidget(self.update_status, 1)
+            update_row.addWidget(self.check_updates)
+            form.addRow('', update_row)
+            updates.changed.connect(self.refresh_updates)
+            self.check_updates.clicked.connect(self.manual_update)
+            self.refresh_updates()
         note = label('Kernel events are followed continuously. Sampling controls live statistics and counter checks only.', 'muted')
         note.setWordWrap(True)
         layout.addWidget(note)
@@ -434,6 +471,25 @@ class SettingsDialog(QDialog):
                         + scroll.verticalScrollBar().sizeHint().width()),
                     min(available.height() - 64, body.sizeHint().height() + buttons.sizeHint().height()
                         + margins.top() + margins.bottom() + outer.spacing()))
+
+    def refresh_updates(self):
+        updates = self.parent().updates
+        self.automatic_updates.setEnabled(updates.supported)
+        self.automatic_updates.setToolTip(
+            'Check GitHub Releases for this AppImage edition. Restarting always needs your approval.'
+            if updates.supported else 'Available in a writable LinkWatch AppImage.')
+        pending = updates.state == 'ready'
+        self.update_status.setText('Close Preferences to review the downloaded update.' if pending
+                                   else updates.status)
+        self.check_updates.setText('Ready' if pending else updates.button.text())
+        self.check_updates.setEnabled(not pending and updates.button.isEnabled())
+
+    def manual_update(self):
+        updates = self.parent().updates
+        if updates.supported:
+            updates.check(True)
+        else:
+            updates.open_downloads()
 
     def update_accent_row(self, theme):
         dark = theme == 'Dark'
@@ -505,10 +561,21 @@ class SettingsDialog(QDialog):
     def exclusion_terms(self):
         return tuple(dict.fromkeys(x.strip() for x in self.exclusions.toPlainText().splitlines() if x.strip()))
 
+    def login_change(self):
+        enabled = self.autostart.isChecked()
+        # Older installer entries hard-coded --minimized. Replace them when
+        # the user changes the startup mode, even if login stays enabled.
+        mode_changed = self.startup_mode.currentData() != self.draft.startup_mode
+        if self.login_enabled is not None and (enabled != self.login_enabled or (enabled and mode_changed)):
+            return enabled
+        return None
+
     def settings(self):
         self.remember_draft()
         return replace(self.draft, interval=self.interval.value(), theme=self.theme.currentText(),
                        accent=self.accent.currentText(), traffic_view=self.traffic_view.currentData(),
+                       startup_mode=self.startup_mode.currentData(),
+                       automatic_updates=self.automatic_updates.isChecked(),
                        notifications=self.notify.isChecked(), log_drops=self.drops.isChecked(),
                        exclude_firewall=self.firewall.isChecked(), journal_exclusions=self.exclusion_terms(),
                        hardware_interval=self.hw_interval.value(), auto_select=self.auto_select.isChecked(),
@@ -606,6 +673,8 @@ class MainWindow(QMainWindow):
         self.prefs.clicked.connect(self.open_preferences)
         toolbar.addWidget(self.prefs)
         outer.addLayout(toolbar)
+        self.updates = UpdateBar(self)
+        outer.addWidget(self.updates)
 
         metrics = QGridLayout()
         metrics.setSpacing(9)
@@ -737,7 +806,8 @@ class MainWindow(QMainWindow):
         footer.setSpacing(14)
         self.brand_credit = BrandCredit()
         footer.addWidget(self.brand_credit)
-        footer.addWidget(label(f'LinkWatch {VERSION}  ·  read-only monitoring  ·  no network probes', 'muted'))
+        footer.addWidget(label(f'LinkWatch {VERSION}  ·  read-only monitoring', 'muted'))
+        footer.addWidget(self.updates.button)
         footer.addStretch()
         self.session_label = label('', 'muted')
         footer.addWidget(self.session_label)
@@ -1000,6 +1070,7 @@ class MainWindow(QMainWindow):
         self.menu = QMenu()
         self.menu.addAction('Open LinkWatch', self.show_window)
         self.menu.addAction('Preferences', self.open_preferences)
+        self.updates.attach_tray(self.menu)
         self.menu.addAction('Open data folder', self.open_data)
         self.menu.addAction('Export diagnostic report', self.export_diagnostics)
         self.menu.addSeparator()
@@ -1431,6 +1502,7 @@ class MainWindow(QMainWindow):
         dialog = SettingsDialog(self.settings, self, dict(self.adapters), lambda: self.current)
         try:
             new = dialog.settings() if dialog.exec() == QDialog.DialogCode.Accepted else None
+            login_change = dialog.login_change() if new is not None else None
         finally:
             dialog.deleteLater()
             self.preferences_open = False
@@ -1445,12 +1517,13 @@ class MainWindow(QMainWindow):
                     profiles = {**new.speed_profiles, identity: (self.settings.expected_speed, self.settings.auto_speed)}
                     new = replace(new, speed_profiles=profiles)
                 new = bind_adapter(new, new.interface, self.adapters)
+            try:
+                save_preferences(self.settings, new, login_change)
+            except (OSError, ValueError) as exc:
+                QMessageBox.warning(self, APP, f'Could not save preferences: {exc}')
+                self.update_review()
+                return
             if new != self.settings:
-                try:
-                    new.save()
-                except OSError as exc:
-                    QMessageBox.warning(self, APP, f'Could not save preferences: {exc}')
-                    return
                 old = self.settings
                 self.settings = new
                 if (new.theme, new.accent) != (old.theme, old.accent):
@@ -1467,6 +1540,22 @@ class MainWindow(QMainWindow):
 
     def tray_clicked(self, reason):
         if reason in (QSystemTrayIcon.ActivationReason.Trigger, QSystemTrayIcon.ActivationReason.DoubleClick):
+            self.show_window()
+
+    def show_on_startup(self, *, login, minimized):
+        mode = self.settings.startup_mode
+        if not (minimized or mode == 'tray' or (login and mode == 'login-tray')):
+            self.show_window()
+        elif not QSystemTrayIcon.isSystemTrayAvailable():
+            if login:
+                # The desktop panel can start after the monitor. Qt registers
+                # the already-visible tray icon when the tray becomes available.
+                QTimer.singleShot(5000, self._check_login_tray)
+            else:
+                self.show_window()
+
+    def _check_login_tray(self):
+        if not self.isVisible() and not QSystemTrayIcon.isSystemTrayAvailable():
             self.show_window()
 
     def show_window(self):
@@ -1494,6 +1583,7 @@ class MainWindow(QMainWindow):
         QApplication.instance().quit()
 
     def shutdown(self):
+        self.updates.disconnect_parent()
         self.timer.stop()
         self.refresh_timer.stop()
         self.traffic_classifier.stop()
@@ -1504,10 +1594,11 @@ class MainWindow(QMainWindow):
         self.tray.hide()
         self.hw_pool.shutdown(wait=False, cancel_futures=True)
         self.store.close()
+        self.shutdown_complete = True
 
 
 def activation_server_name(directory: Path) -> str:
-    name = f'org.iruixos.linkwatch-{os.getuid()}'
+    name = f'{APP_ID}-{os.getuid()}'
     # Keep the existing address for upgrades in the default profile. Separate
     # XDG state directories each hold their own instance lock and socket.
     if directory.resolve() != (Path.home() / '.local/state/iruixos-linkwatch').resolve():
@@ -1516,7 +1607,9 @@ def activation_server_name(directory: Path) -> str:
 
 
 def main() -> int:
+    updates_channel = parent_channel()
     parser = argparse.ArgumentParser(description=APP)
+    parser.add_argument('--login', action='store_true', help='Use the desktop login startup preference.')
     parser.add_argument('--minimized', action='store_true', help='Start in the tray if available.')
     parser.add_argument('--version', action='version', version=VERSION)
     args = parser.parse_args()
@@ -1530,7 +1623,7 @@ def main() -> int:
     app = QApplication([sys.argv[0]])
     app.setApplicationName(APP)
     app.setOrganizationName('iruixos')
-    app.setDesktopFileName('org.iruixos.linkwatch')
+    app.setDesktopFileName(APP_ID)
     app.setStyle('Fusion')
     app.setQuitOnLastWindowClosed(False)
     sys.excepthook = fatal_error_hook(app, handler)
@@ -1542,6 +1635,9 @@ def main() -> int:
         if lock.error() != QLockFile.LockError.LockFailedError:
             QMessageBox.critical(None, APP, f'Cannot acquire the instance lock in {state_dir()}.')
             return 1
+        if args.login or args.minimized:
+            # A second background launch should never raise an existing window.
+            return 0
         sock = QLocalSocket()
         sock.connectToServer(server_name)
         if sock.waitForConnected(1000):
@@ -1588,10 +1684,16 @@ def main() -> int:
             if server.hasPendingConnections():
                 QTimer.singleShot(0, activate_existing)
         app.aboutToQuit.connect(window.shutdown)
-        if not args.minimized or not QSystemTrayIcon.isSystemTrayAvailable():
+        restore = os.environ.pop('LINKWATCH_RESTART', '') if updates_channel else ''
+        if restore == 'window':
             window.show_window()
+        else:
+            window.show_on_startup(login=args.login, minimized=args.minimized or restore == 'tray')
+        window.updates.connect_parent(updates_channel)
         exit_code = app.exec()
         LOG.info('LinkWatch event loop exited with code %d', exit_code)
+        if exit_code == 0 and window.updates.restart and getattr(window, 'shutdown_complete', False):
+            return EXIT_UPDATE
         return exit_code
     except Exception as exc:
         LOG.exception('Application startup failed')

@@ -1,0 +1,33 @@
+#!/bin/sh
+set -eu
+appdir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
+unset LINKWATCH_UPDATE_FD
+case "$#:${1:-}" in
+    1:--update-info)
+        cat "$appdir/usr/updates/build.json"
+        printf '\n'
+        exit 0 ;;
+    0:|1:--login|1:--minimized)
+        if [ -n "${APPIMAGE:-}" ] && [ -n "${APPDIR:-}" ] && [ -x /usr/bin/python3 ] &&
+           /usr/bin/python3 -IB -c 'import sys, ssl, ctypes; sys.exit(sys.version_info < (3, 10))' 2>/dev/null; then
+            exec /usr/bin/python3 -IB "$appdir/usr/updates/supervisor.py" "$@"
+        fi ;;
+esac
+if [ "${1:-}" != --extract-traffic-helper ]; then
+    exec "$appdir/run-linkwatch" "$@"
+fi
+
+if [ "$#" -ne 2 ] || [ -z "$2" ]; then
+    echo 'Usage: LinkWatch.AppImage --extract-traffic-helper NEW_DIRECTORY' >&2
+    exit 2
+fi
+# Create a private, new destination so an existing file or symlink is never replaced.
+dest=$2
+mkdir -m 0700 -- "$dest"
+if ! cp -R -- "$appdir/usr/share/linkwatch/traffic-helper/." "$dest/"; then
+    rm -f -- "$dest/install-traffic-helper.sh" "$dest/native/traffic-counter.c" "$dest/LICENSE"
+    rmdir -- "$dest/native" "$dest" 2>/dev/null || :
+    exit 1
+fi
+printf 'Extracted traffic helper to %s\n' "$dest"
+echo 'To enable Local and Internet traffic, run sudo ./install-traffic-helper.sh from that directory.'

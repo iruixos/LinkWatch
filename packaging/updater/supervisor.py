@@ -1,0 +1,203 @@
+"""AppImage entry point. The desktop never receives signing credentials or file operations."""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import select
+import signal
+import stat
+import subprocess
+import sys
+import threading
+import time
+
+HERE = Path(__file__).resolve().parent
+APPDIR = HERE.parents[1]
+GUI = APPDIR / 'run-linkwatch'
+KEY = HERE / 'public.pem'
+EXIT_UPDATE = 42
+
+# Run under Python -I so imports cannot come from the working directory.
+sys.path.insert(0, str(HERE))
+from installation import Installation, clean_env, command, digest, regular
+from releases import UpdateError, require
+
+
+def acknowledge(info):
+    raw = os.environ.pop('LINKWATCH_UPDATE_ACK', '')
+    if not raw.isdecimal() or len(raw) > 8 or int(raw) < 3:
+        return
+    fd = int(raw)
+    try:
+        if stat.S_ISFIFO(os.fstat(fd).st_mode):
+            try:
+                os.write(fd, f"{info['version']} {info['revision']}\n".encode())
+            finally:
+                os.close(fd)
+    except OSError:
+        pass
+
+
+def launch(install, visible, result):
+    """Run the outer image and wait only for its new primary GUI, never a worker."""
+    env = clean_env()
+    env['LINKWATCH_RESTART'] = 'window' if visible else 'tray'
+    env['LINKWATCH_UPDATE_RESULT'] = result
+    read, write = os.pipe()
+    try:
+        env['LINKWATCH_UPDATE_ACK'] = str(write)
+        try:
+            proc = subprocess.Popen(command(install.image), cwd=install.parent, env=env, pass_fds=(write,),
+                                    stdin=subprocess.DEVNULL, start_new_session=True)
+        except OSError:
+            return 'failed'
+        finally:
+            os.close(write)
+        expected = install.release if result == 'updated' else None
+        ready = (f"{expected.version} {expected.revision}\n" if expected else
+                 f"{install.info['version']} {install.info['revision']}\n").encode()
+        if select.select([read], [], [], 40)[0] and os.read(read, 128) == ready:
+            return 'started'
+        try:
+            proc.wait(timeout=2)
+            return 'failed'
+        except subprocess.TimeoutExpired:
+            # A slow application may be waiting for a desktop or a user dialog.
+            # Never start a second copy or overwrite an image with a live GUI.
+            return 'waiting'
+    finally:
+        os.close(read)
+
+
+def restart(install, visible):
+    try:
+        install.swap()
+        status = launch(install, visible, 'updated')
+        if status == 'started':
+            install.finish()
+        elif status == 'failed':
+            install.restore()
+            # The restored file is again the original, currently locked inode.
+            os.close(install.image_fd)
+            return int(launch(install, visible, 'restored') == 'failed')
+        return 0
+    except (OSError, UpdateError, ValueError) as error:
+        print(f'LinkWatch could not complete the update ({error}).', file=sys.stderr)
+        # Reopen only the positively identified original. A sync error can
+        # happen after exchange, so do not assume which name it occupies.
+        try:
+            install.check_dirs()
+            regular(install.image)
+            if digest(install.image) == install.old_hash:
+                os.close(install.image_fd)
+                return int(launch(install, visible, 'unchanged') == 'failed')
+        except (OSError, UpdateError):
+            pass
+        return 1
+
+
+class Session:
+    def __init__(self, channel, install, info):
+        self.channel = channel
+        self.install = install
+        self.info = info
+        self.confirmed = None
+        self.visible = True
+
+    def send(self, kind, **data):
+        os.write(self.channel[1], (json.dumps(dict(type=kind, **data)) + '\n').encode())
+
+    def progress(self, received, total):
+        self.send('progress', received=received, total=total)
+
+    def serve(self):
+        try:
+            with os.fdopen(self.channel[0], 'rb') as stream:
+                started = False
+                while line := stream.readline(4097):
+                    if len(line) > 4096 or not line.endswith(b'\n'):
+                        break
+                    msg = json.loads(line)
+                    if not isinstance(msg, dict):
+                        break
+                    kind = msg.get('type')
+                    if not started:
+                        if kind != 'started' or msg.get('version') != self.info['version']:
+                            break
+                        started = True
+                        acknowledge(self.info)
+                        self.send('hello', supported=self.install is not None,
+                                  result=os.environ.get('LINKWATCH_UPDATE_RESULT', ''))
+                        continue
+                    try:
+                        require(self.install, 'manual')
+                        if kind == 'check':
+                            self.send('checking')
+                            release = self.install.check(self.progress)
+                            if release:
+                                self.send('ready', version=release.version, revision=release.revision,
+                                          id=release.digest)
+                            else:
+                                self.send('current')
+                        elif kind == 'install':
+                            item = self.install.release
+                            require(item and msg.get('id') == item.digest and type(msg.get('visible')) is bool,
+                                    'changed')
+                            self.install.prepare()
+                            self.visible = msg['visible']
+                            self.confirmed = time.monotonic()
+                            self.send('quit', id=item.digest)
+                            return
+                        else:
+                            self.send('error', code='invalid')
+                    except UpdateError as exc:
+                        self.send('error', code=str(exc))
+                    except (ValueError, OSError, TypeError, RecursionError) as exc:
+                        print(f'LinkWatch update error ({type(exc).__name__}).', file=sys.stderr)
+                        self.send('error', code='storage')
+        except (ValueError, OSError, RecursionError):
+            pass
+        finally:
+            os.close(self.channel[1])
+
+
+def main():
+    os.umask(0o077)
+    info = json.loads((HERE / 'build.json').read_bytes())
+    install = None
+    try:
+        require(Path(os.environ['APPDIR']).resolve() == APPDIR, 'manual')
+        require(APPDIR.name.startswith(('.mount_', 'appimage_extracted_')), 'manual')
+        install = Installation(Path(os.environ['APPIMAGE']), info, KEY)
+    except UpdateError as exc:
+        # An exclusive image lock spans the old GUI's shutdown and exchange.
+        # Don't race that handoff by starting another primary in the middle.
+        if str(exc) == 'busy':
+            return 0
+    except (KeyError, ValueError, OSError):
+        pass  # Monitoring always works, even on read-only installations.
+    from_gui, send = os.pipe()
+    receive, to_gui = os.pipe()
+    session = Session((from_gui, to_gui), install, info)
+    env = dict(os.environ, LINKWATCH_UPDATE_FD=f'{receive},{send}')
+    for name in ('LINKWATCH_UPDATE_ACK', 'LINKWATCH_UPDATE_RESULT'):
+        env.pop(name, None)
+    proc = subprocess.Popen([GUI, *sys.argv[1:]], env=env, pass_fds=(receive, send))
+    os.close(receive)
+    os.close(send)
+    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(sig, lambda number, frame: proc.send_signal(number))
+    # Network waits cannot hold a normal quit open. Only the installer handshake
+    # can request a swap, and the child must also return the reserved exit code.
+    worker = threading.Thread(target=session.serve, daemon=True)
+    worker.start()
+    result = proc.wait()
+    if result == EXIT_UPDATE and session.confirmed is not None and time.monotonic() - session.confirmed < 60:
+        worker.join(timeout=1)
+        return restart(install, session.visible)
+    return result if result >= 0 else 128 - result
+
+
+if __name__ == '__main__':
+    sys.exit(main())

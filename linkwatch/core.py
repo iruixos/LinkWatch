@@ -24,7 +24,7 @@ from .appearance import ACCENTS, THEME_NAMES
 if TYPE_CHECKING:
     from .neighbors import NeighborSnapshot
 
-VERSION = '1.0.2'
+VERSION = '1.0.4'
 APP = 'iruixos LinkWatch'
 SYS_NET = Path('/sys/class/net')
 SYS_MODULE = Path('/sys/module')
@@ -105,8 +105,14 @@ class Settings:
     legacy_speed: bool = False
     accent: str = 'Pink'
     traffic_view: str = 'overlay'
+    startup_mode: str = 'login-tray'
+    automatic_updates: bool = True
 
     def __post_init__(self):
+        if type(self.automatic_updates) is not bool:
+            raise ValueError('Invalid update preference.')
+        if self.startup_mode not in ('window', 'tray', 'login-tray'):
+            raise ValueError('Unknown startup mode.')
         if self.traffic_view not in ('overlay', 'tabs'):
             raise ValueError('Unknown live traffic view.')
         if not isinstance(self.accent, str) or self.accent not in ACCENTS:
@@ -170,7 +176,9 @@ class Settings:
         return cls(name, speed, interval, theme, notifications, log_drops, exclude, tuple(exclusions), hw,
                    auto_select, auto_speed, adapter_id, {k:tuple(v) for k,v in raw_profiles.items()}, aliases,
                    reviewed_inventory, reviewed_adapter, legacy, accent=data.get('accent', defaults.accent),
-                   traffic_view=data.get('traffic_view', defaults.traffic_view))
+                   traffic_view=data.get('traffic_view', defaults.traffic_view),
+                   startup_mode=data.get('startup_mode', defaults.startup_mode),
+                   automatic_updates=data.get('automatic_updates', defaults.automatic_updates))
 
     def save(self, path: Path | None = None) -> None:
         path = path or config_dir() / 'settings.json'

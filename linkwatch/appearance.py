@@ -78,6 +78,15 @@ def stylesheet(theme: str, p: Palette) -> str:
     QFrame#panel {{ background: {p.panel}; border: 1px solid {p.border}; border-radius: 12px; }}
     QFrame#metric {{ background: {p.card}; border: 1px solid {p.border}; border-radius: 10px; }}
     QFrame#metric QLabel {{ background: transparent; }}
+    QFrame#updateBar {{ background: {p.panel}; border: 1px solid {p.accent}; border-radius: 9px; }}
+    QFrame#updateBar QLabel {{ background: transparent; }}
+    QProgressBar {{ background: {p.card}; border: none; border-radius: 2px; }}
+    QProgressBar::chunk {{ background: {p.accent}; border-radius: 2px; }}
+    QPushButton#checkUpdate {{ background: transparent; color: {p.accent};
+        border: 1px solid transparent; padding: 2px 5px; font-size: 12px; }}
+    QPushButton#checkUpdate:hover, QPushButton#checkUpdate:focus {{ border-color: {p.accent}; }}
+    QPushButton#installUpdate {{ background: {p.accent}; color: {p.bg}; font-weight: 650; }}
+    QPushButton#installUpdate:hover, QPushButton#installUpdate:focus {{ border-color: {p.fg}; }}
     QPushButton, QComboBox, QSpinBox, QLineEdit {{ background: {p.card}; color: {p.fg};
         border: 1px solid {p.border}; border-radius: 7px; padding: 7px 10px; }}
     QPushButton:hover, QPushButton:focus, QComboBox:hover, QComboBox:focus,

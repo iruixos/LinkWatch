@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.4 · December 16, 2026
+
+Writable AppImages now check for signed releases at startup, download the matching edition in the background and wait for **Restart & install**. **Later** keeps monitoring. The update preserves the launch path and attempts to restore the last working copy if the new version exits during startup. Check manually from the dashboard, tray or Preferences, or turn off automatic downloads in Preferences. Source installations keep their existing manual installer.
+
+## 1.0.3 · December 14, 2026
+
+Preferences now let you start LinkWatch at desktop login and choose when the dashboard opens. You can open it on every launch, minimise to the tray every time, or minimise only at login. Existing installations keep their login choice. A second login launch leaves the running monitor alone, and LinkWatch opens the dashboard if the desktop tray fails to appear.
+
 ## 1.0.2 · December 10, 2026
 
 The source installer offers one-time setup for the optional Local and Internet traffic helper. Each AppImage can extract the helper installer and C source. The graph now shows setup instructions for the running edition when the helper is missing or lacks capture permission. This release also includes the dashboard quit and error-handling improvements from 1.0.1-dev.1.

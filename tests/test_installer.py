@@ -70,19 +70,27 @@ class InstallTests(unittest.TestCase):
                 helper_script.unlink()
                 helper_source.unlink()
                 bundled_files = ('brandheader.py', 'brand-cube.svg', 'brand-wordmark.svg',
-                                 'network-hardware.svg', 'traffic.py', 'trafficgraph.py', 'neighbors.py')
+                                 'network-hardware.svg', 'traffic.py', 'trafficgraph.py', 'neighbors.py', 'startup.py')
                 source = Path(installer.__file__).resolve().parent / 'linkwatch'
                 for name in bundled_files:
                     installed = root / 'linkwatch' / name
                     self.assertEqual(installed.read_bytes(), (source / name).read_bytes())
                     installed.unlink()
                 self.assertTrue(menu.is_file())
-                self.assertIn('--minimized', startup.read_text())
+                self.assertIn(f'Exec="{root}/linkwatch-launch" --login\n', startup.read_text())
+                self.assertNotIn('--login', menu.read_text())
+                self.assertTrue(installer.autostart_enabled())
                 state = base/'state/iruixos-linkwatch/events.sqlite3'
                 state.parent.mkdir(parents=True)
                 state.write_text('preserve')
+                previous = startup.read_text().replace(' --login\n', ' --minimized\n')
+                startup.write_text(previous)
                 installer.install('')
-                self.assertTrue(startup.exists())
+                self.assertEqual(startup.read_text(), installer.desktop_entry(root, True))
+                startup.write_text(previous + 'Hidden=true\n')
+                installer.install('')
+                self.assertEqual(startup.read_text(), previous + 'Hidden=true\n')
+                self.assertFalse(installer.autostart_enabled())
                 self.assertTrue(os.access(helper_script, os.X_OK))
                 self.assertTrue(helper_source.is_file())
                 for name in bundled_files:

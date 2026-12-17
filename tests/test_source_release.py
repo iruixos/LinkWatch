@@ -25,6 +25,9 @@ class SourceReleaseTests(unittest.TestCase):
                     ('native/traffic-counter.c', 0o644), ('LICENSE', 0o644),
                     ('packaging/appimage/AppRun', 0o755), ('packaging/appimage/arch-qt.sh', 0o755),
                     ('packaging/appimage/portable-runtime-x86_64', 0o755),
+                    ('packaging/updater/public.pem', 0o644),
+                    ('packaging/updater/supervisor.py', 0o644),
+                    ('linkwatch/updates.py', 0o644), ('sign_updates.py', 0o644),
                 ):
                     entry = bundle.getinfo(f'{prefix}/{name}')
                     self.assertEqual((entry.external_attr >> 16) & 0o777, mode, name)
@@ -32,4 +35,9 @@ class SourceReleaseTests(unittest.TestCase):
             source = target / prefix
             subprocess.run([sys.executable, 'build_release.py'], cwd=source,
                            check=True, stdout=subprocess.PIPE)
+            self.assertEqual((source / 'dist' / archive.name).read_bytes(), archive.read_bytes())
+            public = source / 'packaging/updater/public.pem'
+            public.write_bytes(public.read_bytes() + b'additional credentials')
+            failed = subprocess.run([sys.executable, 'build_release.py'], cwd=source, capture_output=True)
+            self.assertNotEqual(failed.returncode, 0)
             self.assertEqual((source / 'dist' / archive.name).read_bytes(), archive.read_bytes())
