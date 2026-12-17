@@ -9,12 +9,12 @@ from pathlib import Path
 import re
 import stat
 
-from PySide6.QtCore import QSocketNotifier, QTimer, Qt, QUrl
+from PySide6.QtCore import QSignalBlocker, QSocketNotifier, QTimer, Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QTextCursor, QTextDocument, QTextOption
-from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QFrame, QHBoxLayout,
+from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFrame, QHBoxLayout,
                                QLabel, QProgressBar, QPushButton, QTextBrowser, QVBoxLayout)
 
-from .core import VERSION
+from .core import UPDATE_INTERVALS, VERSION
 
 EXIT_UPDATE = 42
 RELEASES = 'https://github.com/iruixos/LinkWatch/releases'
@@ -163,6 +163,8 @@ class UpdateConfirmation(QDialog):
 class UpdateDialog(QDialog):
     """Keep update controls and the parent channel on the main event loop."""
 
+    ready_changed = Signal(str)
+
     def __init__(self, window):
         super().__init__(window)
         self.owner = window
@@ -181,6 +183,11 @@ class UpdateDialog(QDialog):
         self.auto = QTimer(self)
         self.auto.setSingleShot(True)
         self.auto.timeout.connect(self.startup_check)
+        # Rearm after a result, so a slow download or a deferred install cannot overlap a check.
+        self.periodic = QTimer(self)
+        self.periodic.setSingleShot(True)
+        self.periodic.setTimerType(Qt.TimerType.PreciseTimer)
+        self.periodic.timeout.connect(self.periodic_check)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(22, 22, 22, 18)
         layout.setSpacing(16)
@@ -212,13 +219,28 @@ class UpdateDialog(QDialog):
         divider.setObjectName('updateDivider')
         divider.setFixedHeight(1)
         layout.addWidget(divider)
-        self.automatic_updates = QCheckBox('Check and download updates on startup')
-        self.automatic_updates.setChecked(window.settings.automatic_updates)
+        self.automatic_updates = QCheckBox('Check and download updates automatically')
         self.automatic_updates.clicked.connect(self.save_automatic)
         self.automatic_updates.setToolTip('Saved immediately. Restarting always needs your approval.')
         layout.addWidget(self.automatic_updates)
+        schedule = QHBoxLayout()
+        self.interval_label = QLabel('Schedule')
+        self.update_interval = QComboBox()
+        self.interval_label.setBuddy(self.update_interval)
+        self.update_interval.setAccessibleName('Automatic update schedule')
+        for hours in UPDATE_INTERVALS:
+            text = 'On startup only'
+            if hours:
+                repeat = 'hour' if hours == 1 else f'{hours} hours'
+                text = f'On startup and every {repeat}'
+            self.update_interval.addItem(text, hours)
+        self.update_interval.setToolTip('Checks continue in the tray. A ready update pauses further checks.')
+        self.update_interval.currentIndexChanged.connect(self.save_interval)
+        schedule.addWidget(self.interval_label)
+        schedule.addStretch()
+        schedule.addWidget(self.update_interval)
+        layout.addLayout(schedule)
         self.include_prereleases = QCheckBox('Include pre-releases')
-        self.include_prereleases.setChecked(window.settings.include_prereleases)
         self.include_prereleases.clicked.connect(self.save_channel)
         self.include_prereleases.setToolTip('Include early builds from GitHub. These may be less stable.')
         layout.addWidget(self.include_prereleases)
@@ -247,17 +269,26 @@ class UpdateDialog(QDialog):
             # Enter during a state change must never approve a restart.
             button.setAutoDefault(False)
         layout.addLayout(row)
+        self.load_controls()
         self.show_status('idle', f'LinkWatch {VERSION}', ERRORS['manual'])
 
     def attach_tray(self, menu):
         self.action = menu.addAction('Updates…', self.present)
 
-    def save_setting(self, widget, name):
-        settings = replace(self.owner.settings, **{name: widget.isChecked()})
+    def load_controls(self):
+        settings = self.owner.settings
+        self.automatic_updates.setChecked(settings.automatic_updates)
+        self.include_prereleases.setChecked(settings.include_prereleases)
+        with QSignalBlocker(self.update_interval):
+            self.update_interval.setCurrentIndex(self.update_interval.findData(settings.update_interval_hours))
+        self.update_interval.setEnabled(settings.automatic_updates and self.state != 'installing')
+
+    def save_setting(self, name, value):
+        settings = replace(self.owner.settings, **{name: value})
         try:
             settings.save()
         except (ValueError, OSError):
-            widget.setChecked(getattr(self.owner.settings, name))
+            self.load_controls()
             self.setting_error.show()
             return False
         self.owner.settings = settings
@@ -265,11 +296,19 @@ class UpdateDialog(QDialog):
         return True
 
     def save_automatic(self, enabled):
-        if self.save_setting(self.automatic_updates, 'automatic_updates') and not enabled:
+        if not self.save_setting('automatic_updates', enabled):
+            return
+        self.update_interval.setEnabled(enabled)
+        if not enabled:
             self.auto.stop()
+        self.schedule_next()
+
+    def save_interval(self):
+        if self.save_setting('update_interval_hours', self.update_interval.currentData()):
+            self.schedule_next()
 
     def save_channel(self, enabled):
-        if not self.save_setting(self.include_prereleases, 'include_prereleases'):
+        if not self.save_setting('include_prereleases', enabled):
             return
         # A previously offered pre-release must not remain installable after opt-out.
         self.pending = ''
@@ -277,6 +316,7 @@ class UpdateDialog(QDialog):
         message = ('Checks include pre-releases, which may be less stable.' if enabled
                    else 'Checks use stable releases only.')
         self.show_status('idle', f'LinkWatch {VERSION}', message)
+        self.schedule_next()
 
     @property
     def active_dialog(self):
@@ -284,6 +324,8 @@ class UpdateDialog(QDialog):
 
     def confirmation_closed(self):
         self.confirmation = None
+        # The dashboard may have stayed in the tray through another scheduled check.
+        self.notice_pending = self.state == 'ready'
 
     def present(self):
         if self.owner.allow_close:
@@ -297,8 +339,7 @@ class UpdateDialog(QDialog):
         if not dialog.isVisible():
             if dialog is self:
                 self.icon.setPixmap(self.owner.windowIcon().pixmap(46, 46))
-                self.automatic_updates.setChecked(self.owner.settings.automatic_updates)
-                self.include_prereleases.setChecked(self.owner.settings.include_prereleases)
+                self.load_controls()
             dialog.show()
             dialog.dismiss.setFocus()
         dialog.raise_()
@@ -336,6 +377,7 @@ class UpdateDialog(QDialog):
 
     def disconnect_parent(self):
         self.auto.stop()
+        self.periodic.stop()
         if self.channel is not None:
             self.reader.setEnabled(False)
             for fd in self.channel:
@@ -368,13 +410,19 @@ class UpdateDialog(QDialog):
             self.disconnect_parent()
 
     def show_status(self, state, title, description, *, announce=False):
+        was_ready = self.state == 'ready'
         self.state = state
+        if was_ready or state == 'ready':
+            self.ready_changed.emit(title if state == 'ready' else '')
         self.status = f'{title} · {description}'
         self.title.setText(title)
         self.description.setText(description)
         self.progress.setVisible(state == 'progress')
         self.automatic_updates.setVisible(self.supported)
         self.automatic_updates.setEnabled(state != 'installing')
+        self.interval_label.setVisible(self.supported)
+        self.update_interval.setVisible(self.supported)
+        self.update_interval.setEnabled(self.owner.settings.automatic_updates and state != 'installing')
         self.include_prereleases.setVisible(self.supported)
         self.include_prereleases.setEnabled(state not in ('checking', 'progress', 'installing'))
         self.check_updates.setVisible(self.supported and state in ('idle', 'current', 'error'))
@@ -393,10 +441,23 @@ class UpdateDialog(QDialog):
         if self.owner.settings.automatic_updates and self.state == 'idle':
             self.check()
 
+    def schedule_next(self):
+        self.periodic.stop()
+        settings = self.owner.settings
+        if (self.supported and settings.automatic_updates and settings.update_interval_hours
+                and not self.owner.allow_close and not self.auto.isActive()
+                and self.state in ('idle', 'current', 'error')):
+            self.periodic.start(settings.update_interval_hours * 3_600_000)
+
+    def periodic_check(self):
+        if self.owner.settings.automatic_updates and self.owner.settings.update_interval_hours:
+            self.check()
+
     def check(self):
-        if not self.supported or self.state in ('checking', 'progress', 'ready', 'installing'):
+        if self.owner.allow_close or not self.supported or self.state not in ('idle', 'current', 'error'):
             return
         self.auto.stop()
+        self.periodic.stop()
         self.pending = ''
         self.show_status('checking', 'Checking for updates', 'Contacting GitHub Releases…')
         self.send(type='check', include_prereleases=self.owner.settings.include_prereleases)
@@ -430,6 +491,7 @@ class UpdateDialog(QDialog):
                     self.show_pending()
                 elif self.supported and self.owner.settings.automatic_updates:
                     self.auto.start(3000)
+            self.schedule_next()
         elif kind == 'progress' and self.state in ('checking', 'progress'):
             received, total = msg['received'], msg['total']
             if not (type(received) is int and type(total) is int and 0 < received <= total):
@@ -453,9 +515,11 @@ class UpdateDialog(QDialog):
                              announce=True)
         elif kind == 'current':
             self.show_status('current', 'Up to date', f'LinkWatch {VERSION} is current.')
+            self.schedule_next()
         elif kind == 'error':
             detail = ERRORS.get(msg.get('code'), 'The update could not be verified. Your copy is unchanged.')
             self.show_status('error', 'Update unavailable', detail)
+            self.schedule_next()
         elif (kind == 'quit' and self.state == 'installing' and self.pending
               and msg.get('id') == self.pending and not self.owner.allow_close):
             self.restart = True

@@ -90,6 +90,7 @@ DRIVER = r'''
                 assert not dialog.isVisible() and app.activeModalWidget() is success
                 assert success.title.text() == f'LinkWatch {VERSION} installed'
                 assert success.notes.toPlainText().strip() == f'Changes for {VERSION}.'
+                assert dialog.periodic.isActive() and not window.version_label.ready
                 success.dismiss.click()
                 assert dialog.confirmation is None and not dialog.isVisible()
                 pilot_event('updated with matching release notes')
@@ -98,6 +99,7 @@ DRIVER = r'''
             state = dialog.state
             if mode == 'disabled':
                 assert dialog.supported and state == 'idle' and not dialog.auto.isActive()
+                assert not dialog.periodic.isActive()
                 pilot_event('disabled')
                 window.quit_app()
                 return
@@ -109,17 +111,35 @@ DRIVER = r'''
                 assert dialog.isVisible() == (state == 'installing')
                 PilotTimer.singleShot(80, pilot)
                 return
+            if mode == 'later' and state == 'current':
+                # Change Latest after startup. Accelerate only the test copy's next timer.
+                if (Path.home() / 'available').exists():
+                    assert dialog.periodic.isActive() and dialog.periodic.interval() == 6 * 3_600_000
+                    assert not dialog.isVisible() and not window.version_label.ready
+                    window.hide()
+                    (Path.home() / 'release').rename(Path.home() / 'initial')
+                    (Path.home() / 'available').rename(Path.home() / 'release')
+                    pilot_event('scheduled in tray')
+                    dialog.periodic.start(120)
+                PilotTimer.singleShot(80, pilot)
+                return
             pilot_event(state + ' ' + dialog.status)
+            if state == 'ready' and mode == 'later':
+                assert not window.isVisible() and not dialog.isVisible()
+                assert window.version_label.ready and dialog.notice_pending
+                window.show_window()
             if state == 'ready' or mode == 'rollback':
                 assert dialog.isVisible() and app.activeModalWidget() is dialog
             else:
                 assert not dialog.isVisible()  # silent current build or background error
             if state == 'ready':
+                assert not dialog.periodic.isActive() and window.version_label.ready
                 dialog.grab().save(str(Path.home() / 'ready.png'))
                 if mode == 'later':
                     dialog.dismiss.click()
                     assert not dialog.isVisible() and not dialog.restart
-                    window.version_label.linkActivated.emit('#updates')
+                    assert window.version_label.ready and not dialog.periodic.isActive()
+                    window.version_label.click()
                     assert dialog.isVisible()
                     dialog.dismiss.click()
                     window.quit_app()
@@ -273,7 +293,11 @@ def pilot(work, screenshot, edition):
     tag.write_text('custom-public-tag')
     checked = check_public_assets()
     require(checked.returncode == 0 and 'Verified public download' in checked.stdout, checked)
-    network, count = run('later', [FIRST + ' ready'])
+    (work / 'release').rename(work / 'available')
+    publish(work, FIRST, old)
+    network, count = run('later', [FIRST + ' scheduled in tray', FIRST + ' ready'])
+    require(network.count('github.com /iruixos/LinkWatch/releases/latest/download/updates-v1.json\n') == 2,
+            'Expected one startup check and one scheduled check')
     require(checksum(live) == checksum(old) and network.count(new.name) == 3, 'Later or initial download failed')
     require('/download/custom-public-tag/' + new.name in network and '.atom' not in network,
             'Stable download guessed the tag or requested the pre-release feed')
@@ -304,7 +328,8 @@ def pilot(work, screenshot, edition):
     require(checksum(live) == checksum(final), 'Rollback failed')
     network, _ = run('quarantine', [FINAL + ' error', 'failed to start earlier'])
     require('.AppImage' not in network and checksum(live) == checksum(final), 'Retried a failed release')
-    print('Verified dynamic tags, Atom opt-in, stable return, Later, restart, release notes, profile, rollback and quarantine.')
+    print('Verified tags, scheduled tray check, ready reminder, Atom opt-in, stable return, Later, '
+          'restart, release notes, profile, rollback and quarantine.')
 
 
 if __name__ == '__main__':

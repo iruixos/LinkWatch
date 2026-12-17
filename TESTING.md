@@ -1,4 +1,4 @@
-# Verifying LinkWatch 1.0.8
+# Verifying LinkWatch 1.0.9
 
 ## Automated checks
 
@@ -11,7 +11,7 @@ QT_QPA_PLATFORM=offscreen /usr/bin/python -m unittest discover -s tests -v
 (cd dist && sha256sum -c SHA256SUMS)
 ```
 
-The version command should print `1.0.8`. The suite exercises the Qt dashboard, adapter discovery, journal parsing, outage timing, SQLite storage, CSV export, installer and traffic counters. LLDP fixtures include multiple neighbors, escaped fields, a port move, repeated observations and missing discovery data.
+The version command should print `1.0.9`. The suite exercises the Qt dashboard, adapter discovery, journal parsing, outage timing, SQLite storage, CSV export, installer and traffic counters. LLDP fixtures include multiple neighbors, escaped fields, a port move, repeated observations and missing discovery data.
 
 ## Exercise AppImage updates
 
@@ -30,7 +30,11 @@ With **Include pre-releases** on, the pilot follows an Atom link with a nonnumer
 
 The pilot checks silent background downloads, a modal restart prompt, opt-out, deferred installation, reuse of the staged file, one startup request pair, version detection, same-path relaunch, settings, SQLite history and the login entry. For each successful restart, it checks that the confirmation shows only the matching changelog entry. Its final signed build passes the version probe and then exits before GUI readiness. Confirm that the previous image restarts, displays the recovery dialog and skips the failed download on the next check.
 
-To test 1.0.7 → 1.0.8, choose **Restart & install** from a writable 1.0.7 AppImage. Check that the [confirmation](docs/update-installed.png) shows **LinkWatch 1.0.8 installed**, the 1.0.8 changelog entry and a single **Close** button. Closing it should return directly to the dashboard. Click the version number to see the normal update settings. On an ordinary relaunch, the confirmation should stay closed.
+To test 1.0.8 → 1.0.9, choose **Restart & install** from a writable 1.0.8 AppImage. Check that the [confirmation](docs/update-installed.png) shows **LinkWatch 1.0.9 installed**, the 1.0.9 changelog entry and a single **Close** button. Closing it should return directly to the dashboard. Click the version number to see the normal update settings. On an ordinary relaunch, the confirmation should stay closed.
+
+The new reminder first appears when **1.0.9** finds a newer build. The pilot starts up to date, hides the dashboard, changes the simulated Latest release and advances the six-hour timer in the temporary build. It expects one startup check, one scheduled check and a single download. Returning to the dashboard should show the ready prompt once. **Later** should leave the [version number pulsing](docs/update-reminder.gif). Click it to reopen the prompt.
+
+Check that the interval persists across launches and that **On startup only** disables repeats. Turning off automatic checks should stop both timers without disabling manual checks. Check each theme, reduced motion, minimise and restore. The reminder should stay steady with reduced motion, stop animating while hidden, resume when restored and disappear as installation begins.
 
 The offscreen tests use long notes in all four themes at 850 × 680. Only the notes should scroll, starting at the top. The heading and **Close** should stay visible. A missing, empty or unreadable entry should still confirm the installed version.
 
@@ -48,7 +52,7 @@ Also check real GitHub downloads after [publishing](UPDATES.md#3-publish-on-gith
 
 ## Checking a release installation
 
-Use a temporary desktop profile or test account. Install with `./install.sh --autostart`, launch from the application menu, and check the detected adapter in Preferences. To exercise an upgrade, first populate an older local installation with a saved preference and an event. Quit it, run the 1.0.8 installer without arguments and confirm that preferences, event history and login autostart survive. Close the dashboard to the tray, restore it and use the tray menu to quit. Uninstall with `./uninstall.sh` and check that the user's settings and state directories remain available.
+Use a temporary desktop profile or test account. Install with `./install.sh --autostart`, launch from the application menu, and check the detected adapter in Preferences. To exercise an upgrade, first populate an older local installation with a saved preference and an event. Quit it, run the 1.0.9 installer without arguments and confirm that preferences, event history and login autostart survive. Close the dashboard to the tray, restore it and use the tray menu to quit. Uninstall with `./uninstall.sh` and check that the user's settings and state directories remain available.
 
 ## Login and tray behaviour
 

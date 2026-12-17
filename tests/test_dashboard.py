@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 try:
-    from PySide6.QtCore import QEvent, QPoint, Qt
+    from PySide6.QtCore import QAbstractAnimation, QEvent, QPoint, Qt
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QCheckBox, QDialog, QPushButton
     from linkwatch import app, updates
@@ -154,7 +154,7 @@ class DashboardTests(unittest.TestCase):
         return dialog
 
     def ready_message(self, revision=1):
-        return {'type': 'ready', 'version': '1.0.9', 'revision': revision, 'id': 'a'*64}
+        return {'type': 'ready', 'version': '1.0.10', 'revision': revision, 'id': 'a'*64}
 
     def test_version_link_opens_all_update_controls_and_saves_opt_out(self):
         w = self.window
@@ -205,13 +205,16 @@ class DashboardTests(unittest.TestCase):
             dialog.check_updates.click()
             self.assertFalse(dialog.include_prereleases.isEnabled())
             send.assert_called_once_with(type='check', include_prereleases=True)
-            dialog.receive(dict(self.ready_message(), prerelease=True, version='1.0.9-rc.1'))
+            dialog.receive(dict(self.ready_message(), prerelease=True, version='1.0.10-rc.1'))
             self.assertIn('Pre-release', dialog.title.text())
             self.assertTrue(dialog.install.isVisible())
+            self.assertTrue(self.window.version_label.ready)
             dialog.include_prereleases.click()
             self.assertFalse(Settings.load().include_prereleases)
             self.assertFalse(dialog.pending)
             self.assertFalse(dialog.install.isVisible())
+            self.assertFalse(self.window.version_label.ready)
+            self.assertTrue(dialog.periodic.isActive())
             dialog.request_restart()
             self.assertEqual(send.call_count, 1)
             dialog.check_updates.click()
@@ -225,12 +228,191 @@ class DashboardTests(unittest.TestCase):
         with patch.object(Settings, 'save', side_effect=OSError):
             dialog.automatic_updates.click()
             dialog.include_prereleases.click()
+            dialog.update_interval.setCurrentIndex(dialog.update_interval.findData(24))
+        self.assertEqual(dialog.update_interval.currentData(), 6)
+        self.assertEqual(self.window.settings.update_interval_hours, 6)
+        self.assertFalse(dialog.periodic.isActive())
         self.assertFalse(dialog.include_prereleases.isChecked())
         self.assertFalse(self.window.settings.include_prereleases)
         self.assertTrue(dialog.automatic_updates.isChecked())
         self.assertTrue(self.window.settings.automatic_updates)
         self.assertTrue(dialog.setting_error.isVisible())
         self.assertTrue(dialog.auto.isActive())
+
+    def test_update_schedule_persists_and_respects_opt_out_and_startup_only(self):
+        w = self.window
+        dialog = self.start_updates()
+        dialog.present()
+        interval = dialog.update_interval
+        self.assertEqual([interval.itemData(i) for i in range(interval.count())], [0, 1, 6, 12, 24])
+        self.assertEqual(interval.currentData(), 6)
+        self.assertEqual(dialog.auto.interval(), 3000)
+        self.assertFalse(dialog.periodic.isActive())
+        with patch.dict(os.environ, XDG_CONFIG_HOME=str(self.profile)), patch.object(dialog, 'send') as send:
+            interval.setCurrentIndex(interval.findData(0))
+            self.assertTrue(dialog.auto.isActive())
+            dialog.startup_check()
+            dialog.receive({'type': 'current'})
+            self.assertFalse(dialog.auto.isActive() or dialog.periodic.isActive())
+            dialog.periodic_check()
+            self.assertEqual(send.call_count, 1)
+            self.assertEqual(Settings.load().update_interval_hours, 0)
+            for hours in (1, 6, 12, 24):
+                interval.setCurrentIndex(interval.findData(hours))
+                self.assertEqual(Settings.load().update_interval_hours, hours)
+                self.assertTrue(dialog.periodic.isActive())
+                self.assertEqual(dialog.periodic.interval(), hours * 3_600_000)
+            with patch.object(Settings, 'save', side_effect=OSError):
+                interval.setCurrentIndex(interval.findData(1))
+                self.assertTrue(dialog.setting_error.isVisible())
+                self.assertEqual(interval.currentData(), 24)
+                self.assertEqual(dialog.periodic.interval(), 24 * 3_600_000)
+            dialog.automatic_updates.click()
+            self.assertFalse(dialog.setting_error.isVisible())
+            self.assertFalse(interval.isEnabled() or dialog.periodic.isActive())
+            self.assertFalse(Settings.load().automatic_updates)
+            dialog.periodic_check()
+            self.assertEqual(send.call_count, 1)
+            dialog.check_updates.click()
+            dialog.receive({'type': 'current'})
+            self.assertEqual(send.call_count, 2)
+            self.assertFalse(dialog.periodic.isActive())
+            dialog.automatic_updates.click()
+            self.assertTrue(interval.isEnabled() and dialog.periodic.isActive())
+            self.assertEqual(dialog.periodic.interval(), 24 * 3_600_000)
+            self.assertEqual(w.settings.update_interval_hours, 24)
+            interval.setCurrentIndex(interval.findData(0))
+            self.assertFalse(dialog.periodic.isActive())
+            self.assertEqual(send.call_count, 2)
+
+    def test_scheduled_checks_in_tray_retry_after_failure_and_never_overlap(self):
+        w = self.window
+        w.hide()
+        dialog = self.start_updates()
+        with patch.object(dialog, 'send') as send, patch.dict(os.environ, XDG_CONFIG_HOME=str(self.profile)):
+            dialog.startup_check()
+            self.assertFalse(dialog.auto.isActive() or dialog.periodic.isActive())
+            dialog.receive({'type': 'current'})
+            self.assertTrue(dialog.periodic.isSingleShot() and dialog.periodic.isActive())
+            self.assertEqual(dialog.periodic.interval(), 6 * 3_600_000)
+            dialog.periodic.start(0)
+            self.qt.processEvents()
+            self.assertEqual(dialog.state, 'checking')
+            self.assertFalse(dialog.periodic.isActive())
+            dialog.periodic_check()
+            dialog.check()
+            self.assertEqual(send.call_count, 2)
+            dialog.receive({'type': 'error', 'code': 'offline'})
+            self.assertFalse(w.isVisible() or dialog.isVisible() or dialog.notice_pending)
+            self.assertTrue(dialog.periodic.isActive())
+            self.assertEqual(dialog.periodic.interval(), 6 * 3_600_000)
+            dialog.periodic.start(0)
+            self.qt.processEvents()
+            dialog.receive({'type': 'progress', 'received': 4, 'total': 8})
+            self.assertFalse(w.version_label.ready)
+            dialog.periodic_check()
+            self.assertEqual(send.call_count, 3)
+            dialog.receive(self.ready_message())
+            self.assertTrue(w.version_label.ready and dialog.notice_pending)
+            self.assertFalse(w.isVisible() or dialog.isVisible() or dialog.periodic.isActive())
+            w.show_window()
+            self.assertIs(self.qt.activeModalWidget(), dialog)
+            dialog.update_interval.setCurrentIndex(dialog.update_interval.findData(1))
+            dialog.dismiss.click()
+            dialog.periodic_check()
+            dialog.show_pending()
+            self.assertEqual(send.call_count, 3)
+            self.assertFalse(dialog.isVisible() or dialog.periodic.isActive())
+            self.assertTrue(w.version_label.ready)
+            w.version_label.click()
+            dialog.install.click()
+            self.assertFalse(w.version_label.ready or dialog.update_interval.isEnabled())
+            dialog.periodic_check()
+            self.assertEqual(send.call_count, 4)
+            dialog.receive({'type': 'error', 'code': 'busy'})
+            self.assertTrue(dialog.periodic.isActive())
+            self.assertEqual(dialog.periodic.interval(), 3_600_000)
+            dialog.disconnect_parent()
+            self.assertFalse(dialog.periodic.isActive())
+            dialog.periodic_check()
+            self.assertEqual(send.call_count, 4)
+
+    def test_manual_check_replaces_timer_and_keeps_the_selected_channel(self):
+        dialog = self.start_updates()
+        with patch.dict(os.environ, XDG_CONFIG_HOME=str(self.profile)), patch.object(dialog, 'send') as send:
+            dialog.present()
+            dialog.include_prereleases.click()
+            dialog.check_updates.click()
+            self.assertFalse(dialog.auto.isActive() or dialog.periodic.isActive())
+            dialog.receive({'type': 'current'})
+            self.assertTrue(dialog.periodic.isActive())
+            dialog.check_updates.click()
+            self.assertFalse(dialog.periodic.isActive())
+            dialog.update_interval.setCurrentIndex(dialog.update_interval.findData(12))
+            self.assertFalse(dialog.periodic.isActive())
+            dialog.receive({'type': 'current'})
+            self.assertEqual(dialog.periodic.interval(), 12 * 3_600_000)
+            dialog.dismiss.click()
+            dialog.periodic.start(0)
+            self.qt.processEvents()
+            self.assertEqual(send.call_count, 3)
+            send.assert_called_with(type='check', include_prereleases=True)
+            self.assertFalse(dialog.isVisible())
+
+    def test_ready_version_pulses_continuously_and_later_preserves_it(self):
+        w = self.window
+        dialog = self.start_updates()
+        link = w.version_label
+        running = QAbstractAnimation.State.Running
+        with patch.object(link, 'allows_motion', return_value=True), patch.object(dialog, 'send'):
+            w.prefs.setFocus()
+            self.qt.processEvents()
+            before = link.geometry()
+            idle = link.grab().toImage()
+            dialog.startup_check()
+            self.assertFalse(link.ready)
+            dialog.receive(self.ready_message())
+            dialog.dismiss.click()
+            self.qt.processEvents()
+            self.assertTrue(link.ready)
+            self.assertEqual(link.pulse.state(), running)
+            self.assertEqual(link.pulse.loopCount(), -1)
+            self.assertIn('1.0.10 is ready', link.toolTip())
+            self.assertIn('1.0.10 is ready', link.accessibleDescription())
+            link.pulse.setCurrentTime(0)
+            low = link.grab().toImage()
+            link.pulse.setCurrentTime(link.pulse.duration() // 2)
+            self.assertNotEqual(idle, low)
+            self.assertNotEqual(low, link.grab().toImage())
+            link.pulse.setCurrentTime(2 * link.pulse.duration())
+            self.assertEqual(low, link.grab().toImage())
+            self.assertEqual(link.geometry(), before)
+            for hide in (w.hide, w.showMinimized):
+                hide()
+                self.qt.processEvents()
+                self.assertNotEqual(link.pulse.state(), running)
+                w.show_window()
+                self.qt.processEvents()
+                self.assertEqual(link.pulse.state(), running)
+                self.assertFalse(dialog.isVisible())
+            w.settings = replace(w.settings, theme='Vapourwave')
+            w.apply_theme()
+            self.qt.processEvents()
+            self.assertEqual(link.accent.name(), w.colors.accent)
+            self.assertEqual(link.pulse.state(), running)
+            with patch.object(link, 'allows_motion', return_value=False):
+                link.update_motion()
+                self.assertNotEqual(link.pulse.state(), running)
+                self.assertTrue(link.ready)
+                steady = link.grab().toImage()
+                link.pulse.setCurrentTime(link.pulse.duration() // 2)
+                self.assertEqual(steady, link.grab().toImage())
+            QTest.keyClick(link, Qt.Key.Key_Return)
+            self.assertTrue(dialog.isVisible() and dialog.install.isVisible())
+            dialog.install.click()
+            self.assertFalse(link.ready)
+            self.assertNotIn('is ready', link.toolTip())
+            self.assertNotEqual(link.pulse.state(), running)
 
     def test_manual_copy_needs_explicit_click_to_open_release_page(self):
         dialog = self.window.updates
@@ -241,6 +423,8 @@ class DashboardTests(unittest.TestCase):
             dialog.action.trigger()
             self.assertTrue(dialog.isVisible())
             self.assertFalse(dialog.automatic_updates.isVisible())
+            self.assertFalse(dialog.interval_label.isVisible() or dialog.update_interval.isVisible())
+            self.assertFalse(dialog.periodic.isActive())
             self.assertFalse(dialog.include_prereleases.isVisible())
             self.assertFalse(dialog.check_updates.isVisible())
             self.assertTrue(dialog.open_release.isVisible())
@@ -264,7 +448,7 @@ class DashboardTests(unittest.TestCase):
         self.assertTrue(dialog.isWindow() and dialog.isModal())
         self.assertFalse(area.isAncestorOf(dialog))
         for widget in (dialog.check_updates, dialog.install, dialog.open_release, dialog.automatic_updates,
-                       dialog.include_prereleases):
+                       dialog.include_prereleases, dialog.update_interval):
             self.assertTrue(dialog.isAncestorOf(widget))
         with patch.object(dialog, 'send'):
             dialog.startup_check()
@@ -420,7 +604,7 @@ class DashboardTests(unittest.TestCase):
             self.assertIsNone(dialog.confirmation)
             self.assertIsNone(self.qt.activeModalWidget())
             self.assertFalse(dialog.isVisible())
-            w.version_label.linkActivated.emit('#updates')
+            w.version_label.click()
             self.assertIs(self.qt.activeModalWidget(), dialog)
             self.assertEqual(dialog.title.text(), f'LinkWatch {app.VERSION}')
             self.assertTrue(dialog.check_updates.isVisible())
@@ -453,6 +637,30 @@ class DashboardTests(unittest.TestCase):
         w.show_window()
         self.assertIsNone(self.qt.activeModalWidget())
         self.assertFalse(dialog.isVisible() or dialog.notice_pending)
+
+    def test_scheduled_offer_waits_for_the_previous_confirmation(self):
+        w = self.window
+        w.hide()
+        dialog = w.updates
+        with patch.object(dialog, 'send') as send:
+            dialog.receive({'type': 'hello', 'supported': True, 'result': 'updated'})
+            self.assertFalse(dialog.auto.isActive())
+            self.assertTrue(dialog.periodic.isActive())
+            send.assert_not_called()
+            dialog.periodic.start(0)
+            self.qt.processEvents()
+            send.assert_called_once_with(type='check', include_prereleases=False)
+            dialog.receive(self.ready_message())
+            w.show_window()
+            self.assertIs(self.qt.activeModalWidget(), dialog.confirmation)
+            self.assertFalse(dialog.isVisible())
+            dialog.confirmation.dismiss.click()
+            dialog.show_pending()
+            self.assertIs(self.qt.activeModalWidget(), dialog)
+            self.assertTrue(dialog.install.isVisible())
+            dialog.dismiss.click()
+            dialog.show_pending()
+            self.assertFalse(dialog.isVisible())
 
     def test_long_notes_scroll_without_moving_title_close_button_or_dashboard(self):
         w = self.window

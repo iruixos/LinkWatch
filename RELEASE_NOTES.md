@@ -1,17 +1,17 @@
-# iruixos LinkWatch 1.0.8
+# iruixos LinkWatch 1.0.9
 
 December 16, 2026
 
 ## What’s new
 
-After an update, LinkWatch shows the installed version and its release notes in a new window. You can read the notes offline.
+LinkWatch now checks for updates at startup and every **6 hours** by default, even in the tray. Open **Updates…** to choose hourly, 6-hour, 12-hour or daily checks, or keep startup checks only. If you turned off automatic updates, they stay off.
 
-You can scroll through longer notes while the version and **Close** button stay in view.
+When an update is ready, the version number at the bottom of the dashboard gently pulses. Choose **Later** to keep monitoring, then click the version number when you’re ready to restart. With reduced motion enabled, the highlight stays steady.
 
-To open update settings, click the version number at the bottom of the dashboard or choose **Updates…** from the tray.
+Scheduled checks pause while an update is ready. Monitoring continues until you choose **Restart & install**.
 
 ## Upgrade
 
-On **1.0.6 or 1.0.7**, open your writable AppImage and choose **Restart & install** when prompted. To check manually, click the version number on the dashboard and choose **Check for updates**. After the restart, look for **LinkWatch 1.0.8 installed**. Your launch path, settings and event history stay in place.
+From **1.0.6 through 1.0.8**, click the version number on your dashboard, choose **Check for updates**, then **Restart & install**. The new schedule and pulsing reminder take effect once you’re running 1.0.9. Your launch path, settings and event history stay in place.
 
 On **1.0.5 or earlier**, quit LinkWatch and replace the AppImage once with the same edition from this release. For a source installation, extract the source ZIP and run `./install.sh`.

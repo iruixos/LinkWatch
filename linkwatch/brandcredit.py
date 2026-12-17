@@ -1,4 +1,4 @@
-"""The iruixos footer credit, using the same hinged box artwork as Vocum."""
+"""The dashboard footer buttons share keyboard navigation and motion preferences."""
 from PySide6.QtCore import (QEasingCurve, QEvent, QPointF, QRectF, QSettings, QSize,
                             QStandardPaths, Qt, QUrl, QVariantAnimation)
 from PySide6.QtGui import (QColor, QDesktopServices, QLinearGradient, QPainter,
@@ -13,45 +13,17 @@ def polygon(*points):
     return QPolygonF([QPointF(x, y) for x, y in points])
 
 
-class BrandCredit(QAbstractButton):
-    box_size = 26
-
+class FooterButton(QAbstractButton):
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setText('by iruixos')
-        self.setAccessibleName(self.text())
-        self.setAccessibleDescription('Open iruixos.com in your default browser')
-        self.setToolTip('Visit iruixos.com')
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-        self.clicked.connect(self.open_website)
-        self.hovered = False
-        self.set_appearance(appearance('Dark', 'Pink'))
-        self.lid = QVariantAnimation(self)
-        self.lid.setStartValue(0.)
-        self.lid.setEndValue(0.)
-        curve = QEasingCurve(QEasingCurve.Type.BezierSpline)
-        curve.addCubicBezierSegment(QPointF(.22, .74), QPointF(.28, 1.), QPointF(1., 1.))
-        self.lid.setEasingCurve(curve)
-        self.lid.valueChanged.connect(lambda _value: self.update())
-        hints = QApplication.styleHints()
-        if hasattr(hints, 'accessibility'):
-            hints.accessibility().motionPreferenceChanged.connect(self.update_lid)
 
     def set_appearance(self, palette):
         self.colors = palette
         self.accent = QColor(palette.accent)
         self.update()
-
-    def sizeHint(self):
-        metrics = self.fontMetrics()
-        return QSize(8 + self.box_size + 6 + metrics.horizontalAdvance(self.text()),
-                     4 + max(self.box_size, metrics.height()))
-
-    def open_website(self):
-        if not QDesktopServices.openUrl(QUrl('https://iruixos.com')):
-            QMessageBox.warning(self, 'Open website', 'Could not open iruixos.com in your default browser.')
 
     def allows_motion(self):
         hints = QApplication.styleHints()
@@ -67,6 +39,125 @@ class BrandCredit(QAbstractButton):
             except (TypeError, ValueError):
                 pass
         return True
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            if not event.isAutoRepeat():
+                self.click()
+            event.accept()
+        else:
+            super().keyPressEvent(event)
+
+
+class VersionButton(FooterButton):
+    """Draw the update reminder inside a fixed footprint, without reflowing the footer."""
+
+    def __init__(self, version):
+        super().__init__()
+        self.setObjectName('versionLink')
+        self.setText(f'LinkWatch {version}')
+        self.setAccessibleName(f'{self.text()}, open updates')
+        self.pulse = QVariantAnimation(self)
+        self.pulse.setDuration(2400)
+        self.pulse.setLoopCount(-1)
+        self.pulse.setStartValue(0.)
+        self.pulse.setEndValue(1.)
+        self.pulse.setEasingCurve(QEasingCurve.Type.SineCurve)
+        self.pulse.valueChanged.connect(lambda _value: self.update())
+        self.set_ready('')
+        hints = QApplication.styleHints()
+        if hasattr(hints, 'accessibility'):
+            hints.accessibility().motionPreferenceChanged.connect(self.update_motion)
+
+    def sizeHint(self):
+        metrics = self.fontMetrics()
+        return QSize(metrics.horizontalAdvance(self.text()) + 27, metrics.height() + 9)
+
+    def set_ready(self, notice):
+        self.ready = bool(notice)
+        detail = f'{notice}. Open updates to restart and install.' if notice else 'Open LinkWatch updates'
+        self.setToolTip(detail)
+        self.setAccessibleDescription(detail)
+        self.update_motion()
+
+    def update_motion(self, *_):
+        if self.ready and self.isVisible() and not self.window().isMinimized() and self.allows_motion():
+            self.pulse.start()
+        else:
+            self.pulse.stop()
+        self.update()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.update_motion()
+
+    def hideEvent(self, event):
+        self.pulse.stop()
+        super().hideEvent(event)
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        bounds = QRectF(self.rect()).adjusted(.5, .5, -.5, -.5)
+        color = self.accent
+        if self.ready:
+            moving = self.pulse.state() == QVariantAnimation.State.Running
+            strength = self.pulse.currentValue() if moving else .65
+            fill, edge = QColor(color), QColor(color)
+            fill.setAlphaF(.06 + .15 * strength)
+            edge.setAlphaF(.38 + .55 * strength)
+            p.setPen(QPen(edge, 1))
+            p.setBrush(fill)
+            p.drawRoundedRect(bounds, 7, 7)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(self.colors.good))
+            radius = 2.5 + strength
+            p.drawEllipse(QPointF(9, bounds.center().y()), radius, radius)
+            color = color.lighter(100 + round(38 * strength))
+        font = self.font()
+        font.setUnderline(True)
+        p.setFont(font)
+        p.setPen(color)
+        p.drawText(self.rect().adjusted(18, 0, -9, 0),
+                   Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, self.text())
+        if self.hasFocus():
+            p.setPen(QPen(QColor(self.colors.fg), 1, Qt.PenStyle.DotLine))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRoundedRect(bounds, 7, 7)
+        p.end()
+
+
+class BrandCredit(FooterButton):
+    box_size = 26
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setText('by iruixos')
+        self.setAccessibleName(self.text())
+        self.setAccessibleDescription('Open iruixos.com in your default browser')
+        self.setToolTip('Visit iruixos.com')
+        self.clicked.connect(self.open_website)
+        self.hovered = False
+        self.set_appearance(appearance('Dark', 'Pink'))
+        self.lid = QVariantAnimation(self)
+        self.lid.setStartValue(0.)
+        self.lid.setEndValue(0.)
+        curve = QEasingCurve(QEasingCurve.Type.BezierSpline)
+        curve.addCubicBezierSegment(QPointF(.22, .74), QPointF(.28, 1.), QPointF(1., 1.))
+        self.lid.setEasingCurve(curve)
+        self.lid.valueChanged.connect(lambda _value: self.update())
+        hints = QApplication.styleHints()
+        if hasattr(hints, 'accessibility'):
+            hints.accessibility().motionPreferenceChanged.connect(self.update_lid)
+
+    def sizeHint(self):
+        metrics = self.fontMetrics()
+        return QSize(8 + self.box_size + 6 + metrics.horizontalAdvance(self.text()),
+                     4 + max(self.box_size, metrics.height()))
+
+    def open_website(self):
+        if not QDesktopServices.openUrl(QUrl('https://iruixos.com')):
+            QMessageBox.warning(self, 'Open website', 'Could not open iruixos.com in your default browser.')
 
     def update_lid(self, *_):
         motion = self.isVisible() and self.allows_motion()
@@ -91,14 +182,6 @@ class BrandCredit(QAbstractButton):
             return handled
         self.update_lid()
         return handled
-
-    def keyPressEvent(self, event):
-        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
-            if not event.isAutoRepeat():
-                self.click()
-            event.accept()
-        else:
-            super().keyPressEvent(event)
 
     def paintEvent(self, _event):
         p = QPainter(self)

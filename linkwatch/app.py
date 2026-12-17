@@ -31,7 +31,7 @@ from .appearance import ACCENTS, THEME_NAMES, appearance, stylesheet
 from .startup import APP_ID, autostart_enabled, save_preferences
 from .traffic import TrafficClassifier
 from .trafficgraph import TrafficGraph
-from .brandcredit import BrandCredit
+from .brandcredit import BrandCredit, VersionButton
 from .brandheader import BrandHeader
 from .updates import EXIT_UPDATE, UpdateDialog, parent_channel
 from .core import (APP, VERSION, Settings, Snapshot, Event, Store, LABELS,
@@ -768,17 +768,14 @@ class MainWindow(QMainWindow):
         self.tabs.currentChanged.connect(self.tab_changed)
         outer.addWidget(self.tabs, 1)
         footer = QHBoxLayout()
-        footer.setSpacing(14)
+        footer.setSpacing(4)
         self.brand_credit = BrandCredit()
         footer.addWidget(self.brand_credit)
-        self.version_label = label(role='muted')
-        self.version_label.setTextFormat(Qt.TextFormat.RichText)
-        self.version_label.setTextInteractionFlags(Qt.TextInteractionFlag.LinksAccessibleByMouse
-                                                   | Qt.TextInteractionFlag.LinksAccessibleByKeyboard)
-        self.version_label.setToolTip('Open LinkWatch updates')
-        self.version_label.setAccessibleName(f'LinkWatch {VERSION}, open updates')
-        self.version_label.linkActivated.connect(self.updates.present)
+        self.version_label = VersionButton(VERSION)
+        self.version_label.clicked.connect(self.updates.present)
+        self.updates.ready_changed.connect(self.version_label.set_ready)
         footer.addWidget(self.version_label)
+        footer.addWidget(label('·  read-only monitoring', 'muted'))
         footer.addStretch()
         self.session_label = label('', 'muted')
         footer.addWidget(self.session_label)
@@ -1073,9 +1070,7 @@ class MainWindow(QMainWindow):
         app.setPalette(native)
         app.setStyleSheet(stylesheet(theme, colors))
         self.setWindowIcon(icon_for(self.colors.accent))
-        self.version_label.setText(
-            f'<a href="#updates" style="color: {colors.accent}">LinkWatch {VERSION}</a>'
-            '&nbsp; · &nbsp;read-only monitoring')
+        self.version_label.set_appearance(self.colors)
         self.banner.set_appearance(theme, self.colors)
         self.brand_credit.set_appearance(self.colors)
         self.graph.set_appearance(self.colors)

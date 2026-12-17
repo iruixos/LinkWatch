@@ -15,7 +15,7 @@ PROGRAM_FILES = ('__init__.py', '__main__.py', 'core.py', 'startup.py', 'updates
                  'brand-cube.svg', 'brand-wordmark.svg', 'network-hardware.svg')
 SUPPORT_FILES = ('README.md', 'CHANGELOG.md', 'RELEASE_NOTES.md', 'TESTING.md', 'LICENSE',
                  'docs/dashboard.png', 'docs/readme-header.png', 'docs/update-ready.png',
-                 'docs/update-installed.png', 'UPDATES.md',
+                 'docs/update-installed.png', 'docs/update-reminder.gif', 'UPDATES.md',
                  'uninstall.sh', 'installer.py',
                  'install-traffic-helper.sh', 'native/traffic-counter.c')
 

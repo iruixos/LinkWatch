@@ -24,8 +24,9 @@ from .appearance import ACCENTS, THEME_NAMES
 if TYPE_CHECKING:
     from .neighbors import NeighborSnapshot
 
-VERSION = '1.0.8'
+VERSION = '1.0.9'
 APP = 'iruixos LinkWatch'
+UPDATE_INTERVALS = (0, 1, 6, 12, 24)  # Hours after a check. Zero means startup only.
 SYS_NET = Path('/sys/class/net')
 SYS_MODULE = Path('/sys/module')
 BOOT_ID = Path('/proc/sys/kernel/random/boot_id')
@@ -108,10 +109,13 @@ class Settings:
     startup_mode: str = 'login-tray'
     automatic_updates: bool = True
     include_prereleases: bool = False
+    update_interval_hours: int = 6
 
     def __post_init__(self):
         if type(self.automatic_updates) is not bool or type(self.include_prereleases) is not bool:
             raise ValueError('Invalid update preference.')
+        if type(self.update_interval_hours) is not int or self.update_interval_hours not in UPDATE_INTERVALS:
+            raise ValueError('Invalid automatic update interval.')
         if self.startup_mode not in ('window', 'tray', 'login-tray'):
             raise ValueError('Unknown startup mode.')
         if self.traffic_view not in ('overlay', 'tabs'):
@@ -180,7 +184,8 @@ class Settings:
                    traffic_view=data.get('traffic_view', defaults.traffic_view),
                    startup_mode=data.get('startup_mode', defaults.startup_mode),
                    automatic_updates=data.get('automatic_updates', defaults.automatic_updates),
-                   include_prereleases=data.get('include_prereleases', defaults.include_prereleases))
+                   include_prereleases=data.get('include_prereleases', defaults.include_prereleases),
+                   update_interval_hours=data.get('update_interval_hours', defaults.update_interval_hours))
 
     def save(self, path: Path | None = None) -> None:
         path = path or config_dir() / 'settings.json'

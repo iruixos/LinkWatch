@@ -34,12 +34,30 @@ class SettingsTests(unittest.TestCase):
             old = Settings.load(config)
             self.assertTrue(old.automatic_updates)
             self.assertFalse(old.include_prereleases)
+            self.assertEqual(old.update_interval_hours, 6)
             replace(old, automatic_updates=False, include_prereleases=True).save(config)
             self.assertFalse(Settings.load(config).automatic_updates)
             self.assertTrue(Settings.load(config).include_prereleases)
             for name in ('automatic_updates', 'include_prereleases'):
                 config.write_text(json.dumps({name: 'no'}))
                 with self.assertRaises(ValueError):
+                    Settings.load(config)
+
+    def test_update_schedule_migrates_and_only_accepts_supported_whole_hours(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp) / 'settings.json'
+            config.write_text('{"automatic_updates": false}')
+            settings = Settings.load(config)
+            self.assertFalse(settings.automatic_updates)
+            self.assertEqual(settings.update_interval_hours, 6)
+            for hours in (0, 1, 6, 12, 24):
+                replace(settings, update_interval_hours=hours).save(config)
+                saved = Settings.load(config)
+                self.assertEqual(saved.update_interval_hours, hours)
+                self.assertFalse(saved.automatic_updates)
+            for hours in (False, True, -1, 2, 6.0, '6', None, 25, 2**40):
+                config.write_text(json.dumps({'update_interval_hours': hours}))
+                with self.subTest(hours=hours), self.assertRaises(ValueError):
                     Settings.load(config)
 
 

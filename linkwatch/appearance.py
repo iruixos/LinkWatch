@@ -64,6 +64,7 @@ def stylesheet(theme: str, p: Palette) -> str:
     QMainWindow, QWidget#body {{ background: {p.bg}; }}
     QLabel {{ background: transparent; }}
     QLabel[role="muted"] {{ color: {p.muted}; font-size: 12px; }}
+    QAbstractButton#versionLink {{ font-size: 12px; background: transparent; }}
     QLabel[role="section"] {{ color: {p.accent}; font-size: 12px; font-weight: 650; }}
     QLabel[role="value"] {{ font-size: 25px; font-weight: 650; }}
     QLabel#reviewNote {{ background: {p.card}; color: {p.accent};

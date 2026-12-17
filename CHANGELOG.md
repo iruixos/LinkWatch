@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.9 · December 16, 2026
+
+LinkWatch now checks for updates at startup and every **6 hours** by default, even in the tray. Open **Updates…** to choose hourly, 6-hour, 12-hour or daily checks, or keep startup checks only. If you turned off automatic updates, they stay off.
+
+When an update is ready, the version number at the bottom of the dashboard gently pulses. Choose **Later** to keep monitoring, then click the version number when you’re ready to restart. With reduced motion enabled, the highlight stays steady.
+
 ## 1.0.8 · December 16, 2026
 
 After an update, LinkWatch shows the installed version and its release notes in a new window. You can read the notes offline.
