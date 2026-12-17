@@ -47,13 +47,17 @@ jobs:
           cmp ../packaging/updater/public.pem squashfs-root/usr/updates/public.pem
           qemu-x86_64 -cpu Nehalem ./squashfs-root/usr/lib/linkwatch/linkwatch --version
           useradd --create-home smoke
+          # Keep the test user's AppImage extraction separate from the earlier root checks.
+          runuser -u smoke -- mkdir -m 700 /home/smoke/tmp
           cp "${image[0]}" /tmp/linkwatch-smoke.AppImage
-          runuser -u smoke -- /tmp/linkwatch-smoke.AppImage --appimage-extract-and-run \
+          runuser -u smoke -- env HOME=/home/smoke TMPDIR=/home/smoke/tmp \
+            /tmp/linkwatch-smoke.AppImage --appimage-extract-and-run \
             --extract-traffic-helper /home/smoke/traffic-helper
           test -x /home/smoke/traffic-helper/install-traffic-helper.sh
           cmp ../native/traffic-counter.c /home/smoke/traffic-helper/native/traffic-counter.c
           cmp ../install-traffic-helper.sh /home/smoke/traffic-helper/install-traffic-helper.sh
-          runuser -u smoke -- xvfb-run -a env QT_QPA_PLATFORM=xcb timeout 15s \
+          runuser -u smoke -- env HOME=/home/smoke TMPDIR=/home/smoke/tmp \
+            xvfb-run -a env QT_QPA_PLATFORM=xcb timeout 15s \
             /tmp/linkwatch-smoke.AppImage --appimage-extract-and-run || test "$?" -eq 124
           python3 - <<'PY'
           from pathlib import Path
