@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import shutil
 import sqlite3
@@ -17,7 +18,13 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKER = ROOT / 'packaging/appimage'
-FIRST, NEXT, BROKEN = '1.0.5', '1.0.6', '1.0.7'
+sys.path.insert(0, str(ROOT))
+from linkwatch.core import VERSION
+sys.path.pop(0)
+prefix, patch = re.match(r'^(\d+\.\d+)\.(\d+)', VERSION).groups()
+FIRST = VERSION
+NEXT, FINAL, BROKEN = (f'{prefix}.{int(patch) + i}' for i in range(1, 4))
+PREVIEW = FINAL + '-rc.1'
 
 # Exercise the normal HTTPS redirect and bounded response path, replacing only
 # the connection at its network boundary with a local HTTP response.
@@ -35,18 +42,29 @@ class FixtureConnection:
 
     def getresponse(self):
         name = self.path.split('/')[-1]
-        folder = Path.home() / 'release'
+        stable = Path.home() / 'release'
+        preview = Path.home() / 'preview'
+        # The feed and Latest routes are independent of the signed labels.
+        root = '/iruixos/LinkWatch/releases'
+        content, location = None, None
         if self.host == 'github.com':
-            if name.startswith('updates-v1.json'):
-                assert self.path == '/iruixos/LinkWatch/releases/latest/download/' + name
+            if self.path == root + '.atom':
+                content = (Path.home() / 'releases.atom').read_bytes()
+            elif self.path == root + '/latest/download/' + name:
+                location = 'https://github.com' + root + '/download/' + (stable / 'github-tag').read_text() + '/' + name
             else:
-                tag = json.loads((folder / 'updates-v1.json').read_text())['tag']
-                assert self.path == '/iruixos/LinkWatch/releases/download/' + tag + '/' + name
-            data = ('HTTP/1.1 302 Found\r\nLocation: https://release-assets.githubusercontent.com/'
-                    + name + '\r\nContent-Length: 0\r\n\r\n').encode()
+                for folder in (stable, preview):
+                    if folder.exists() and self.path == root + '/download/' + (folder / 'github-tag').read_text() + '/' + name:
+                        if (folder / name).is_file():
+                            location = 'https://release-assets.githubusercontent.com/' + folder.name + '/' + name
+                        break
         else:
             assert self.host == 'release-assets.githubusercontent.com'
-            content = (folder / name).read_bytes()
+            content = (Path.home() / self.path.lstrip('/')).read_bytes()
+        if content is None:
+            status = '302 Found\r\nLocation: ' + location if location else '404 Not Found'
+            data = f'HTTP/1.1 {status}\r\nContent-Length: 0\r\n\r\n'.encode()
+        else:
             data = f'HTTP/1.1 200 OK\r\nContent-Length: {len(content)}\r\n\r\n'.encode() + content
         self.makefile = lambda mode: io.BytesIO(data)
         result = http.client.HTTPResponse(self)
@@ -124,7 +142,6 @@ def make_fixture(work, version, edition):
         shutil.copy2(ROOT / name, project / name)
     source = project / 'linkwatch/core.py'
     original = source.read_text()
-    import re
     source.write_text(re.sub(r"^VERSION = .*", f"VERSION = '{version}'", original, flags=re.M))
     shutil.copy2(work / 'pilot.pub', project / 'packaging/updater/public.pem')
     client = project / 'packaging/updater/releases.py'
@@ -151,8 +168,12 @@ def publish(work, version, image):
                     '--out', metadata, '--key', work / 'pilot.pem',
                     '--passphrase-file', work / 'passphrase', image],
                    check=True, stdout=subprocess.DEVNULL)
-    folder = work / 'release'
+    folder = work / ('preview' if version == PREVIEW else 'release')
     folder.mkdir(exist_ok=True)
+    tag = 'release-' + version
+    require(json.loads((metadata / 'updates-v1.json').read_text())['tag'] == tag,
+            'Unexpected default release label')
+    (folder / 'github-tag').write_text('early-access' if version == PREVIEW else tag)
     shutil.copy2(image, folder / image.name)
     for name in ('updates-v1.json', 'updates-v1.json.sig'):
         shutil.copy2(metadata / name, folder / name)
@@ -167,7 +188,8 @@ def pilot(work, screenshot, edition):
                     '-pass', f'file:{password}', '-out', work / 'pilot.pem'], check=True)
     subprocess.run(['openssl', 'pkey', '-in', work / 'pilot.pem', '-passin', f'file:{password}',
                     '-pubout', '-out', work / 'pilot.pub'], check=True)
-    old, new, broken = (make_fixture(work, v, edition) for v in (FIRST, NEXT, BROKEN))
+    old, new, preview, final, broken = (make_fixture(work, v, edition)
+                                        for v in (FIRST, NEXT, PREVIEW, FINAL, BROKEN))
     live = work / 'My LinkWatch – pilot.AppImage'
     shutil.copy2(old, live)
     env = dict(PATH=os.defpath, HOME=str(work), TMPDIR=str(work), QT_QPA_PLATFORM='offscreen',
@@ -208,28 +230,68 @@ def pilot(work, screenshot, edition):
             raise
 
     publish(work, NEXT, new)
+    publish(work, PREVIEW, preview)
+    (work / 'releases.atom').write_text(
+        '<feed xmlns="http://www.w3.org/2005/Atom">'
+        '<entry><title>LinkWatch test build</title><link rel="alternate" '
+        'href="https://github.com/iruixos/LinkWatch/releases/tag/early-access"/></entry>'
+        '<entry><title>LinkWatch release</title><link rel="alternate" '
+        f'href="https://github.com/iruixos/LinkWatch/releases/tag/release-{NEXT}"/></entry></feed>')
+
+    def check_public_assets(version=NEXT, name='release', image=new):
+        return subprocess.run([sys.executable, '-B', work / version / 'sign_updates.py', 'verify',
+                               '--github', '--out', work / name, image],
+                              env=env, text=True, capture_output=True, timeout=30)
+
     profile = json.loads(settings.read_text())
     settings.write_text(json.dumps(dict(profile, automatic_updates=False)))
     network, _ = run('disabled', [FIRST + ' disabled'])
     require(not network and checksum(live) == checksum(old), 'Checked for updates with opt-out enabled')
     settings.write_text(json.dumps(dict(profile, automatic_updates=True)))
+    tag = work / 'release/github-tag'
+    uploaded = work / 'release' / new.name
+    uploaded.unlink()
+    failed = check_public_assets()
+    require(failed.returncode != 0 and 'asset_missing' in failed.stderr, failed)
+    network, _ = run('missing-image', [FIRST + ' error', 'AppImage is missing'])
+    require(checksum(live) == checksum(old) and '/download/release-' + NEXT + '/' + new.name in network,
+            'Missing upload did not fail safely')
+    shutil.copy2(new, uploaded)
+    tag.write_text('custom-public-tag')
+    checked = check_public_assets()
+    require(checked.returncode == 0 and 'Verified public download' in checked.stdout, checked)
     network, count = run('later', [FIRST + ' ready'])
-    require(checksum(live) == checksum(old) and network.count(new.name) == 2, 'Later or initial download failed')
+    require(checksum(live) == checksum(old) and network.count(new.name) == 3, 'Later or initial download failed')
+    require('/download/custom-public-tag/' + new.name in network and '.atom' not in network,
+            'Stable download guessed the tag or requested the pre-release feed')
     if screenshot:
         shutil.copy2(work / 'ready.png', screenshot)
+    tag.write_text('release-' + NEXT)
     network, current = run('restart', [FIRST + ' ready', NEXT + ' updated'])
     require(checksum(live) == checksum(new) and new.name not in network, 'Did not reuse staged file')
     require(network.count('github.com /iruixos/LinkWatch/releases/latest/download/updates-v1.json\n') == 1,
             'Duplicate startup check')
     require(current > count, 'Previous events lost')
     network, _ = run('current', [NEXT + ' current'])
-    require('.AppImage' not in network, 'Current version downloaded again')
+    require('.AppImage' not in network and '.atom' not in network, 'Stable check requested a pre-release')
+    checked = check_public_assets(PREVIEW, 'preview', preview)
+    require(checked.returncode == 0 and 'early-access' in checked.stdout, checked)
+    settings.write_text(json.dumps(dict(json.loads(settings.read_text()), include_prereleases=True)))
+    network, _ = run('preview', [NEXT + ' ready Pre-release ' + PREVIEW, PREVIEW + ' updated'])
+    require('releases.atom' in network and '/download/early-access/' + preview.name in network
+            and checksum(live) == checksum(preview), 'Opt-in did not use the Atom tag')
+    settings.write_text(json.dumps(dict(json.loads(settings.read_text()), include_prereleases=False)))
+    network, _ = run('no-downgrade', [PREVIEW + ' current'])
+    require('.AppImage' not in network and '.atom' not in network, 'Opt-out caused a downgrade')
+    publish(work, FINAL, final)
+    network, _ = run('stable', [PREVIEW + ' ready', FINAL + ' updated'])
+    require(checksum(live) == checksum(final) and '.atom' not in network, 'Final release did not replace preview')
     publish(work, BROKEN, broken)
-    run('rollback', [NEXT + ' ready', NEXT + ' error', 'previous copy is intact'])
-    require(checksum(live) == checksum(new), 'Rollback failed')
-    network, _ = run('quarantine', [NEXT + ' error', 'failed to start earlier'])
-    require('.AppImage' not in network and checksum(live) == checksum(new), 'Retried a failed release')
-    print('Verified opt-out, Later, same-path restart, preserved profile, rollback and quarantine.')
+    run('rollback', [FINAL + ' ready', FINAL + ' error', 'previous copy is intact'])
+    require(checksum(live) == checksum(final), 'Rollback failed')
+    network, _ = run('quarantine', [FINAL + ' error', 'failed to start earlier'])
+    require('.AppImage' not in network and checksum(live) == checksum(final), 'Retried a failed release')
+    print('Verified dynamic tags, Atom opt-in, stable return, Later, restart, profile, rollback and quarantine.')
 
 
 if __name__ == '__main__':

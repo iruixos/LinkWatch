@@ -1,4 +1,4 @@
-"""Read the signed, stable LinkWatch AppImage feed using only Python and OpenSSL."""
+"""Discover LinkWatch releases on GitHub and verify signed AppImages with OpenSSL."""
 from __future__ import annotations
 
 from contextlib import contextmanager
@@ -12,7 +12,8 @@ import ssl
 import subprocess
 import tempfile
 import time
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import quote, unquote, urljoin, urlsplit
+from xml.etree import ElementTree
 
 ROOT = 'https://github.com/iruixos/LinkWatch/releases'
 HOSTS = {'github.com', 'release-assets.githubusercontent.com', 'objects.githubusercontent.com'}
@@ -20,6 +21,12 @@ EDITIONS = ('x86_64-system-qt', 'x86_64-v3', 'x86_64')
 LIMIT = 65536
 MAX_SIZE = 512 * 1024 * 1024
 NAME = 'updates-v1.json'
+ATOM = '{http://www.w3.org/2005/Atom}'
+ATOM_LIMIT = 1024 * 1024
+MAX_ENTRIES = 5
+PART = r'(0|[1-9][0-9]{0,8})'
+VERSION = re.compile(rf'{PART}\.{PART}\.{PART}(?:-?(alpha|beta|rc)\.?([1-9][0-9]{{0,8}}))?')
+STAGES = ('alpha', 'beta', 'rc', None)
 
 
 class UpdateError(Exception):
@@ -38,13 +45,33 @@ def unique(pairs):
 
 
 def order(version, revision):
-    require(isinstance(version, str) and re.fullmatch(r'(?:0|[1-9][0-9]{0,8})(?:\.(?:0|[1-9][0-9]{0,8})){2}', version))
+    match = VERSION.fullmatch(version) if isinstance(version, str) else None
+    require(match)
     require(type(revision) is int and 1 <= revision < 10**9)
-    return (*map(int, version.split('.')), revision)
+    major, minor, patch, stage, serial = match.groups()
+    return int(major), int(minor), int(patch), STAGES.index(stage), int(serial or 0), revision
+
+
+def channel_for(version):
+    return 'stable' if order(version, 1)[3] == STAGES.index(None) else 'preview'
 
 
 def suffix(revision):
     return '' if revision == 1 else f'-r{revision}'
+
+
+def valid_tag(tag):
+    return (isinstance(tag, str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._+-]{0,127}', tag)
+            and '..' not in tag and not tag.endswith('.'))
+
+
+def asset_url(name, source_tag=None):
+    # Stable builds use GitHub's own Latest selection for each signed filename.
+    # A pre-release candidate uses only a tag discovered from this repository.
+    if source_tag is None:
+        return f'{ROOT}/latest/download/{name}'
+    require(valid_tag(source_tag), 'tag')
+    return f'{ROOT}/download/{quote(source_tag, safe="")}/{name}'
 
 
 @dataclass(frozen=True)
@@ -53,7 +80,12 @@ class Release:
     revision: int
     size: int
     digest: str
-    url: str
+    name: str
+    source_tag: str | None = None
+
+    @property
+    def url(self):
+        return asset_url(self.name, self.source_tag)
 
     @property
     def number(self):
@@ -77,7 +109,7 @@ def verify_signature(raw, signature, key):
         require(result.returncode == 0, 'signature')
 
 
-def authenticate(raw, signature, key, edition):
+def authenticate(raw, signature, key, edition, *, source_tag=None, allow_preview=False):
     verify_signature(raw, signature, key)
     try:
         doc = json.loads(raw.decode('utf-8'), object_pairs_hook=unique)
@@ -86,9 +118,13 @@ def authenticate(raw, signature, key, edition):
     require(type(doc) is dict and set(doc) == {
         'schema', 'app', 'platform', 'channel', 'version', 'tag', 'expires', 'targets'})
     require(type(doc['schema']) is int and doc['schema'] == 1 and doc['app'] == 'LinkWatch'
-            and doc['channel'] == 'stable' and doc['platform'] == 'linux-appimage')
+            and doc['platform'] == 'linux-appimage')
     require(type(doc['expires']) is int and doc['expires'] > time.time(), 'expired')
-    version, tag = doc['version'], doc['tag']
+    version = doc['version']
+    require(doc['channel'] == channel_for(version))
+    require(doc['channel'] == 'stable' or allow_preview, 'channel')
+    # Preserve the original signed schema. The label is never used to build a URL.
+    require(valid_tag(doc['tag']) and (source_tag is None or valid_tag(source_tag)), 'tag')
     targets = doc['targets']
     require(type(targets) is list and 0 < len(targets) <= len(EDITIONS))
     seen = set()
@@ -103,14 +139,13 @@ def authenticate(raw, signature, key, edition):
         require(item['name'] == name and type(size) is int and 20 <= size <= MAX_SIZE)
         require(isinstance(digest, str) and re.fullmatch('[0-9a-f]{64}', digest))
         if build == edition:
-            chosen = Release(version, rev, size, digest, f'{ROOT}/download/{tag}/{name}')
-    require(tag == 'v' + version + suffix(max(t['revision'] for t in targets)))
+            chosen = Release(version, rev, size, digest, name, source_tag)
     require(chosen, 'edition')
     return chosen
 
 
 @contextmanager
-def response(url, maximum, *, exact=False):
+def response(url, maximum, *, exact=False, missing='missing'):
     """HTTPS only, with a bounded set of GitHub asset redirects and no ambient credentials."""
     for _ in range(5):
         parsed = urlsplit(url)
@@ -126,7 +161,7 @@ def response(url, maximum, *, exact=False):
                     url = urljoin(url, location)
                     continue
                 if reply.status == 404:
-                    raise UpdateError('missing')
+                    raise UpdateError(missing)
                 if reply.status in (403, 429):
                     raise UpdateError('limited')
                 require(reply.status == 200, 'offline')
@@ -144,8 +179,8 @@ def response(url, maximum, *, exact=False):
     raise UpdateError('redirect')
 
 
-def metadata(leaf, limit):
-    with response(f'{ROOT}/latest/download/{leaf}', limit) as reply:
+def read_small(url, limit, missing):
+    with response(url, limit, missing=missing) as reply:
         raw = bytearray()
         deadline = time.monotonic() + 30
         while len(raw) <= limit:
@@ -158,7 +193,38 @@ def metadata(leaf, limit):
         return bytes(raw)
 
 
-def latest(key, edition):
+def metadata(leaf, limit, source_tag=None):
+    missing = 'signature_missing' if leaf == NAME + '.sig' else 'missing'
+    return read_small(asset_url(leaf, source_tag), limit, missing)
+
+
+def atom_tags():
+    """Discover bounded, same-repository release links. Titles and notes are untrusted."""
+    raw = read_small(ROOT + '.atom', ATOM_LIMIT, 'feed')
+    try:
+        xml = raw.decode('utf-8-sig')
+        require(not re.search(r'<!DOCTYPE|<!ENTITY|\x00', xml, re.I), 'feed')
+        feed = ElementTree.fromstring(xml)
+    except (ValueError, ElementTree.ParseError) as exc:
+        raise UpdateError('feed') from exc
+    require(feed.tag == ATOM + 'feed', 'feed')
+    prefix = ROOT + '/tag/'
+    tags = []
+    for entry in feed.iterfind(ATOM + 'entry'):
+        for link in entry.iterfind(ATOM + 'link'):
+            href = link.get('href', '')
+            if link.get('rel', 'alternate') != 'alternate' or not href.startswith(prefix):
+                continue
+            tag = unquote(href[len(prefix):])
+            if valid_tag(tag) and tag not in tags:
+                tags.append(tag)
+                if len(tags) == MAX_ENTRIES:
+                    return tags
+                break
+    return tags
+
+
+def stable_release(key, edition):
     for attempt in range(2):
         try:
             raw = metadata(NAME, LIMIT)
@@ -170,12 +236,51 @@ def latest(key, edition):
             time.sleep(1)
 
 
+def latest(key, edition, *, include_prereleases=False, current=None):
+    if not include_prereleases:
+        return stable_release(key, edition)
+    best = None
+    failure = None
+    try:
+        best = stable_release(key, edition)
+    except UpdateError as exc:
+        if str(exc) not in ('missing', 'edition', 'expired', 'channel'):
+            raise
+        failure = exc
+    try:
+        tags = atom_tags()
+    except UpdateError as exc:
+        if best and (current is None or best[0].number > current):
+            return best
+        raise UpdateError('feed') from exc
+    # An Atom entry can describe an older release, a pre-release or a bare tag.
+    # Compare only authenticated builds, never feed dates or title text.
+    for tag in tags:
+        try:
+            raw = metadata(NAME, LIMIT, tag)
+            if best and raw == best[1]:
+                continue
+            signature = metadata(NAME + '.sig', 64, tag)
+            item = authenticate(raw, signature, key, edition, source_tag=tag, allow_preview=True)
+        except UpdateError as exc:
+            if str(exc) in ('limited', 'offline'):
+                if not best or (current is not None and best[0].number <= current):
+                    raise
+                break
+            continue
+        if not best or item.number > best[0].number:
+            best = item, raw, signature
+    if not best:
+        raise failure
+    return best
+
+
 def download(release, output, progress):
     digest = hashlib.sha256()
     received = 0
     deadline = time.monotonic() + 600
     next_report = 0
-    with response(release.url, release.size, exact=True) as reply:
+    with response(release.url, release.size, exact=True, missing='asset_missing') as reply:
         while True:
             require(time.monotonic() < deadline, 'offline')
             chunk = reply.read1(min(128 * 1024, release.size - received + 1))

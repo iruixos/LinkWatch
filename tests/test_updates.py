@@ -13,7 +13,7 @@ import sys
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from linkwatch.core import Settings, VERSION
 
@@ -23,6 +23,7 @@ import installation
 import releases
 from releases import UpdateError
 sys.path.pop(0)
+import sign_updates
 
 
 class SettingsTests(unittest.TestCase):
@@ -32,11 +33,14 @@ class SettingsTests(unittest.TestCase):
             config.write_text('{}')
             old = Settings.load(config)
             self.assertTrue(old.automatic_updates)
-            replace(old, automatic_updates=False).save(config)
+            self.assertFalse(old.include_prereleases)
+            replace(old, automatic_updates=False, include_prereleases=True).save(config)
             self.assertFalse(Settings.load(config).automatic_updates)
-            config.write_text('{"automatic_updates":"no"}')
-            with self.assertRaises(ValueError):
-                Settings.load(config)
+            self.assertTrue(Settings.load(config).include_prereleases)
+            for name in ('automatic_updates', 'include_prereleases'):
+                config.write_text(json.dumps({name: 'no'}))
+                with self.assertRaises(ValueError):
+                    Settings.load(config)
 
 
 @unittest.skipUnless(shutil.which('openssl'), 'OpenSSL is required for signed fixture tests')
@@ -56,7 +60,7 @@ class ReleaseTests(unittest.TestCase):
         self.target = dict(edition=self.edition, name='LinkWatch-2.0.10-x86_64-system-qt.AppImage',
                            revision=1, size=len(self.data), sha256=hashlib.sha256(self.data).hexdigest())
         self.doc = dict(schema=1, app='LinkWatch', platform='linux-appimage', version='2.0.10',
-                        channel='stable', tag='v2.0.10', expires=int(time.time()) + 300, targets=[self.target])
+                        channel='stable', tag='release-2.0.10', expires=int(time.time()) + 300, targets=[self.target])
 
     def sign(self, raw):
         file = self.folder / 'manifest'
@@ -68,12 +72,132 @@ class ReleaseTests(unittest.TestCase):
         signature = self.sign(raw)
         return releases.authenticate(raw, signature, self.key, self.edition), raw, signature
 
-    def test_numerical_version_and_tagged_download(self):
+    def test_numerical_version_and_latest_download(self):
         item, _, _ = self.release()
         self.assertGreater(item.number, releases.order('2.0.9', 25))
         self.assertLess(item.number, releases.order('2.0.10', 2))
-        self.assertEqual(item.url, 'https://github.com/iruixos/LinkWatch/releases/download/v2.0.10/'
+        self.assertEqual(item.url, 'https://github.com/iruixos/LinkWatch/releases/latest/download/'
                                    'LinkWatch-2.0.10-x86_64-system-qt.AppImage')
+
+    def test_no_tag_prefix_dependency_or_signed_url_override(self):
+        for tag in ('v2.0.10', 'release-2.0.10', 'production', 'build.99', 'brand-xyz'):
+            with self.subTest(tag=tag), patch.dict(self.doc, tag=tag):
+                self.assertEqual(self.release()[0].url, releases.ROOT + '/latest/download/' + self.target['name'])
+        for tag in ('../a', 'foo//bar', 'release-2.0.10/..', '', 'bad?token', '..', '\n', 42, []):
+            with self.subTest(tag=tag), patch.dict(self.doc, tag=tag), self.assertRaisesRegex(UpdateError, '^tag$'):
+                self.release()
+        second = dict(self.target, edition='x86_64-v3', name='LinkWatch-2.0.10-x86_64-v3-r2.AppImage', revision=2)
+        with patch.dict(self.doc, targets=[self.target, second], tag='release-2.0.10-r2'):
+            self.assertTrue(self.release()[0].url.endswith('/latest/download/' + self.target['name']))
+
+    def test_prerelease_order_and_channel(self):
+        versions = ['1.0.0', '1.0.1alpha2', '1.0.1-alpha.10', '1.0.1beta1', '1.0.1-rc.2', '1.0.1', '1.0.10']
+        numbers = [releases.order(v, 1) for v in versions]
+        self.assertEqual(numbers, sorted(set(numbers)))
+        self.assertEqual(releases.channel_for(versions[1]), 'preview')
+        self.assertEqual(releases.channel_for(versions[-1]), 'stable')
+        for bad in ('1.0.0-preview', '1.0.0-rc.0', '1.0.0.rc.2', '1.0.0alpha', '1.0.1-rc.01', '1.0.0-rc.1/'):
+            with self.subTest(bad=bad), self.assertRaises(UpdateError):
+                releases.order(bad, 1)
+
+    def atom(self, *hrefs):
+        entries = ''.join(f'<entry><title>Fake 9.9.9</title><link rel="alternate" href="{href}"/></entry>'
+                          for href in hrefs)
+        return f'<feed xmlns="http://www.w3.org/2005/Atom">{entries}</feed>'.encode()
+
+    def test_atom_accepts_only_unique_same_repo_links(self):
+        prefix = releases.ROOT + '/tag/'
+        raw = self.atom('http://github.com/iruixos/LinkWatch/releases/tag/wrong',
+                        'https://github.com/other/repo/releases/tag/test', 'https://elsewhere.invalid/',
+                        prefix + '../file', prefix + '%2E%2E%2Fbad', prefix + 'tag?bad', prefix + 'bad#fragment',
+                        prefix + 'valid', prefix + 'valid', prefix + 'early%2B1',
+                        *(prefix + str(i) for i in range(10)))
+        with patch('releases.read_small', return_value=raw) as request:
+            tags = releases.atom_tags()
+            self.assertEqual(tags, ['valid', 'early+1', '0', '1', '2'])
+            request.assert_called_once_with('https://github.com/iruixos/LinkWatch/releases.atom',
+                                            releases.ATOM_LIMIT, 'feed')
+        self.assertIn('/download/early%2B1/', releases.asset_url('file', 'early+1'))
+        with self.assertRaises(UpdateError):
+            releases.asset_url('file', 'evil/../../bad')
+
+    def test_atom_rejects_bad_xml_and_ignores_html_links(self):
+        for raw in (b'<not-a-feed/>', b'\xff', b'<feed>', b'<!DOCTYPE feed>' + self.atom(),
+                    b'<!ENTITY x "a">' + self.atom(), self.atom().decode().encode('utf-16')):
+            with patch('releases.read_small', return_value=raw), self.assertRaisesRegex(UpdateError, 'feed'):
+                releases.atom_tags()
+        html = self.atom().replace(b'</feed>', b'<entry><content><link href="' +
+                                   (releases.ROOT + '/tag/bad').encode() + b'"/></content></entry></feed>')
+        with patch('releases.read_small', return_value=html):
+            self.assertEqual(releases.atom_tags(), [])
+        with patch('releases.response', return_value=io.BytesIO(b'X' * (releases.ATOM_LIMIT + 1))), \
+             self.assertRaises(UpdateError):
+            releases.atom_tags()
+
+    def pair(self, version):
+        target = dict(self.target, name=self.target['name'].replace('2.0.10', version))
+        doc = dict(self.doc, version=version, channel=releases.channel_for(version), targets=[target])
+        raw = json.dumps(doc).encode()
+        return raw, self.sign(raw)
+
+    def test_stable_only_does_not_request_atom_or_offer_preview(self):
+        pair = self.pair('2.0.11-rc.1')
+        with patch('releases.atom_tags') as feed, patch('releases.metadata', side_effect=pair):
+            with self.assertRaisesRegex(UpdateError, 'channel'):
+                releases.latest(self.key, self.edition)
+            feed.assert_not_called()
+        with patch('releases.atom_tags') as feed, patch('releases.metadata', side_effect=self.pair('2.0.10')):
+            self.assertIsNone(releases.latest(self.key, self.edition)[0].source_tag)
+            feed.assert_not_called()
+
+    def test_atom_selects_highest_verified_version_not_feed_order(self):
+        stable = self.pair('2.0.10')
+        early, newest = self.pair('2.0.11-beta.9'), self.pair('2.0.11-rc.1')
+        altered = self.pair('9.9.9')[0]
+        files = [*stable, *early, altered, b'x' * 64, *newest, *self.pair('2.0.10-rc.1'), UpdateError('missing')]
+        tags = ['beta', 'tampered', 'unrelated-label', 'old', 'empty']
+        with patch('releases.atom_tags', return_value=tags), patch('releases.metadata', side_effect=files):
+            item, raw, sig = releases.latest(self.key, self.edition, include_prereleases=True)
+        self.assertEqual((raw, sig), newest)
+        self.assertEqual(item.version, '2.0.11-rc.1')
+        self.assertEqual(item.url, releases.ROOT + '/download/unrelated-label/LinkWatch-2.0.11-rc.1-'
+                                   'x86_64-system-qt.AppImage')
+
+    def test_atom_optional_on_failure_and_never_replaces_stable_with_older_build(self):
+        stable, older = self.pair('2.0.10'), self.pair('2.0.10-rc.2')
+        with patch('releases.atom_tags', side_effect=UpdateError('feed')), \
+             patch('releases.metadata', side_effect=stable):
+            item, _, _ = releases.latest(self.key, self.edition, include_prereleases=True,
+                                        current=releases.order('2.0.9', 1))
+            self.assertIsNone(item.source_tag)
+        with patch('releases.atom_tags', side_effect=UpdateError('feed')), \
+             patch('releases.metadata', side_effect=stable), self.assertRaisesRegex(UpdateError, 'feed'):
+            releases.latest(self.key, self.edition, include_prereleases=True, current=item.number)
+        with patch('releases.atom_tags', return_value=['old']), \
+             patch('releases.metadata', side_effect=[*stable, *older]):
+            result = releases.latest(self.key, self.edition, include_prereleases=True)
+            self.assertEqual(result[0], item)
+
+    def test_numeric_prerelease_and_missing_stable(self):
+        candidate = self.pair('2.0.11')
+        with patch('releases.atom_tags', return_value=['candidate']), \
+             patch('releases.metadata', side_effect=[UpdateError('missing'), *candidate]):
+            item, _, _ = releases.latest(self.key, self.edition, include_prereleases=True)
+            self.assertEqual(item.source_tag, 'candidate')
+            self.assertEqual(item.version, '2.0.11')
+
+    def test_publisher_checks_atom_using_discovered_tag(self):
+        item, raw, proof = self.release()
+        with patch('sign_updates.atom_tags', return_value=['missing', 'real-name']), \
+             patch('sign_updates.metadata', side_effect=[UpdateError('missing'), raw, proof]), \
+             patch('sign_updates.download') as fetch, patch('builtins.print'):
+            sign_updates.verify_github(raw, proof, [item], prerelease=True)
+            self.assertIn('/download/real-name/', fetch.call_args.args[0].url)
+        with patch('sign_updates.atom_tags', return_value=['mismatch']), \
+             patch('sign_updates.metadata', side_effect=[raw, b'bad']), \
+             patch('sign_updates.download') as fetch, self.assertRaisesRegex(UpdateError, 'signature'):
+            sign_updates.verify_github(raw, proof, [item], prerelease=True)
+        fetch.assert_not_called()
 
     def test_signature_required_before_parsing(self):
         _, raw, signature = self.release()
@@ -85,7 +209,7 @@ class ReleaseTests(unittest.TestCase):
 
     def test_signed_bad_metadata(self):
         for field, value in [('schema', True), ('app', 'Vocum'), ('platform', 'flatpak'),
-                             ('tag', '../v2.0.10'), ('version', '2.0.10alpha2'),
+                             ('tag', '../release-2.0.10'), ('version', '2.0.10alpha2'),
                              ('channel', 'preview'), ('expires', 1), ('targets', [self.target]*2)]:
             with self.subTest(field=field), patch.dict(self.doc, {field: value}), self.assertRaises(UpdateError):
                 self.release()
@@ -125,6 +249,35 @@ class ReleaseTests(unittest.TestCase):
             connection.return_value.request.side_effect = TimeoutError
             with self.assertRaisesRegex(UpdateError, 'offline'):
                 releases.metadata(releases.NAME, releases.LIMIT)
+
+    def test_missing_file_after_redirect_identifies_the_requested_asset(self):
+        item, _, _ = self.release()
+        with patch('http.client.HTTPSConnection') as connection:
+            redirect, missing = MagicMock(), MagicMock()
+            redirect.__enter__.return_value.status = 302
+            redirect.__enter__.return_value.getheader.return_value = 'https://release-assets.githubusercontent.com/opaque'
+            missing.__enter__.return_value.status = 404
+            for query, code in [(lambda: releases.metadata(releases.NAME, releases.LIMIT), 'missing'),
+                                (lambda: releases.metadata(releases.NAME + '.sig', 64), 'signature_missing'),
+                                (lambda: releases.download(item, io.BytesIO(), lambda *_: None), 'asset_missing')]:
+                connection.return_value.getresponse.side_effect = [redirect, missing]
+                with self.subTest(code=code), self.assertRaisesRegex(UpdateError, '^' + code + '$'):
+                    query()
+
+    def test_check_public_release_uses_local_signed_urls_and_hashes(self):
+        item, raw, proof = self.release()
+        with patch('releases.response', side_effect=map(io.BytesIO, [raw, proof, self.data])) as get, \
+             patch('builtins.print'):
+            sign_updates.verify_github(raw, proof, [item])
+            self.assertEqual([call.args[0] for call in get.call_args_list], [
+                releases.ROOT + '/latest/download/updates-v1.json',
+                releases.ROOT + '/latest/download/updates-v1.json.sig', item.url])
+        for bodies, message in [([b'wrong'], 'updates-v1.json differs'),
+                                ([raw, b'wrong'], 'updates-v1.json.sig differs'),
+                                ([raw, proof, b'wrong'], 'latest/download/.*corrupt')]:
+            with patch('releases.response', side_effect=map(io.BytesIO, bodies)), \
+                 self.assertRaisesRegex(UpdateError, message):
+                sign_updates.verify_github(raw, proof, [item])
 
     def test_refetch_mismatched_metadata_only_once(self):
         item, raw, signature = self.release()
@@ -215,7 +368,7 @@ class ReleaseTests(unittest.TestCase):
         install = self.installation()
         with self.fixture_feed():
             install.check(lambda *a: None)
-        with patch.dict(self.doc, {'version': '2.0.9', 'tag': 'v2.0.9'}), \
+        with patch.dict(self.doc, {'version': '2.0.9', 'tag': 'release-2.0.9'}), \
              patch.dict(self.target, {'name': self.target['name'].replace('2.0.10', '2.0.9')}), \
              self.fixture_feed(), self.assertRaisesRegex(UpdateError, 'downgrade'):
             install.check(lambda *a: None)
@@ -224,6 +377,21 @@ class ReleaseTests(unittest.TestCase):
             install.check(lambda *a: None)
         self.assertEqual(install.pending.read_bytes(), self.data)
         self.assertIsNone(install.release)
+
+    @unittest.skipIf(os.getuid() == 0, 'Desktop users only')
+    def test_old_stable_record_and_previews_share_replay_protection(self):
+        install = self.installation()
+        item, _, _ = self.release()
+        install.state = {'highest': [2, 0, 9, 1, 'a' * 64]}
+        with self.assertRaisesRegex(UpdateError, 'downgrade'):
+            install.remember(replace(item, version='2.0.8', source_tag='early'))
+        early = replace(item, source_tag='early', version='2.0.11')
+        install.remember(early)
+        install.remember(item)  # 2.0.10 stable is still eligible after declining 2.0.11.
+        with self.assertRaisesRegex(UpdateError, 'downgrade'):
+            install.remember(replace(early, source_tag=None, digest='b' * 64))
+        install.remember(replace(early, source_tag=None))  # unchanged promotion
+        self.assertEqual(install.state['highest'], [*early.number, early.digest])
 
     @unittest.skipIf(os.getuid() == 0, 'Desktop users only')
     def test_interrupted_exchange_reconciles_only_recorded_files(self):

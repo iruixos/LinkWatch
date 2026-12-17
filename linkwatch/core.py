@@ -24,7 +24,7 @@ from .appearance import ACCENTS, THEME_NAMES
 if TYPE_CHECKING:
     from .neighbors import NeighborSnapshot
 
-VERSION = '1.0.5'
+VERSION = '1.0.6'
 APP = 'iruixos LinkWatch'
 SYS_NET = Path('/sys/class/net')
 SYS_MODULE = Path('/sys/module')
@@ -107,9 +107,10 @@ class Settings:
     traffic_view: str = 'overlay'
     startup_mode: str = 'login-tray'
     automatic_updates: bool = True
+    include_prereleases: bool = False
 
     def __post_init__(self):
-        if type(self.automatic_updates) is not bool:
+        if type(self.automatic_updates) is not bool or type(self.include_prereleases) is not bool:
             raise ValueError('Invalid update preference.')
         if self.startup_mode not in ('window', 'tray', 'login-tray'):
             raise ValueError('Unknown startup mode.')
@@ -178,7 +179,8 @@ class Settings:
                    reviewed_inventory, reviewed_adapter, legacy, accent=data.get('accent', defaults.accent),
                    traffic_view=data.get('traffic_view', defaults.traffic_view),
                    startup_mode=data.get('startup_mode', defaults.startup_mode),
-                   automatic_updates=data.get('automatic_updates', defaults.automatic_updates))
+                   automatic_updates=data.get('automatic_updates', defaults.automatic_updates),
+                   include_prereleases=data.get('include_prereleases', defaults.include_prereleases))
 
     def save(self, path: Path | None = None) -> None:
         path = path or config_dir() / 'settings.json'

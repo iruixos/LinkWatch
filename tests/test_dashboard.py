@@ -154,7 +154,7 @@ class DashboardTests(unittest.TestCase):
         return dialog
 
     def ready_message(self, revision=1):
-        return {'type': 'ready', 'version': '1.0.6', 'revision': revision, 'id': 'a'*64}
+        return {'type': 'ready', 'version': '1.0.7', 'revision': revision, 'id': 'a'*64}
 
     def test_version_link_opens_all_update_controls_and_saves_opt_out(self):
         w = self.window
@@ -177,11 +177,13 @@ class DashboardTests(unittest.TestCase):
             self.assertFalse(dialog.check_updates.isVisible())
             dialog.check()
             dialog.startup_check()
-            send.assert_called_once_with(type='check')
-            dialog.receive({'type': 'error', 'code': 'missing'})
-            self.assertIn('no update files', dialog.description.text())
-            self.assertFalse(dialog.install.isVisible())
-            self.assertTrue(dialog.open_release.isVisible())
+            send.assert_called_once_with(type='check', include_prereleases=False)
+            for code, text in [('missing', 'updates-v1.json on'), ('signature_missing', 'updates-v1.json.sig'),
+                               ('asset_missing', 'AppImage is missing'), ('tag', 'signed release tag')]:
+                dialog.receive({'type': 'error', 'code': code})
+                self.assertIn(text, dialog.description.text())
+                self.assertFalse(dialog.install.isVisible())
+                self.assertTrue(dialog.open_release.isVisible())
             dialog.check_updates.click()
             dialog.receive({'type': 'current'})
             self.assertIn('current', dialog.description.text())
@@ -192,11 +194,39 @@ class DashboardTests(unittest.TestCase):
             self.assertIsNone(self.qt.activeModalWidget())
             restart.assert_not_called()
 
+    def test_preview_opt_in_and_dismissed_offer_on_opt_out(self):
+        dialog = self.start_updates()
+        dialog.present()
+        with patch.dict(os.environ, XDG_CONFIG_HOME=str(self.profile)), patch.object(dialog, 'send') as send:
+            self.assertFalse(dialog.include_prereleases.isChecked())
+            dialog.include_prereleases.click()
+            self.assertTrue(Settings.load().include_prereleases)
+            self.assertTrue(Settings.load().automatic_updates)
+            dialog.check_updates.click()
+            self.assertFalse(dialog.include_prereleases.isEnabled())
+            send.assert_called_once_with(type='check', include_prereleases=True)
+            dialog.receive(dict(self.ready_message(), prerelease=True, version='1.0.7-rc.1'))
+            self.assertIn('Pre-release', dialog.title.text())
+            self.assertTrue(dialog.install.isVisible())
+            dialog.include_prereleases.click()
+            self.assertFalse(Settings.load().include_prereleases)
+            self.assertFalse(dialog.pending)
+            self.assertFalse(dialog.install.isVisible())
+            dialog.request_restart()
+            self.assertEqual(send.call_count, 1)
+            dialog.check_updates.click()
+            send.assert_called_with(type='check', include_prereleases=False)
+            with self.assertRaises(ValueError):
+                dialog.receive(dict(self.ready_message(), prerelease=True))
+
     def test_failed_preference_save_keeps_the_original_choice(self):
         dialog = self.start_updates()
         dialog.present()
         with patch.object(Settings, 'save', side_effect=OSError):
             dialog.automatic_updates.click()
+            dialog.include_prereleases.click()
+        self.assertFalse(dialog.include_prereleases.isChecked())
+        self.assertFalse(self.window.settings.include_prereleases)
         self.assertTrue(dialog.automatic_updates.isChecked())
         self.assertTrue(self.window.settings.automatic_updates)
         self.assertTrue(dialog.setting_error.isVisible())
@@ -211,6 +241,7 @@ class DashboardTests(unittest.TestCase):
             dialog.action.trigger()
             self.assertTrue(dialog.isVisible())
             self.assertFalse(dialog.automatic_updates.isVisible())
+            self.assertFalse(dialog.include_prereleases.isVisible())
             self.assertFalse(dialog.check_updates.isVisible())
             self.assertTrue(dialog.open_release.isVisible())
             page.assert_not_called()
@@ -232,7 +263,8 @@ class DashboardTests(unittest.TestCase):
 
         self.assertTrue(dialog.isWindow() and dialog.isModal())
         self.assertFalse(area.isAncestorOf(dialog))
-        for widget in (dialog.check_updates, dialog.install, dialog.open_release, dialog.automatic_updates):
+        for widget in (dialog.check_updates, dialog.install, dialog.open_release, dialog.automatic_updates,
+                       dialog.include_prereleases):
             self.assertTrue(dialog.isAncestorOf(widget))
         with patch.object(dialog, 'send'):
             dialog.startup_check()

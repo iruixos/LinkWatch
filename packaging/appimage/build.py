@@ -18,6 +18,9 @@ ROOT = HERE.parents[1]
 sys.path.insert(0, str(ROOT))
 from installer import PROGRAM_FILES
 from linkwatch.core import VERSION
+sys.path.insert(0, str(ROOT / 'packaging/updater'))
+from releases import channel_for
+sys.path.pop(0)
 
 # Keep the host's C runtime and GPU driver stack together.
 HOST_LIB = re.compile(
@@ -134,7 +137,7 @@ def stage_updates(appdir, edition, revision=1):
     # Only export the public portion, even if a local PEM has other data.
     (target / 'public.pem').write_bytes(subprocess.check_output(
         ['openssl', 'pkey', '-pubin', '-in', key, '-pubout']))
-    info = dict(app='LinkWatch', channel='stable', edition=edition, version=VERSION,
+    info = dict(app='LinkWatch', channel=channel_for(VERSION), edition=edition, version=VERSION,
                 revision=revision, key_sha256=hashlib.sha256(der).hexdigest())
     (target / 'build.json').write_text(json.dumps(info, sort_keys=True, separators=(',', ':')))
 

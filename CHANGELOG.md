@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.6 · December 16, 2026
+
+LinkWatch now downloads stable AppImages through GitHub Latest without assuming a tag format. **Include pre-releases** adds signed builds discovered through GitHub’s Atom feed. The updates dialog identifies missing release files. Maintainers can check every signed public download with `sign_updates.py verify --github`. Users of 1.0.5 and earlier need to [replace their AppImage once](README.md#appimage-updates).
+
 ## 1.0.5 · December 16, 2026
 
 Update notices, progress, restart controls and the automatic startup setting now share a modal dialog. Open it from the version number in the footer or **Updates…** in the tray. The dashboard stays in place throughout a download. Ready prompts wait while LinkWatch is hidden or another dialog is open. The event table can also shrink slightly to fit the default window.

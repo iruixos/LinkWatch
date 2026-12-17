@@ -12,7 +12,7 @@ import stat
 import subprocess
 import tempfile
 
-from releases import UpdateError, authenticate, download, latest, order, require, unique
+from releases import UpdateError, authenticate, channel_for, download, latest, order, require, unique
 
 # The builder appends a build identity after the SquashFS payload. It prevents a
 # stale APPIMAGE pointing to an unrelated executable from becoming our target.
@@ -100,7 +100,8 @@ class Installation:
         except BaseException:
             os.close(self.image_fd)
             raise
-        scope = (image.name, info['channel'], info['edition'], info['key_sha256'])
+        # Share the original lock and recovery record across preview/stable transitions.
+        scope = (image.name, 'stable', info['edition'], info['key_sha256'])
         token = hashlib.sha256(os.fsencode('\0'.join(scope))).hexdigest()[:20]
         self.folder = self.parent / ('.linkwatch-update-' + token)
         self.pending = self.folder / 'pending'
@@ -160,22 +161,18 @@ class Installation:
         os.replace(out.name, self.state_file)
         os.fsync(self.folder_fd)
 
-    def check(self, progress):
+    def check(self, progress, *, include_prereleases=False):
         self.release = None
         self.check_original()
-        item, raw, sig = latest(self.key, self.info['edition'])
+        item, raw, sig = latest(self.key, self.info['edition'],
+                                include_prereleases=include_prereleases, current=self.current)
+        require(item.source_tag is None or include_prereleases, 'channel')
         if item.number <= self.current:
             return None
         # Current and offline checks leave no hidden files at the install path.
         self.reserve()
-        previous = self.state.get('highest')
-        current = [*item.number, item.digest]
-        if previous:
-            require(type(previous) is list and len(previous) == 5
-                    and all(type(n) is int for n in previous[:4]), 'changed')
-            require(current == previous or current[:4] > previous[:4], 'downgrade')
         require(self.state.get('failed') != item.digest, 'failed')
-        self.state['highest'] = current
+        self.remember(item)
         self.save()
         self.old_hash = digest(self.image)
         if self.pending.exists():
@@ -192,6 +189,25 @@ class Installation:
         require(probe.returncode == 0 and probe.stdout.strip() == item.version.encode(), 'incompatible')
         self.release = item
         return item
+
+    def remember(self, item):
+        """A deferred preview must not block an intervening stable upgrade."""
+        current = [*item.number, item.digest]
+        record = 'highest_preview' if item.source_tag is not None else 'highest'
+        for name in ('highest', 'highest_preview'):
+            if name not in self.state:
+                continue
+            previous = self.state[name]
+            require(type(previous) is list and len(previous) in (5, len(current))
+                    and all(type(n) is int for n in previous[:-1]), 'changed')
+            if len(previous) == 5:  # 1.0.4 and 1.0.5 recorded only stable releases.
+                version = '.'.join(map(str, previous[:3]))
+                previous = [*order(version, previous[3]), previous[4]]
+            if current[:-1] == previous[:-1]:
+                require(current == previous, 'downgrade')
+            elif name == 'highest' or record == 'highest_preview':
+                require(current[:-1] > previous[:-1], 'downgrade')
+        self.state[record] = current
 
     def stage(self, item, progress):
         require(shutil.disk_usage(self.folder).free > item.size + 1024 * 1024, 'space')
@@ -212,12 +228,13 @@ class Installation:
             scratch.unlink(missing_ok=True)
 
     def validate(self, item):
-        require(item and authenticate(self.raw, self.sig, self.key, self.info['edition']) == item,
+        require(item and authenticate(self.raw, self.sig, self.key, self.info['edition'],
+                                      source_tag=item.source_tag, allow_preview=item.source_tag is not None) == item,
                 'signature')
         self.check_dirs()
         self.check_original()
         require(digest(self.image) == self.old_hash, 'changed')
-        expected = dict(self.info, version=item.version, revision=item.revision)
+        expected = dict(self.info, version=item.version, revision=item.revision, channel=channel_for(item.version))
         require(regular(self.pending).st_size == item.size and digest(self.pending) == item.digest,
                 'corrupt')
         require(matches(self.pending, expected), 'incompatible')

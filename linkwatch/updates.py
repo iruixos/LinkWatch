@@ -18,7 +18,12 @@ EXIT_UPDATE = 42
 RELEASES = 'https://github.com/iruixos/LinkWatch/releases'
 ERRORS = {
     'offline': 'Could not reach GitHub. Check your connection and try again.',
-    'missing': 'The latest release has no update files for LinkWatch yet.',
+    'missing': 'GitHub could not find updates-v1.json on the latest release.',
+    'signature_missing': 'GitHub could not find updates-v1.json.sig on the latest release.',
+    'tag': 'The signed release tag contains invalid characters.',
+    'channel': 'The latest release is a pre-release. Check again when a stable build is available.',
+    'feed': 'Could not read the GitHub pre-release feed. Try again later.',
+    'asset_missing': 'The signed update details are valid, but the AppImage is missing. Try again or open Releases.',
     'limited': 'GitHub is limiting requests. Try again later.',
     'edition': 'The release has no build for your edition.',
     'expired': 'The update information expired. Check the system clock or open Releases.',
@@ -109,6 +114,11 @@ class UpdateDialog(QDialog):
         self.automatic_updates.clicked.connect(self.save_automatic)
         self.automatic_updates.setToolTip('Saved immediately. Restarting always needs your approval.')
         layout.addWidget(self.automatic_updates)
+        self.include_prereleases = QCheckBox('Include pre-releases')
+        self.include_prereleases.setChecked(window.settings.include_prereleases)
+        self.include_prereleases.clicked.connect(self.save_channel)
+        self.include_prereleases.setToolTip('Include early builds from GitHub. These may be less stable.')
+        layout.addWidget(self.include_prereleases)
         self.setting_error = QLabel('Could not save this preference. Check your settings folder permissions.')
         self.setting_error.setObjectName('updateSettingError')
         self.setting_error.setWordWrap(True)
@@ -139,18 +149,31 @@ class UpdateDialog(QDialog):
     def attach_tray(self, menu):
         self.action = menu.addAction('Updates…', self.present)
 
-    def save_automatic(self, enabled):
-        settings = replace(self.owner.settings, automatic_updates=enabled)
+    def save_setting(self, widget, name):
+        settings = replace(self.owner.settings, **{name: widget.isChecked()})
         try:
             settings.save()
         except (ValueError, OSError):
-            self.automatic_updates.setChecked(self.owner.settings.automatic_updates)
+            widget.setChecked(getattr(self.owner.settings, name))
             self.setting_error.show()
-            return
+            return False
         self.owner.settings = settings
         self.setting_error.hide()
-        if not enabled:
+        return True
+
+    def save_automatic(self, enabled):
+        if self.save_setting(self.automatic_updates, 'automatic_updates') and not enabled:
             self.auto.stop()
+
+    def save_channel(self, enabled):
+        if not self.save_setting(self.include_prereleases, 'include_prereleases'):
+            return
+        # A previously offered pre-release must not remain installable after opt-out.
+        self.pending = ''
+        self.notice_pending = False
+        message = ('Checks include pre-releases, which may be less stable.' if enabled
+                   else 'Checks use stable releases only.')
+        self.show_status('idle', f'LinkWatch {VERSION}', message)
 
     def present(self):
         if self.owner.allow_close:
@@ -163,6 +186,7 @@ class UpdateDialog(QDialog):
         if not self.isVisible():
             self.icon.setPixmap(self.owner.windowIcon().pixmap(46, 46))
             self.automatic_updates.setChecked(self.owner.settings.automatic_updates)
+            self.include_prereleases.setChecked(self.owner.settings.include_prereleases)
             self.show()
             self.dismiss.setFocus()
         self.raise_()
@@ -239,6 +263,8 @@ class UpdateDialog(QDialog):
         self.progress.setVisible(state == 'progress')
         self.automatic_updates.setVisible(self.supported)
         self.automatic_updates.setEnabled(state != 'installing')
+        self.include_prereleases.setVisible(self.supported)
+        self.include_prereleases.setEnabled(state not in ('checking', 'progress', 'installing'))
         self.check_updates.setVisible(self.supported and state in ('idle', 'current', 'updated', 'error'))
         self.install.setVisible(state == 'ready')
         self.open_release.setVisible(state == 'error' or not self.supported)
@@ -261,7 +287,7 @@ class UpdateDialog(QDialog):
         self.auto.stop()
         self.pending = ''
         self.show_status('checking', 'Checking for updates', 'Contacting GitHub Releases…')
-        self.send(type='check')
+        self.send(type='check', include_prereleases=self.owner.settings.include_prereleases)
 
     def request_restart(self):
         if self.state != 'ready' or not self.pending or not self.isVisible() or self.owner.allow_close:
@@ -297,11 +323,15 @@ class UpdateDialog(QDialog):
             self.show_status('progress', 'Downloading LinkWatch',
                              f'{percent}%  ·  {received / 1048576:.1f} of {total / 1048576:.1f} MiB')
         elif kind == 'ready' and self.state in ('checking', 'progress'):
-            if not re.fullmatch('[0-9a-f]{64}', msg['id']) or not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', msg['version']):
+            early = msg.get('prerelease', False)
+            if (type(early) is not bool or (early and not self.owner.settings.include_prereleases)
+                    or not re.fullmatch('[0-9a-f]{64}', msg['id'])
+                    or not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+(?:-?(?:alpha|beta|rc)\.?[0-9]+)?', msg['version'])):
                 raise ValueError
             self.pending = msg['id']
             revision = '' if msg['revision'] == 1 else f" r{msg['revision']}"
-            title = f"LinkWatch {msg['version']}{revision} is ready"
+            label = 'Pre-release' if early else 'LinkWatch'
+            title = f"{label} {msg['version']}{revision} is ready"
             self.show_status('ready', title,
                              f'Version {VERSION} is installed.\nMonitoring will pause briefly during restart.',
                              announce=True)

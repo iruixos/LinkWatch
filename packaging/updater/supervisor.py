@@ -133,11 +133,13 @@ class Session:
                     try:
                         require(self.install, 'manual')
                         if kind == 'check':
+                            previews = msg.get('include_prereleases', False)
+                            require(type(previews) is bool)
                             self.send('checking')
-                            release = self.install.check(self.progress)
+                            release = self.install.check(self.progress, include_prereleases=previews)
                             if release:
                                 self.send('ready', version=release.version, revision=release.revision,
-                                          id=release.digest)
+                                          prerelease=release.source_tag is not None, id=release.digest)
                             else:
                                 self.send('current')
                         elif kind == 'install':

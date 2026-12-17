@@ -1,9 +1,11 @@
-"""Sign or verify LinkWatch AppImage release assets offline. Never publishes anything."""
+"""Sign or verify LinkWatch AppImage assets. Only verify --github makes network requests."""
 from __future__ import annotations
 
 import argparse
+from dataclasses import replace
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import stat
@@ -17,24 +19,26 @@ from linkwatch.core import VERSION
 UPDATER = Path(__file__).resolve().parent / 'packaging/updater'
 sys.path.insert(0, str(UPDATER))
 from installation import digest, matches
-from releases import EDITIONS, LIMIT, MAX_SIZE, NAME, UpdateError, authenticate, require, suffix
+from releases import (EDITIONS, LIMIT, MAX_SIZE, NAME, UpdateError, atom_tags, authenticate,
+                      channel_for, download, metadata, require, suffix, valid_tag)
+sys.path.pop(0)
 
 PUBLIC = UPDATER / 'public.pem'
 
 
-def targets(images):
+def targets(images, version=VERSION):
     der = subprocess.check_output(['openssl', 'pkey', '-pubin', '-in', PUBLIC, '-outform', 'DER'])
     fingerprint = hashlib.sha256(der).hexdigest()
     result = []
     for image in sorted(images):
-        match = re.fullmatch(r'LinkWatch-' + re.escape(VERSION) + r'-(x86_64(?:-system-qt|-v3)?)'
+        match = re.fullmatch(r'LinkWatch-' + re.escape(version) + r'-(x86_64(?:-system-qt|-v3)?)'
                              r'(?:-r([1-9][0-9]{0,8}))?\.AppImage', image.name)
         require(match and match[1] in EDITIONS and match[2] != '1', f'Unexpected asset {image.name}')
         edition, revision = match[1], int(match[2] or 1)
         require(all(t['edition'] != edition for t in result), f'Duplicate {edition}')
         st = image.lstat()
         require(stat.S_ISREG(st.st_mode) and 20 <= st.st_size <= MAX_SIZE, 'Invalid file type or size')
-        info = dict(app='LinkWatch', channel='stable', edition=edition, version=VERSION,
+        info = dict(app='LinkWatch', channel=channel_for(version), edition=edition, version=version,
                     revision=revision, key_sha256=fingerprint)
         with image.open('rb') as stream:
             header = stream.read(20)
@@ -46,12 +50,54 @@ def targets(images):
     return result
 
 
+def verify_github(raw, proof, assets, *, prerelease=False):
+    """Check the same public URLs as an installed client, discarding downloaded bytes."""
+    if prerelease:
+        for tag in atom_tags():
+            try:
+                if metadata(NAME, LIMIT, tag) != raw:
+                    continue
+                require(metadata(NAME + '.sig', 64, tag) == proof, 'Published signature differs')
+            except UpdateError as exc:
+                if str(exc) == 'missing':
+                    continue
+                raise
+            assets = [replace(asset, source_tag=tag) for asset in assets]
+            break
+        else:
+            raise UpdateError('Could not find the signed build in the recent GitHub Atom entries')
+    else:
+        for name, expected, limit in ((NAME, raw, LIMIT), (NAME + '.sig', proof, 64)):
+            try:
+                actual = metadata(name, limit)
+            except UpdateError as exc:
+                raise UpdateError(f'Could not fetch {name} from the latest public release ({exc})') from exc
+            require(actual == expected, f'{name} differs from the local copy. Check which release is Latest.')
+    with open(os.devnull, 'wb') as sink:
+        for asset in assets:
+            try:
+                download(asset, sink, lambda *_: None)
+            except UpdateError as exc:
+                raise UpdateError(f'Could not verify {asset.url} ({exc}). Check the uploaded AppImage.') from exc
+            print(f'Verified public download {asset.url}')
+
+
 def run(args):
-    items = targets(args.images)
-    tag = f'v{VERSION}' + suffix(max(item['revision'] for item in items))
+    version = VERSION
+    if args.action == 'verify':
+        require(not args.prerelease or args.github, '--prerelease also needs --github')
+        # Verify older releases with today's client. Check every build marker
+        # and the signed version before contacting GitHub.
+        match = re.match(r'LinkWatch-(.+?)-x86_64', args.images[0].name)
+        require(match, f'Unexpected asset {args.images[0].name}')
+        version = match[1]
+    items = targets(args.images, version)
     manifest = args.out / NAME
     signature = args.out / (NAME + '.sig')
     if args.action == 'create':
+        revision = max(item['revision'] for item in items)
+        tag = args.tag if args.tag is not None else f'release-{VERSION}{suffix(revision)}'
+        require(valid_tag(tag), 'Expected a simple release label without path separators')
         require(not args.out.exists(), 'Use a new metadata directory')
         require(1 <= args.days <= 365, 'Choose a lifetime of 1 to 365 days')
         for path in (args.key, args.passphrase_file):
@@ -62,7 +108,7 @@ def run(args):
         with args.key.open('rb') as stream:
             require(stream.readline().strip() == b'-----BEGIN ENCRYPTED PRIVATE KEY-----',
                     'Expected an encrypted PKCS#8 Ed25519 key')
-        doc = dict(app='LinkWatch', channel='stable', platform='linux-appimage', version=VERSION,
+        doc = dict(app='LinkWatch', channel=channel_for(VERSION), platform='linux-appimage', version=VERSION,
                    schema=1, expires=int(time.time()) + 86400 * args.days, tag=tag, targets=items)
         raw = (json.dumps(doc, sort_keys=True, indent=2) + '\n').encode()
         with tempfile.TemporaryDirectory(prefix='sign-linkwatch-') as tmp:
@@ -76,19 +122,21 @@ def run(args):
             raw = stream.read(LIMIT + 1)
         with signature.open('rb') as stream:
             proof = stream.read(65)
-    for item in items:
-        authenticate(raw, proof, PUBLIC, item['edition'])
-    require(json.loads(raw)['targets'] == items, 'Asset set, edition, size or hash mismatch')
+    assets = [authenticate(raw, proof, PUBLIC, item['edition'], allow_preview=True) for item in items]
+    doc = json.loads(raw)
+    require(doc['version'] == version and doc['targets'] == items, 'Asset set, version, edition, size or hash mismatch')
     if args.action == 'create':
         args.out.mkdir(parents=True, exist_ok=False)
         with manifest.open('xb') as stream:
             stream.write(raw)
         with signature.open('xb') as stream:
             stream.write(proof)
-    print(f'Verified LinkWatch {tag} against the bundled public key')
+    print(f"Verified LinkWatch {version} against the bundled public key (signed label {doc['tag']})")
     for item in items:
         print(f"{item['sha256']}  {item['name']}")
     print(manifest, signature, sep='\n')
+    if args.action == 'verify' and args.github:
+        verify_github(raw, proof, assets, prerelease=args.prerelease or doc['channel'] == 'preview')
 
 
 if __name__ == '__main__':
@@ -101,6 +149,12 @@ if __name__ == '__main__':
             command.add_argument('--key', type=Path, required=True, help='Encrypted private PEM file')
             command.add_argument('--passphrase-file', type=Path, help='Read the passphrase from an owner-only file')
             command.add_argument('--days', type=int, default=180)
+            command.add_argument('--tag', help='Optional signed label. Downloads discover the actual GitHub tag.')
+        else:
+            command.add_argument('--github', action='store_true',
+                                 help='Also check the published metadata and download every signed AppImage')
+            command.add_argument('--prerelease', action='store_true',
+                                 help='Use GitHub Atom with --github for a numeric version marked pre-release')
         command.add_argument('images', type=Path, nargs='+')
     try:
         run(parser.parse_args())
