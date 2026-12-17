@@ -45,6 +45,7 @@ jobs:
           python3 -c "import json; assert json.load(open('build.json'))['edition'] == 'x86_64'"
           "./${image[0]}" --appimage-extract >/dev/null
           cmp ../packaging/updater/public.pem squashfs-root/usr/updates/public.pem
+          cmp ../CHANGELOG.md squashfs-root/usr/share/linkwatch/CHANGELOG.md
           qemu-x86_64 -cpu Nehalem ./squashfs-root/usr/lib/linkwatch/linkwatch --version
           useradd --create-home smoke
           # Keep the test user's AppImage extraction separate from the earlier root checks.

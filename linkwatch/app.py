@@ -1466,7 +1466,7 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, APP, f'Data directory: {state_dir()}')
 
     def open_preferences(self):
-        if self.preferences_open or self.updates.isVisible():
+        if self.preferences_open or self.updates.active_dialog.isVisible():
             return
         self.preferences_open = True
         self.show_window()
@@ -1558,7 +1558,7 @@ class MainWindow(QMainWindow):
         QApplication.instance().quit()
 
     def shutdown(self):
-        self.updates.hide()
+        self.updates.active_dialog.hide()
         self.updates.disconnect_parent()
         self.timer.stop()
         self.refresh_timer.stop()

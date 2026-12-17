@@ -80,12 +80,20 @@ def stylesheet(theme: str, p: Palette) -> str:
     QFrame#metric QLabel {{ background: transparent; }}
     QLabel#updateTitle {{ color: {p.fg}; font-size: 18px; font-weight: 650; }}
     QLabel#updateDescription {{ color: {p.muted}; }}
+    QLabel#updateSuccess {{ background: {p.good}; color: {p.bg}; border-radius: 22px;
+        font-size: 25px; font-weight: 700; }}
+    QTextBrowser#releaseNotes {{ background: {p.bg}; color: {p.fg}; border: 1px solid {p.border};
+        border-radius: 8px; font-size: 14px; padding: 3px; }}
+    QTextBrowser#releaseNotes:focus {{ border-color: {p.accent}; }}
     QLabel#updateSettingError {{ color: {p.bad}; }}
     QFrame#updateDivider {{ background: {p.border}; border: none; }}
     QDialog#updates QProgressBar {{ background: {p.card}; border: none; border-radius: 3px; }}
     QDialog#updates QProgressBar::chunk {{ background: {p.accent}; border-radius: 3px; }}
-    QPushButton#installUpdate {{ background: {p.accent}; color: {p.bg}; font-weight: 650; }}
-    QPushButton#installUpdate:hover, QPushButton#installUpdate:focus {{ border-color: {p.fg}; }}
+    QPushButton#closeUpdate {{ min-width: 70px; }}
+    QPushButton#installUpdate, QPushButton#closeUpdate {{
+        background: {p.accent}; color: {p.bg}; font-weight: 650; }}
+    QPushButton#installUpdate:hover, QPushButton#installUpdate:focus,
+    QPushButton#closeUpdate:hover, QPushButton#closeUpdate:focus {{ border-color: {p.fg}; }}
     QPushButton, QComboBox, QSpinBox, QLineEdit {{ background: {p.card}; color: {p.fg};
         border: 1px solid {p.border}; border-radius: 7px; padding: 7px 10px; }}
     QPushButton:hover, QPushButton:focus, QComboBox:hover, QComboBox:focus,

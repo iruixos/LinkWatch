@@ -99,6 +99,7 @@ def stage(appdir):
 def stage_shared_files(appdir):
     copy(HERE / 'AppRun', appdir / 'AppRun')
     (appdir / 'AppRun').chmod(0o755)
+    copy(ROOT / 'CHANGELOG.md', appdir / 'usr/share/linkwatch/CHANGELOG.md')
     helper = appdir / 'usr/share/linkwatch/traffic-helper'
     copy(ROOT / 'install-traffic-helper.sh', helper / 'install-traffic-helper.sh')
     (helper / 'install-traffic-helper.sh').chmod(0o755)

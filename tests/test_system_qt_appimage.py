@@ -34,6 +34,8 @@ class SystemQtImageTests(unittest.TestCase):
             appdir = directory / 'squashfs-root'
             public = appdir / 'usr/updates/public.pem'
             self.assertEqual(public.read_bytes(), (ROOT / 'packaging/updater/public.pem').read_bytes())
+            self.assertEqual((appdir / 'usr/share/linkwatch/CHANGELOG.md').read_bytes(),
+                             (ROOT / 'CHANGELOG.md').read_bytes())
             der = subprocess.check_output(['openssl', 'pkey', '-pubin', '-in', public, '-outform', 'DER'])
             details = subprocess.check_output([image, '--appimage-extract-and-run', '--update-info'])
             self.assertEqual(json.loads(details), dict(app='LinkWatch', version=VERSION, revision=1,

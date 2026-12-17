@@ -10,8 +10,8 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 try:
     from PySide6.QtCore import QEvent, QPoint, Qt
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QApplication, QDialog
-    from linkwatch import app
+    from PySide6.QtWidgets import QApplication, QCheckBox, QDialog, QPushButton
+    from linkwatch import app, updates
     from linkwatch.appearance import ACCENTS
     from linkwatch.brandcredit import BrandCredit
     from linkwatch.core import Event, Settings, Snapshot, Store
@@ -154,7 +154,7 @@ class DashboardTests(unittest.TestCase):
         return dialog
 
     def ready_message(self, revision=1):
-        return {'type': 'ready', 'version': '1.0.7', 'revision': revision, 'id': 'a'*64}
+        return {'type': 'ready', 'version': '1.0.9', 'revision': revision, 'id': 'a'*64}
 
     def test_version_link_opens_all_update_controls_and_saves_opt_out(self):
         w = self.window
@@ -205,7 +205,7 @@ class DashboardTests(unittest.TestCase):
             dialog.check_updates.click()
             self.assertFalse(dialog.include_prereleases.isEnabled())
             send.assert_called_once_with(type='check', include_prereleases=True)
-            dialog.receive(dict(self.ready_message(), prerelease=True, version='1.0.7-rc.1'))
+            dialog.receive(dict(self.ready_message(), prerelease=True, version='1.0.9-rc.1'))
             self.assertIn('Pre-release', dialog.title.text())
             self.assertTrue(dialog.install.isVisible())
             dialog.include_prereleases.click()
@@ -394,12 +394,140 @@ class DashboardTests(unittest.TestCase):
             dialog.install.click()
             send.assert_called_with(type='install', id=item['id'], visible=False)
 
-    def test_restart_result_is_modal_and_dismissible(self):
+    def test_success_shows_only_the_installed_release_then_returns_to_normal_controls(self):
+        w = self.window
+        dialog = w.updates
+        with (patch.object(dialog, 'send') as send, patch.object(w, 'start_monitor') as restart,
+              patch.object(updates, 'installed_notes', return_value=('', 'The **current** changes.'))):
+            dialog.receive({'type': 'hello', 'supported': True, 'result': 'updated'})
+            self.qt.processEvents()
+            success = dialog.confirmation
+            self.assertIsInstance(success, updates.UpdateConfirmation)
+            self.assertIs(self.qt.activeModalWidget(), success)
+            self.assertEqual(success.title.text(), f'LinkWatch {app.VERSION} installed')
+            self.assertFalse(dialog.isVisible() or dialog.auto.isActive())
+            self.assertFalse(success.findChildren(QCheckBox))
+            self.assertEqual(success.findChildren(QPushButton), [success.dismiss])
+            self.assertTrue(success.notes.isReadOnly())
+            self.assertFalse(success.notes.openLinks() or success.notes.openExternalLinks())
+            self.assertEqual(success.notes.toPlainText(), 'The current changes.')
+            self.assertFalse(success.notes.verticalScrollBar().isVisible())
+            dialog.action.trigger()
+            self.assertIs(self.qt.activeModalWidget(), success)
+            self.assertFalse(dialog.notice_pending)
+            success.dismiss.click()
+            dialog.show_pending()
+            self.assertIsNone(dialog.confirmation)
+            self.assertIsNone(self.qt.activeModalWidget())
+            self.assertFalse(dialog.isVisible())
+            w.version_label.linkActivated.emit('#updates')
+            self.assertIs(self.qt.activeModalWidget(), dialog)
+            self.assertEqual(dialog.title.text(), f'LinkWatch {app.VERSION}')
+            self.assertTrue(dialog.check_updates.isVisible())
+            self.assertTrue(dialog.automatic_updates.isVisible())
+            dialog.dismiss.click()
+            send.assert_not_called()
+            restart.assert_not_called()
+
+    def test_confirmation_waits_for_dashboard_and_other_dialogs_once(self):
+        w = self.window
+        w.hide()
+        dialog = w.updates
+        dialog.receive({'type': 'hello', 'supported': True, 'result': 'updated'})
+        self.assertTrue(dialog.notice_pending)
+        self.assertFalse(dialog.confirmation.isVisible() or dialog.isVisible())
+        other = QDialog(w)
+        other.setModal(True)
+        other.show()
+        w.show_window()
+        self.assertIs(self.qt.activeModalWidget(), other)
+        other.accept()
+        w.showMinimized()
+        dialog.show_pending()
+        self.assertFalse(dialog.confirmation.isVisible())
+        w.show_window()
+        self.assertIs(self.qt.activeModalWidget(), dialog.confirmation)
+        QTest.keyClick(dialog.confirmation, Qt.Key.Key_Escape)
+        self.assertIsNone(dialog.confirmation)
+        w.hide()
+        w.show_window()
+        self.assertIsNone(self.qt.activeModalWidget())
+        self.assertFalse(dialog.isVisible() or dialog.notice_pending)
+
+    def test_long_notes_scroll_without_moving_title_close_button_or_dashboard(self):
+        w = self.window
+        w.resize(850, 680)
+        dashboard = w.centralWidget().verticalScrollBar()
+        notes = 'First change\n\n' + ('- A longer change\n' * 150) + '\n' + 'x' * 2048 + '\n\nLast change'
+        for theme in ('Dark', 'Retro Terminal', 'Aero', 'Vapourwave'):
+            with self.subTest(theme=theme), patch.object(updates, 'installed_notes', return_value=('', notes)):
+                w.settings = replace(w.settings, theme=theme)
+                w.apply_theme()
+                self.qt.processEvents()
+                dashboard.setValue(dashboard.maximum() // 2)
+                before = (w.size(), dashboard.maximum(), dashboard.value())
+                w.updates.receive({'type': 'hello', 'supported': True, 'result': 'updated'})
+                self.qt.processEvents()
+                success = w.updates.confirmation
+                self.assertLessEqual(success.frameGeometry().width(), w.width())
+                self.assertLessEqual(success.frameGeometry().height(), w.height())
+                self.assertTrue(success.rect().contains(success.dismiss.geometry()))
+                self.assertTrue(success.rect().contains(success.title.geometry()))
+                fixed = (success.title.geometry(), success.dismiss.geometry(), success.size())
+                bar = success.notes.verticalScrollBar()
+                self.assertTrue(bar.isVisible())
+                self.assertGreater(bar.maximum(), 0)
+                self.assertEqual(bar.value(), 0)
+                self.assertEqual(success.notes.horizontalScrollBar().maximum(), 0)
+                bar.setValue(bar.maximum())
+                self.qt.processEvents()
+                self.assertEqual(fixed, (success.title.geometry(), success.dismiss.geometry(), success.size()))
+                self.assertEqual(before, (w.size(), dashboard.maximum(), dashboard.value()))
+                success.close()
+                self.assertIsNone(w.updates.confirmation)
+                self.assertEqual(before, (w.size(), dashboard.maximum(), dashboard.value()))
+
+    def test_changelog_uses_exact_installed_section_with_or_without_a_date(self):
+        with patch.dict(os.environ, APPDIR=''):
+            date, body = updates.installed_notes()
+            self.assertIn(body, (Path(__file__).resolve().parents[1] / 'CHANGELOG.md').read_text(encoding='utf-8'))
+        folder = self.profile / 'usr/share/linkwatch'
+        folder.mkdir(parents=True)
+        changelog = folder / 'CHANGELOG.md'
+        with patch.dict(os.environ, APPDIR=str(self.profile)):
+            for version, date in [('1.0.8', 'December 16, 2026'), ('1.0.8-rc.1', '')]:
+                with self.subTest(version=version), patch.object(updates, 'VERSION', version):
+                    heading = version + (' · ' + date if date else '')
+                    changelog.write_text(
+                        f'# Changelog\n\n## {version}0\n\nLater\n\n## {version}-rc.2\n\nPreview\n'
+                        f'\n## {heading}\n\n### Fixes\n\n- **This one**\n\n## 1.0.7\n\nOlder\n',
+                        encoding='utf-8-sig')
+                    self.assertEqual(updates.installed_notes(), (date, '### Fixes\n\n- **This one**'))
+
+    def test_missing_or_unreadable_notes_still_confirm_the_update(self):
+        folder = self.profile / 'usr/share/linkwatch'
+        folder.mkdir(parents=True)
+        changelog = folder / 'CHANGELOG.md'
+        with patch.dict(os.environ, APPDIR=str(self.profile)):
+            for content in (None, b'\xff', b'## 0.0.1\n\nOld', f'## {app.VERSION}\n\n## 0.0.1\n\nOld'.encode()):
+                with self.subTest(content=content):
+                    if content is not None:
+                        changelog.write_bytes(content)
+                    self.window.updates.receive({'type': 'hello', 'supported': True, 'result': 'updated'})
+                    success = self.window.updates.confirmation
+                    self.assertIn(app.VERSION, success.title.text())
+                    self.assertEqual(success.notes.toPlainText(), 'No release notes were included for this version.')
+                    self.assertFalse(success.notes.verticalScrollBar().isVisible())
+                    QTest.keyClick(success, Qt.Key.Key_Return)
+                    self.assertIsNone(self.window.updates.confirmation)
+
+    def test_unsuccessful_restart_keeps_recovery_dialog(self):
         dialog = self.window.updates
-        for result, state in [('updated', 'updated'), ('restored', 'error'), ('unchanged', 'error')]:
+        for result in ('restored', 'unchanged'):
             dialog.receive({'type': 'hello', 'supported': True, 'result': result})
             self.assertIs(self.qt.activeModalWidget(), dialog)
-            self.assertEqual(dialog.state, state)
+            self.assertIsNone(dialog.confirmation)
+            self.assertEqual(dialog.state, 'error')
             self.assertFalse(dialog.auto.isActive())
             dialog.dismiss.click()
             dialog.show_pending()

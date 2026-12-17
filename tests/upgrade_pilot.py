@@ -85,6 +85,16 @@ DRIVER = r'''
             with (Path.home() / 'events').open('a') as log:
                 print(VERSION, event, file=log, flush=True)
         def pilot():
+            if dialog.confirmation is not None:
+                success = dialog.confirmation
+                assert not dialog.isVisible() and app.activeModalWidget() is success
+                assert success.title.text() == f'LinkWatch {VERSION} installed'
+                assert success.notes.toPlainText().strip() == f'Changes for {VERSION}.'
+                success.dismiss.click()
+                assert dialog.confirmation is None and not dialog.isVisible()
+                pilot_event('updated with matching release notes')
+                window.quit_app()
+                return
             state = dialog.state
             if mode == 'disabled':
                 assert dialog.supported and state == 'idle' and not dialog.auto.isActive()
@@ -100,7 +110,7 @@ DRIVER = r'''
                 PilotTimer.singleShot(80, pilot)
                 return
             pilot_event(state + ' ' + dialog.status)
-            if state in ('ready', 'updated') or mode == 'rollback':
+            if state == 'ready' or mode == 'rollback':
                 assert dialog.isVisible() and app.activeModalWidget() is dialog
             else:
                 assert not dialog.isVisible()  # silent current build or background error
@@ -143,6 +153,9 @@ def make_fixture(work, version, edition):
     source = project / 'linkwatch/core.py'
     original = source.read_text()
     source.write_text(re.sub(r"^VERSION = .*", f"VERSION = '{version}'", original, flags=re.M))
+    (project / 'CHANGELOG.md').write_text(
+        f'# Changelog\n\n## 99.0.0\n\nUnrelated entry.\n\n## {version} · Test date\n\n'
+        f'Changes for **{version}**.\n\n## 0.0.1\n\nEarlier entry.\n', encoding='utf-8')
     shutil.copy2(work / 'pilot.pub', project / 'packaging/updater/public.pem')
     client = project / 'packaging/updater/releases.py'
     client.write_text(client.read_text() + TRANSPORT)
@@ -291,7 +304,7 @@ def pilot(work, screenshot, edition):
     require(checksum(live) == checksum(final), 'Rollback failed')
     network, _ = run('quarantine', [FINAL + ' error', 'failed to start earlier'])
     require('.AppImage' not in network and checksum(live) == checksum(final), 'Retried a failed release')
-    print('Verified dynamic tags, Atom opt-in, stable return, Later, restart, profile, rollback and quarantine.')
+    print('Verified dynamic tags, Atom opt-in, stable return, Later, restart, release notes, profile, rollback and quarantine.')
 
 
 if __name__ == '__main__':

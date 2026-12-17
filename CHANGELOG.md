@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.8 · December 16, 2026
+
+After an update, LinkWatch shows the installed version and its release notes in a new window. You can read the notes offline.
+
+You can scroll through longer notes while the version and **Close** button stay in view.
+
+To open update settings, click the version number at the bottom of the dashboard or choose **Updates…** from the tray.
+
 ## 1.0.7 · December 16, 2026
 
 Version-only release to test the signed AppImage update from 1.0.6. Features, settings and monitoring behavior are unchanged.

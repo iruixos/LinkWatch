@@ -1,13 +1,17 @@
-# iruixos LinkWatch 1.0.7
+# iruixos LinkWatch 1.0.8
 
 December 16, 2026
 
-## AppImage update test
+## What’s new
 
-This version-only release tests the signed in-app update from 1.0.6. There are no feature changes or bug fixes.
+After an update, LinkWatch shows the installed version and its release notes in a new window. You can read the notes offline.
 
-1. Open your **1.0.6 AppImage** with **Include pre-releases** turned off. LinkWatch checks for updates automatically unless you disabled startup checks. To check manually, click the version number and choose **Check for updates**.
-2. When 1.0.7 is ready, choose **Restart & install**. Choose **Later** to keep monitoring and install when convenient.
-3. After LinkWatch reopens, confirm that the footer shows **1.0.7**, monitoring has resumed and your preferences and event history are intact.
+You can scroll through longer notes while the version and **Close** button stay in view.
 
-The AppImage keeps its original filename and location. If you’re using 1.0.5 or earlier, [replace the AppImage manually once](README.md#appimage-updates). Source installations continue to use `./install.sh` for upgrades.
+To open update settings, click the version number at the bottom of the dashboard or choose **Updates…** from the tray.
+
+## Upgrade
+
+On **1.0.6 or 1.0.7**, open your writable AppImage and choose **Restart & install** when prompted. To check manually, click the version number on the dashboard and choose **Check for updates**. After the restart, look for **LinkWatch 1.0.8 installed**. Your launch path, settings and event history stay in place.
+
+On **1.0.5 or earlier**, quit LinkWatch and replace the AppImage once with the same edition from this release. For a source installation, extract the source ZIP and run `./install.sh`.

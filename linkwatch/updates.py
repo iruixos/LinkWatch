@@ -3,14 +3,16 @@ from __future__ import annotations
 
 from dataclasses import replace
 import json
+from math import ceil
 import os
+from pathlib import Path
 import re
 import stat
 
 from PySide6.QtCore import QSocketNotifier, QTimer, Qt, QUrl
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtGui import QDesktopServices, QTextCursor, QTextDocument, QTextOption
 from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QFrame, QHBoxLayout,
-                               QLabel, QProgressBar, QPushButton, QVBoxLayout)
+                               QLabel, QProgressBar, QPushButton, QTextBrowser, QVBoxLayout)
 
 from .core import VERSION
 
@@ -58,8 +60,108 @@ def parent_channel():
     return None
 
 
+def installed_notes():
+    """Return the date and Markdown for this build, even offline or after a skipped release."""
+    appdir = os.getenv('APPDIR')
+    root = Path(appdir) / 'usr/share/linkwatch' if appdir else Path(__file__).resolve().parents[1]
+    try:
+        changelog = (root / 'CHANGELOG.md').read_text(encoding='utf-8-sig')
+    except (OSError, UnicodeError):
+        changelog = ''
+    for section in re.split(r'(?m)^##[ \t]+', changelog)[1:]:
+        heading, _, body = section.partition('\n')
+        version, _, date = heading.partition('·')
+        if version.strip() == VERSION and body.strip():
+            return date.strip(), body.strip()
+    return '', 'No release notes were included for this version.'
+
+
+class ReleaseNotes(QTextBrowser):
+    """A selectable Markdown view that never follows links or fetches embedded media."""
+
+    def __init__(self, text):
+        super().__init__()
+        self.setObjectName('releaseNotes')
+        self.setAccessibleName('Release notes')
+        self.setOpenLinks(False)
+        self.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse |
+                                     Qt.TextInteractionFlag.TextSelectableByKeyboard)
+        self.setWordWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.document().setDocumentMargin(11)
+        features = QTextDocument.MarkdownFeature
+        self.document().setMarkdown(text, features.MarkdownDialectGitHub | features.MarkdownNoHTML)
+        self.moveCursor(QTextCursor.MoveOperation.Start)
+
+    def loadResource(self, resource_type, url):
+        return None
+
+
+class UpdateConfirmation(QDialog):
+    """Show the installed release once, without interrupting monitoring."""
+
+    def __init__(self, window):
+        super().__init__(window)
+        self.setWindowTitle('LinkWatch updated')
+        self.setModal(True)
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(22, 22, 22, 18)
+        layout.setSpacing(18)
+        header = QHBoxLayout()
+        header.setSpacing(14)
+        check = QLabel('✓')
+        check.setObjectName('updateSuccess')
+        check.setFixedSize(44, 44)
+        check.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        header.addWidget(check)
+        details = QVBoxLayout()
+        details.setSpacing(4)
+        self.title = QLabel(f'LinkWatch {VERSION} installed')
+        self.title.setObjectName('updateTitle')
+        self.title.setWordWrap(True)
+        details.addWidget(self.title)
+        subtitle = QLabel('Monitoring has resumed.')
+        subtitle.setObjectName('updateDescription')
+        details.addWidget(subtitle)
+        header.addLayout(details, 1)
+        layout.addLayout(header)
+
+        date, text = installed_notes()
+        section = QVBoxLayout()
+        section.setSpacing(8)
+        line = QHBoxLayout()
+        heading = QLabel('WHAT’S NEW')
+        heading.setProperty('role', 'section')
+        line.addWidget(heading)
+        line.addStretch()
+        released = QLabel(date)
+        released.setTextFormat(Qt.TextFormat.PlainText)
+        released.setProperty('role', 'muted')
+        line.addWidget(released)
+        section.addLayout(line)
+        self.notes = ReleaseNotes(text)
+        section.addWidget(self.notes, 1)
+        layout.addLayout(section, 1)
+        self.dismiss = QPushButton('Close')
+        self.dismiss.setObjectName('closeUpdate')
+        self.dismiss.setDefault(True)
+        self.dismiss.clicked.connect(self.accept)
+        layout.addWidget(self.dismiss, 0, Qt.AlignmentFlag.AlignRight)
+
+        # Leave space for window decorations. Only the notes can scroll.
+        bounds = window.size().boundedTo(window.screen().availableGeometry().size())
+        self.setMaximumSize(min(560, bounds.width() - 48), min(540, bounds.height() - 72))
+        self.resize(self.maximumSize())
+        layout.activate()
+        doc = self.notes.document()
+        doc.setTextWidth(self.notes.viewport().width())
+        fixed = self.height() - self.notes.viewport().height()
+        self.resize(self.width(), min(self.maximumHeight(), fixed + ceil(doc.size().height()) + 2))
+
+
 class UpdateDialog(QDialog):
-    """One reusable modal. Monitoring and the parent channel stay on the main event loop."""
+    """Keep update controls and the parent channel on the main event loop."""
 
     def __init__(self, window):
         super().__init__(window)
@@ -71,6 +173,7 @@ class UpdateDialog(QDialog):
         self.channel = None
         self.supported = False
         self.state = 'idle'
+        self.confirmation = None
         self.notice_pending = False
         self.restart = False
         self.pending = ''
@@ -175,22 +278,31 @@ class UpdateDialog(QDialog):
                    else 'Checks use stable releases only.')
         self.show_status('idle', f'LinkWatch {VERSION}', message)
 
+    @property
+    def active_dialog(self):
+        return self.confirmation or self
+
+    def confirmation_closed(self):
+        self.confirmation = None
+
     def present(self):
         if self.owner.allow_close:
             return
+        dialog = self.active_dialog
         other = QApplication.activeModalWidget()
-        if other is not None and other is not self:
+        if other is not None and other is not dialog:
             self.notice_pending = True
             return
         self.notice_pending = False
-        if not self.isVisible():
-            self.icon.setPixmap(self.owner.windowIcon().pixmap(46, 46))
-            self.automatic_updates.setChecked(self.owner.settings.automatic_updates)
-            self.include_prereleases.setChecked(self.owner.settings.include_prereleases)
-            self.show()
-            self.dismiss.setFocus()
-        self.raise_()
-        self.activateWindow()
+        if not dialog.isVisible():
+            if dialog is self:
+                self.icon.setPixmap(self.owner.windowIcon().pixmap(46, 46))
+                self.automatic_updates.setChecked(self.owner.settings.automatic_updates)
+                self.include_prereleases.setChecked(self.owner.settings.include_prereleases)
+            dialog.show()
+            dialog.dismiss.setFocus()
+        dialog.raise_()
+        dialog.activateWindow()
 
     def show_pending(self):
         # Deliver a deferred result once, after login, minimisation or another dialog.
@@ -265,7 +377,7 @@ class UpdateDialog(QDialog):
         self.automatic_updates.setEnabled(state != 'installing')
         self.include_prereleases.setVisible(self.supported)
         self.include_prereleases.setEnabled(state not in ('checking', 'progress', 'installing'))
-        self.check_updates.setVisible(self.supported and state in ('idle', 'current', 'updated', 'error'))
+        self.check_updates.setVisible(self.supported and state in ('idle', 'current', 'error'))
         self.install.setVisible(state == 'ready')
         self.open_release.setVisible(state == 'error' or not self.supported)
         self.dismiss.setText({'ready': 'Later', 'checking': 'Hide', 'progress': 'Hide'}.get(state, 'Close'))
@@ -301,10 +413,7 @@ class UpdateDialog(QDialog):
         if kind == 'hello':
             self.supported = msg.get('supported') is True
             result = msg.get('result')
-            if result == 'updated':
-                self.show_status('updated', f'LinkWatch {VERSION} installed', 'Monitoring has resumed.',
-                                 announce=True)
-            elif result in ('restored', 'unchanged'):
+            if result in ('restored', 'unchanged'):
                 self.show_status('error', 'Update could not start',
                                  f'LinkWatch {VERSION} is running again. Your previous copy is intact.',
                                  announce=True)
@@ -312,7 +421,14 @@ class UpdateDialog(QDialog):
                 self.show_status('idle', f'LinkWatch {VERSION}',
                                  'Check GitHub for a newer version of this edition.' if self.supported
                                  else ERRORS['manual'])
-                if self.supported and self.owner.settings.automatic_updates:
+                if result == 'updated':
+                    self.auto.stop()
+                    self.hide()
+                    self.confirmation = UpdateConfirmation(self.owner)
+                    self.confirmation.finished.connect(self.confirmation_closed)
+                    self.notice_pending = True
+                    self.show_pending()
+                elif self.supported and self.owner.settings.automatic_updates:
                     self.auto.start(3000)
         elif kind == 'progress' and self.state in ('checking', 'progress'):
             received, total = msg['received'], msg['total']
