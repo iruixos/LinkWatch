@@ -1,10 +1,27 @@
-# ![iruixos LinkWatch](docs/readme-header.png)
+<p align="center">
+  <img src="linkwatch/icon.svg" alt="LinkWatch icon" width="180" height="180" />
+</p>
+
+<h1 align="center">LinkWatch</h1>
+
+<p align="center">
+  <strong>Track Ethernet and Wi-Fi dropouts and recovery times on Linux.</strong>
+</p>
+
+<p align="center">
+  <a href="https://iruixos.com/#linkwatch"><img src="https://img.shields.io/badge/website-iruixos.com-00a884?style=flat-square" alt="Visit iruixos.com" /></a>
+  <a href="https://github.com/iruixos/LinkWatch/releases/latest"><img src="https://img.shields.io/github/v/release/iruixos/LinkWatch?style=flat-square&amp;color=00a884&amp;display_name=release" alt="Latest LinkWatch release" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/iruixos/LinkWatch?style=flat-square&amp;color=f07832" alt="MIT license" /></a>
+  <a href="https://github.com/iruixos/LinkWatch/releases"><img src="https://img.shields.io/github/downloads/iruixos/LinkWatch/total?style=flat-square&amp;color=00a884" alt="Total downloads of GitHub release assets" /></a>
+</p>
+
+<p align="center">
+  <img src="docs/dashboard.png" alt="LinkWatch dashboard showing link state, negotiated speed, connected switch, traffic and event history with sample data." width="800" />
+</p>
 
 LinkWatch is a Linux desktop monitor for investigating intermittent network links. It shows carrier state, negotiated speed, the connected switch and port when advertised, and a history of link losses and recoveries. Use it to answer questions such as *When did Ethernet go down?*, *How long did recovery take?* and *Which switch port did the adapter see afterward?*
 
 **New in 1.0.9** · LinkWatch checks for [AppImage updates](#appimage-updates) on a schedule and highlights the version number when an update is ready. [Release notes](RELEASE_NOTES.md)
-
-![LinkWatch dashboard showing link state, negotiated speed, connected switch, traffic and event history using sample data](docs/dashboard.png)
 
 ## Run the AppImage
 
