@@ -69,7 +69,8 @@ class InstallTests(unittest.TestCase):
                                  (Path(installer.__file__).parent / 'native/traffic-counter.c').read_bytes())
                 helper_script.unlink()
                 helper_source.unlink()
-                bundled_files = ('brandheader.py', 'brand-cube.svg', 'brand-wordmark.svg',
+                bundled_files = ('brandheader.py', 'header_art.py', 'preferences.py', 'preference_widgets.py',
+                                 'brand-cube.svg', 'brand-wordmark.svg',
                                  'network-hardware.svg', 'traffic.py', 'trafficgraph.py', 'neighbors.py', 'startup.py')
                 source = Path(installer.__file__).resolve().parent / 'linkwatch'
                 for name in bundled_files:

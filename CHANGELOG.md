@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.10 · December 18, 2026
+
+**Preferences** now groups settings in six sections. Open **Appearance** to preview a theme on the dashboard. **Cancel** restores the previous look.
+
+Each theme has its own header artwork, logo colours and lettering. The **Dark** header also follows your Pink, Coral or Tangerine accent.
+
+When an adapter needs review, Preferences opens **Adapter** first. On smaller displays, each section scrolls while the action buttons stay in view.
+
 ## 1.0.9 · December 16, 2026
 
 LinkWatch now checks for updates at startup and every **6 hours** by default, even in the tray. Open **Updates…** to choose hourly, 6-hour, 12-hour or daily checks, or keep startup checks only. If you turned off automatic updates, they stay off.

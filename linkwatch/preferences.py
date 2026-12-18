@@ -1,0 +1,520 @@
+"""LinkWatch preferences. All pages edit one draft until the user saves."""
+from __future__ import annotations
+
+from dataclasses import replace
+from html import escape
+import os
+
+from PySide6.QtCore import QSize, Qt, QUrl, Signal, qVersion
+from PySide6.QtGui import QColor, QDesktopServices, QIcon, QPainter, QPixmap
+from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QDialogButtonBox,
+    QFormLayout, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
+    QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy, QSpinBox,
+    QStackedWidget, QVBoxLayout, QWidget)
+
+from .appearance import ACCENTS, appearance, preferences_style
+from .core import APP, VERSION, Settings, snapshot, valid_iface
+from .discovery import bind_adapter, inventory_signature, needs_review
+from .header_art import brand_icon
+from .preference_widgets import Check, Choice, NumberField, ThemePicker, section_icon
+from .startup import autostart_enabled
+from .traffic import HELPER
+
+
+def _text(value, style='settingsNote'):
+    label = QLabel(value)
+    label.setObjectName(style)
+    label.setTextFormat(Qt.TextFormat.PlainText)
+    label.setWordWrap(True)
+    return label
+
+
+def _button(title, name):
+    button = QPushButton(title)
+    button.setObjectName(name)
+    button.setAutoDefault(False)
+    button.setCursor(Qt.CursorShape.PointingHandCursor)
+    return button
+
+
+def _card(page):
+    panel = QFrame()
+    panel.setObjectName('settingsCard')
+    box = QVBoxLayout(panel)
+    box.setContentsMargins(17, 15, 17, 15)
+    box.setSpacing(9)
+    page.addWidget(panel)
+    return box
+
+
+def _check(box, title, enabled, note=''):
+    control = Check(title)
+    control.setChecked(enabled)
+    control.setCursor(Qt.CursorShape.PointingHandCursor)
+    box.addWidget(control)
+    if note:
+        control.setAccessibleDescription(note)
+        box.addWidget(_text(note))
+    return control
+
+
+def _row(box, title, control):
+    form = QFormLayout()
+    form.setContentsMargins(0, 0, 0, 0)
+    form.setSpacing(9)
+    form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+    form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+    form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+    caption = _text(title, 'settingsCaption')
+    caption.setWordWrap(False)
+    caption.setBuddy(control)
+    control.setAccessibleName(title)
+    if isinstance(control, QComboBox):
+        control.setCursor(Qt.CursorShape.PointingHandCursor)
+    if isinstance(control, (QComboBox, QSpinBox)):
+        control.setMinimumWidth(194)
+        control.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
+    form.addRow(caption, control)
+    if isinstance(control, (QComboBox, QSpinBox)):
+        form.setAlignment(control, Qt.AlignmentFlag.AlignRight)
+    box.addLayout(form)
+    return form
+
+
+def _interval(box, title, minimum, maximum, value, description):
+    field = NumberField()
+    field.setRange(minimum, maximum)
+    field.setSuffix(' s')
+    field.setValue(value)
+    field.setAccessibleDescription(description)
+    _row(box, title, field)
+    box.addWidget(_text(description))
+    return field
+
+
+class SettingsDialog(QDialog):
+    theme_preview = Signal(str, str)
+
+    def __init__(self, settings: Settings, parent, adapters, current_snapshot):
+        super().__init__(parent)
+        self.draft = settings
+        self.adapters = adapters
+        self.current_snapshot = current_snapshot
+        self.setWindowTitle('LinkWatch preferences')
+        self.setObjectName('settingsDialog')
+        self.setMinimumSize(560, 350)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        body = QHBoxLayout()
+        body.setSpacing(0)
+        outer.addLayout(body, 1)
+        self._sidebar(body)
+        self.pages = QStackedWidget()
+        self.pages.setObjectName('settingsPages')
+        body.addWidget(self.pages, 1)
+        self._appearance_page()
+        self._adapter_page()
+        self._monitoring_page()
+        self._events_page()
+        self._startup_page()
+        self._about_page()
+        for i in range(self.pages.count()):
+            self.pages.widget(i).widget().layout().addStretch()
+        self._footer(outer)
+        self.sections.currentRowChanged.connect(self.pages.setCurrentIndex)
+        self.sections.setCurrentRow(self.adapter_index if self.review else 0)
+        self.sections.setFocus()
+        self.iface.currentIndexChanged.connect(self.change_adapter)
+        self.auto_speed.toggled.connect(self.change_speed_mode)
+        self.update_speed_note()
+        self.theme.currentTextChanged.connect(self._preview)
+        self.accent.currentTextChanged.connect(self._preview)
+        self._preview()
+
+        room = self.screen().availableGeometry().size() - QSize(24, 48)
+        if parent is not None:
+            room = room.boundedTo(parent.size() - QSize(32, 48))
+        self.resize(QSize(792, 586).boundedTo(room))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        compact = self.width() < 670
+        for i in range(self.pages.count()):
+            self.pages.widget(i).widget().layout().setContentsMargins(
+                13 if compact else 24, 20, 13 if compact else 24, 20)
+
+    def _sidebar(self, body):
+        rail = QFrame()
+        rail.setObjectName('settingsRail')
+        rail.setFixedWidth(208)
+        body.addWidget(rail)
+        sidebar = QVBoxLayout(rail)
+        sidebar.setContentsMargins(12, 20, 12, 14)
+        sidebar.setSpacing(13)
+        header = QHBoxLayout()
+        header.setSpacing(8)
+        header.setContentsMargins(8, 0, 0, 0)
+        self.mark = QLabel()
+        self.mark.setFixedSize(28, 28)
+        header.addWidget(self.mark)
+        self.heading = _text('Preferences', 'settingsRailTitle')
+        self.heading.setWordWrap(False)
+        header.addWidget(self.heading, 1)
+        sidebar.addLayout(header)
+        self.sections = QListWidget()
+        self.sections.setObjectName('settingsSections')
+        self.sections.setAccessibleName('Preferences sections')
+        self.sections.setIconSize(QSize(19, 19))
+        self.sections.setFrameShape(QFrame.Shape.NoFrame)
+        self.sections.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.sections.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.sections.setCursor(Qt.CursorShape.PointingHandCursor)
+        sidebar.addWidget(self.sections, 1)
+        sidebar.addWidget(_text(f'LinkWatch  {VERSION}'), 0, Qt.AlignmentFlag.AlignHCenter)
+
+    def _page(self, title, intro):
+        self.sections.addItem(QListWidgetItem(title))
+        scroll = QScrollArea()
+        scroll.setObjectName('settingsScroll')
+        scroll.setAccessibleName(title)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        content = QWidget()
+        content.setObjectName('settingsPage')
+        layout = QVBoxLayout(content)
+        layout.setContentsMargins(24, 20, 24, 20)
+        layout.setSpacing(13)
+        layout.addWidget(_text(title, 'settingsTitle'))
+        if intro:
+            layout.addWidget(_text(intro, 'settingsIntro'))
+        scroll.setWidget(content)
+        self.pages.addWidget(scroll)
+        return layout
+
+    def _appearance_page(self):
+        page = self._page('Appearance', 'Preview a theme. Cancel restores your previous colours.')
+        page.setSpacing(11)
+        self.theme = ThemePicker(page, self.draft.theme)
+        accent_box = _card(page)
+        self.accent_panel = accent_box.parentWidget()
+        self.accent = Choice()
+        for name, (ink, _) in ACCENTS.items():
+            swatch = QPixmap(32, 32)
+            swatch.fill(Qt.GlobalColor.transparent)
+            painter = QPainter(swatch)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(ink))
+            painter.drawEllipse(3, 3, 26, 26)
+            painter.end()
+            self.accent.addItem(QIcon(swatch), name)
+        self.accent.setCurrentText(self.draft.accent)
+        self.form = _row(accent_box, 'Accent', self.accent)
+        accent_box.addWidget(_text('Choose the highlight colour for the Dark theme.'))
+        traffic = _card(page)
+        self.traffic_view = Choice()
+        self.traffic_view.addItem('Overlay (combined graph)', 'overlay')
+        self.traffic_view.addItem('Separate tabs', 'tabs')
+        self.traffic_view.setCurrentIndex(self.traffic_view.findData(self.draft.traffic_view))
+        self.traffic_view.setToolTip('Local covers the adapter’s subnets and private or local-scope peers. '
+                                     'Internet covers other IP peers visible on this adapter.')
+        _row(traffic, 'Live traffic view', self.traffic_view)
+        traffic.addWidget(_text('Compare traffic on one graph or use a separate tab for each view.'))
+
+    def _preview(self):
+        theme = self.theme.currentText()
+        accent = self.accent.currentText()
+        dark = theme == 'Dark'
+        self.accent_panel.setVisible(dark)
+        self.accent.setEnabled(dark)
+        colors = appearance(theme, accent)
+        # Keep the selected section legible even with a bright accent.
+        selection = QColor(colors.panel)
+        highlight = QColor(colors.selected)
+        selection.setRgb(*(round(base * .77 + ink * .23)
+                           for base, ink in zip(selection.getRgb()[:3], highlight.getRgb()[:3])))
+        self.theme.set_appearance(colors, selection.name(), accent)
+        icon = brand_icon(colors)
+        self.mark.setPixmap(icon.pixmap(QSize(28, 28), self.devicePixelRatioF()))
+        self.setWindowIcon(icon)
+        for index in range(self.sections.count()):
+            item = self.sections.item(index)
+            item.setIcon(section_icon(item.text(), colors.accent))
+        self.setStyleSheet(preferences_style(theme, colors, selection.name()))
+        self.theme_preview.emit(theme, accent)
+
+    def _adapter_page(self):
+        settings = self.draft
+        self.adapter_index = self.pages.count()
+        self.review = bool(settings.adapter_id or self.adapters) and needs_review(settings, self.adapters)
+        page = self._page('Adapter', '' if self.review else 'Choose the network interface to monitor and its expected speed.')
+        self.review_note = _text('Check the interface and minimum speed, then save to confirm.', 'reviewNote')
+        self.review_note.setVisible(self.review)
+        page.addWidget(self.review_note)
+
+        device = _card(page)
+        self.iface = Choice()
+        self.iface.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.iface.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.iface.setAccessibleName('Monitored interface')
+        self.iface.setCursor(Qt.CursorShape.PointingHandCursor)
+        for name in dict.fromkeys([settings.interface, *self.adapters]):
+            item = self.adapters.get(name)
+            title = item.display(settings.aliases) if item else f'{name} (not present)'
+            self.iface.addItem(title, name)
+            self.iface.setItemData(self.iface.count() - 1, escape(title), Qt.ItemDataRole.ToolTipRole)
+        self.iface.setCurrentIndex(self.iface.findData(settings.interface))
+        self.iface.setToolTip(escape(self.iface.currentText()))
+        caption = _text('Monitored interface', 'settingsCaption')
+        caption.setBuddy(self.iface)
+        device.addWidget(caption)
+        device.addWidget(self.iface)
+        self.alias = QLineEdit(settings.aliases.get(settings.adapter_id, ''))
+        self.alias.setMaxLength(100)
+        self.alias.setPlaceholderText('Optional name for this adapter')
+        _row(device, 'Friendly name', self.alias)
+        self.auto_select = _check(device, 'Select by traffic at launch', settings.auto_select)
+        self.auto_select.setToolTip('At the next launch, prefer a connected physical adapter with the most traffic.')
+        self.auto_select.setAccessibleDescription(self.auto_select.toolTip())
+
+        threshold = _card(page)
+        self.speed = NumberField()
+        self.speed.setRange(0, 1_000_000)
+        self.speed.setSpecialValueText('Not set / disabled')
+        self.speed.setSuffix(' Mbps')
+        self.speed.setValue(settings.expected_speed)
+        self.speed.setEnabled(not settings.auto_speed)
+        _row(threshold, 'Expected minimum speed', self.speed)
+        self.auto_speed = _check(threshold, 'Learn speed automatically', settings.auto_speed)
+        self.speed_note = _text('')
+        threshold.addWidget(self.speed_note)
+        self.use_speed = _button('Use current link speed', 'useCurrentSpeed')
+        self.use_speed.clicked.connect(self.reset_speed)
+        threshold.addWidget(self.use_speed, 0, Qt.AlignmentFlag.AlignLeft)
+
+    def _monitoring_page(self):
+        page = self._page('Monitoring', 'Choose how often LinkWatch reads the adapter counters and hardware.')
+        self.interval = _interval(_card(page), 'Sampling interval', 1, 60, self.draft.interval,
+                                  'Update the traffic graph and check link state and error counters every 1 to 60 seconds.')
+        self.hw_interval = _interval(_card(page), 'Hardware polling interval', 10, 300, self.draft.hardware_interval,
+                                     'Refresh driver and hardware diagnostics every 10 to 300 seconds.')
+        page.addWidget(_text('LinkWatch follows kernel events continuously, even between samples.'))
+
+    def _events_page(self):
+        self.events_index = self.pages.count()
+        page = self._page('Events', 'Choose which events to log and when to show desktop notifications.')
+        alerts = _card(page)
+        self.notify = _check(alerts, 'Desktop notifications', self.draft.notifications,
+                             'Notify me when LinkWatch detects a problem or the link recovers.')
+        self.drops = _check(alerts, 'Log RX/TX drops', self.draft.log_drops,
+                            'Record increases in dropped packet counters. Busy adapters can generate many events.')
+        filters = _card(page)
+        self.firewall = _check(filters, 'Hide routine UFW messages', self.draft.exclude_firewall,
+                               'Also hide these firewall messages in existing history.')
+        self.exclusions = QPlainTextEdit()
+        self.exclusions.setAccessibleName('Additional kernel INFO exclusions')
+        self.exclusions.setPlaceholderText('One phrase per line')
+        self.exclusions.setPlainText('\n'.join(self.draft.journal_exclusions))
+        self.exclusions.setFixedHeight(84)
+        self.exclusions.setTabChangesFocus(True)
+        caption = _text(self.exclusions.accessibleName(), 'settingsCaption')
+        caption.setBuddy(self.exclusions)
+        filters.addWidget(caption)
+        filters.addWidget(self.exclusions)
+        filters.addWidget(_text('Matching ignores case. Link and driver faults always remain visible.'))
+
+    def _startup_page(self):
+        page = self._page('Startup', 'Choose when LinkWatch starts and where the dashboard opens.')
+        login = _card(page)
+        self.autostart = _check(login, 'Start LinkWatch when I log in', False)
+        try:
+            self.login_enabled = autostart_enabled()
+            self.autostart.setChecked(self.login_enabled)
+            login.addWidget(_text('Start monitoring automatically when you sign in to this desktop account.'))
+        except OSError as exc:
+            self.login_enabled = None
+            self.autostart.setEnabled(False)
+            self.autostart.setToolTip(escape(str(exc)))
+            login.addWidget(_text('The desktop login setting is unavailable. Saving will leave it unchanged.'))
+        window = _card(page)
+        self.startup_mode = Choice()
+        self.startup_mode.addItem('Open the main window', 'window')
+        self.startup_mode.addItem('Minimise to the system tray', 'tray')
+        self.startup_mode.addItem('Minimise only at login', 'login-tray')
+        self.startup_mode.setCurrentIndex(self.startup_mode.findData(self.draft.startup_mode))
+        _row(window, 'Main window on startup', self.startup_mode)
+        window.addWidget(_text('Applies on the next launch. If the desktop has no system tray, the main window opens.'))
+
+    def _about_page(self):
+        page = self._page('About', 'Read-only network monitoring for Linux.')
+        info = _card(page)
+        info.addWidget(_text(f'{APP}  ·  {VERSION}  ·  MIT', 'settingsHeading'))
+        info.addWidget(_text(f'Qt {qVersion()}'))
+        info.addWidget(_text('Select the version at the bottom of the dashboard to manage app updates.'))
+        helper = _card(page)
+        status = 'Installed' if os.access(HELPER, os.X_OK) else 'Not available'
+        helper.addWidget(_text(f'Traffic helper  ·  {status}', 'settingsCaption'))
+        helper.addWidget(_text('The optional helper separates local and Internet traffic. '
+                               'If setup is needed, select Helper setup below the traffic graph.'))
+        links = QHBoxLayout()
+        for title, name, address in (
+                ('iruixos.com', 'website', 'https://iruixos.com/#linkwatch'),
+                ('GitHub', 'github', 'https://github.com/iruixos/LinkWatch')):
+            button = _button(title, name)
+            button.setToolTip(address)
+            button.clicked.connect(lambda _checked=False, url=address: self._open_url(url))
+            links.addWidget(button)
+        links.addStretch()
+        page.addLayout(links)
+
+    def _open_url(self, url):
+        if not QDesktopServices.openUrl(QUrl(url)):
+            QMessageBox.information(self, APP, f'Open this address in your browser.\n{url}')
+
+    def _footer(self, outer):
+        footer = QFrame()
+        footer.setObjectName('settingsFooter')
+        row = QHBoxLayout(footer)
+        row.setContentsMargins(20, 13, 20, 13)
+        row.setSpacing(10)
+        self.defaults = _button('Restore defaults', 'restoreDefaults')
+        self.defaults.setToolTip('Reset general preferences. Keep adapter names, speed profiles, '
+                                 'login registration and update settings.')
+        self.defaults.setAccessibleDescription(self.defaults.toolTip())
+        self.defaults.clicked.connect(self.restore_defaults)
+        row.addWidget(self.defaults)
+        row.addStretch()
+        self.status = _text('', 'settingsStatus')
+        self.status.hide()
+        row.addWidget(self.status)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
+        save = buttons.button(QDialogButtonBox.StandardButton.Save)
+        if buttons.layout().indexOf(save) < buttons.layout().indexOf(buttons.button(QDialogButtonBox.StandardButton.Cancel)):
+            buttons.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+        save.setText('Save preferences')
+        save.setObjectName('saveSettings')
+        save.setDefault(True)
+        for button in buttons.buttons():
+            button.setAutoDefault(False)
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+        buttons.accepted.connect(self.validate)
+        buttons.rejected.connect(self.reject)
+        row.addWidget(buttons, 0, Qt.AlignmentFlag.AlignRight)
+        outer.addWidget(footer)
+
+    def restore_defaults(self):
+        # Preserve per-device calibration, aliases, the login entry and the
+        # separately managed update settings. No writes until Save.
+        defaults = Settings()
+        self.accent.setCurrentText(defaults.accent)
+        self.theme.setCurrentText(defaults.theme)
+        self.traffic_view.setCurrentIndex(self.traffic_view.findData(defaults.traffic_view))
+        self.interval.setValue(defaults.interval)
+        self.hw_interval.setValue(defaults.hardware_interval)
+        self.notify.setChecked(defaults.notifications)
+        self.drops.setChecked(defaults.log_drops)
+        self.firewall.setChecked(defaults.exclude_firewall)
+        self.exclusions.clear()
+        self.auto_select.setChecked(defaults.auto_select)
+        self.startup_mode.setCurrentIndex(self.startup_mode.findData(defaults.startup_mode))
+        self.status.setText('Defaults loaded')
+        self.status.show()
+
+    def selected_snapshot(self, name):
+        current = self.current_snapshot()
+        return current if name == current.interface else snapshot(name)
+
+    def remember_draft(self):
+        aliases = dict(self.draft.aliases)
+        value = self.alias.text().strip()
+        if value:
+            aliases[self.draft.adapter_id] = value
+        else:
+            aliases.pop(self.draft.adapter_id, None)
+        self.draft = replace(self.draft, expected_speed=self.speed.value(), auto_speed=self.auto_speed.isChecked(), aliases=aliases)
+
+    def change_adapter(self, *_):
+        self.remember_draft()
+        self.iface.setToolTip(escape(self.iface.currentText()))
+        name = self.iface.currentData()
+        if not name:
+            return
+        adapter = self.adapters.get(name)
+        current = self.current_snapshot()
+        # The monitor obtains the preferred Wi-Fi TX rate asynchronously.
+        sample = current if current.interface == name else (
+            None if adapter and adapter.wireless else snapshot(name))
+        self.draft = bind_adapter(self.draft, name, self.adapters, sample)
+        self.auto_speed.blockSignals(True)
+        self.auto_speed.setChecked(self.draft.auto_speed)
+        self.auto_speed.blockSignals(False)
+        self.speed.setValue(self.draft.expected_speed)
+        self.speed.setEnabled(not self.draft.auto_speed)
+        self.alias.setText(self.draft.aliases.get(self.draft.adapter_id, ''))
+        self.update_speed_note()
+
+    def change_speed_mode(self, enabled):
+        self.speed.setEnabled(not enabled)
+        if enabled and not self.speed.value():
+            self.reset_speed()
+        self.update_speed_note()
+
+    def reset_speed(self):
+        s = self.selected_snapshot(self.iface.currentData())
+        if s.state == 'UP' and s.speed:
+            self.speed.setValue(s.speed)
+        elif self.auto_speed.isChecked():
+            self.speed.setValue(0)
+        else:
+            QMessageBox.information(self, APP, 'No current link speed is available. Connect the adapter or enter a manual threshold.')
+        self.update_speed_note()
+
+    def update_speed_note(self):
+        item = self.adapters.get(self.iface.currentData())
+        if not self.auto_speed.isChecked():
+            note = 'Set the minimum in Mbps. Enter 0 to disable warnings. For Wi-Fi, choose a conservative minimum.'
+        elif item and item.wireless:
+            note = 'Wi-Fi rates vary. The learned speed is a reference only. Turn off automatic learning to set a warning threshold.'
+        else:
+            note = 'Keep the first usable speed as the baseline through outages. Use the current speed to learn a new baseline.'
+        self.speed_note.setText(note)
+        self.auto_speed.setAccessibleDescription(note)
+
+    def validate(self):
+        if not valid_iface(self.iface.currentData() or ''):
+            self.sections.setCurrentRow(self.adapter_index)
+            self.iface.setFocus()
+            QMessageBox.warning(self, APP, 'Enter a valid Linux interface name.')
+            return
+        terms = self.exclusion_terms()
+        if len(terms) > 50 or any(len(x) > 200 for x in terms):
+            self.sections.setCurrentRow(self.events_index)
+            self.exclusions.setFocus()
+            QMessageBox.warning(self, APP, 'Use up to 50 exclusion lines, each no longer than 200 characters.')
+            return
+        self.accept()
+
+    def exclusion_terms(self):
+        return tuple(dict.fromkeys(x.strip() for x in self.exclusions.toPlainText().splitlines() if x.strip()))
+
+    def login_change(self):
+        enabled = self.autostart.isChecked()
+        # Older installer entries hard-coded --minimized. Replace them when
+        # the user changes the startup mode, even if login stays enabled.
+        mode_changed = self.startup_mode.currentData() != self.draft.startup_mode
+        if self.login_enabled is not None and (enabled != self.login_enabled or (enabled and mode_changed)):
+            return enabled
+        return None
+
+    def settings(self):
+        self.remember_draft()
+        return replace(self.draft, interval=self.interval.value(), theme=self.theme.currentText(),
+                       accent=self.accent.currentText(), traffic_view=self.traffic_view.currentData(),
+                       startup_mode=self.startup_mode.currentData(),
+                       notifications=self.notify.isChecked(), log_drops=self.drops.isChecked(),
+                       exclude_firewall=self.firewall.isChecked(), journal_exclusions=self.exclusion_terms(),
+                       hardware_interval=self.hw_interval.value(), auto_select=self.auto_select.isChecked(),
+                       reviewed_inventory=inventory_signature(self.adapters), reviewed_adapter=self.draft.adapter_id)

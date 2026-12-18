@@ -24,7 +24,7 @@ from .appearance import ACCENTS, THEME_NAMES
 if TYPE_CHECKING:
     from .neighbors import NeighborSnapshot
 
-VERSION = '1.0.9'
+VERSION = '1.0.10'
 APP = 'iruixos LinkWatch'
 UPDATE_INTERVALS = (0, 1, 6, 12, 24)  # Hours after a check. Zero means startup only.
 SYS_NET = Path('/sys/class/net')

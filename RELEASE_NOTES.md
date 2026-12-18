@@ -1,17 +1,28 @@
-# iruixos LinkWatch 1.0.9
+# iruixos LinkWatch 1.0.10
 
-December 16, 2026
+December 18, 2026
 
-## What’s new
+## Redesigned Preferences
 
-LinkWatch now checks for updates at startup and every **6 hours** by default, even in the tray. Open **Updates…** to choose hourly, 6-hour, 12-hour or daily checks, or keep startup checks only. If you turned off automatic updates, they stay off.
+Open **Preferences → Appearance** to preview a theme directly on the dashboard. **Save preferences** keeps your changes. **Cancel** or **Esc** restores your previous look. Monitoring continues while you try the themes.
 
-When an update is ready, the version number at the bottom of the dashboard gently pulses. Choose **Later** to keep monitoring, then click the version number when you’re ready to restart. With reduced motion enabled, the highlight stays steady.
+The new sidebar groups settings into **Appearance**, **Adapter**, **Monitoring**, **Events**, **Startup** and **About**. When an adapter needs review, LinkWatch opens **Adapter** first. On smaller screens, each section scrolls independently so the action buttons stay in reach.
 
-Scheduled checks pause while an update is ready. Monitoring continues until you choose **Restart & install**.
+**Restore defaults** lets you reset general settings before saving. It keeps your adapter names, speed profiles, login registration and update settings.
+
+## Four new dashboard headers
+
+- **Dark** shows a network constellation in your Pink, Coral or Tangerine accent.
+- **Retro Terminal** pairs green signal traces with a terminal cursor.
+- **Aero** connects glass nodes across translucent ribbons.
+- **Vapourwave** brings a neon sunset to a wireframe landscape.
+
+The logo colours and lettering follow your theme. Your current theme and preferences carry over when you upgrade.
 
 ## Upgrade
 
-From **1.0.6 through 1.0.8**, click the version number on your dashboard, choose **Check for updates**, then **Restart & install**. The new schedule and pulsing reminder take effect once you’re running 1.0.9. Your launch path, settings and event history stay in place.
+**AppImage 1.0.6 through 1.0.9** — Click the version number, choose **Check for updates**, then **Restart & install** when the download is ready. LinkWatch reopens at the same path with your settings and event history intact.
 
-On **1.0.5 or earlier**, quit LinkWatch and replace the AppImage once with the same edition from this release. For a source installation, extract the source ZIP and run `./install.sh`.
+**AppImage 1.0.5 or earlier** — Quit LinkWatch and replace your AppImage with the same edition from this release. Make the replacement executable before launching it.
+
+**Source installation** — Quit LinkWatch, extract `iruixos-linkwatch-1.0.10.zip` and run `./install.sh` from the extracted folder.

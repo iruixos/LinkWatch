@@ -1,5 +1,6 @@
 """Offscreen checks of dashboard layout, appearance and interaction."""
 import os
+import re
 import tempfile
 import unittest
 from dataclasses import replace
@@ -154,7 +155,9 @@ class DashboardTests(unittest.TestCase):
         return dialog
 
     def ready_message(self, revision=1):
-        return {'type': 'ready', 'version': '1.0.10', 'revision': revision, 'id': 'a'*64}
+        prefix, patch_number = re.match(r'^(\d+\.\d+)\.(\d+)', app.VERSION).groups()
+        next_version = f'{prefix}.{int(patch_number) + 1}'
+        return {'type': 'ready', 'version': next_version, 'revision': revision, 'id': 'a'*64}
 
     def test_version_link_opens_all_update_controls_and_saves_opt_out(self):
         w = self.window
@@ -205,7 +208,8 @@ class DashboardTests(unittest.TestCase):
             dialog.check_updates.click()
             self.assertFalse(dialog.include_prereleases.isEnabled())
             send.assert_called_once_with(type='check', include_prereleases=True)
-            dialog.receive(dict(self.ready_message(), prerelease=True, version='1.0.10-rc.1'))
+            offer = self.ready_message()
+            dialog.receive(dict(offer, prerelease=True, version=offer['version'] + '-rc.1'))
             self.assertIn('Pre-release', dialog.title.text())
             self.assertTrue(dialog.install.isVisible())
             self.assertTrue(self.window.version_label.ready)
@@ -377,8 +381,9 @@ class DashboardTests(unittest.TestCase):
             self.assertTrue(link.ready)
             self.assertEqual(link.pulse.state(), running)
             self.assertEqual(link.pulse.loopCount(), -1)
-            self.assertIn('1.0.10 is ready', link.toolTip())
-            self.assertIn('1.0.10 is ready', link.accessibleDescription())
+            expected = self.ready_message()['version'] + ' is ready'
+            self.assertIn(expected, link.toolTip())
+            self.assertIn(expected, link.accessibleDescription())
             link.pulse.setCurrentTime(0)
             low = link.grab().toImage()
             link.pulse.setCurrentTime(link.pulse.duration() // 2)
@@ -829,6 +834,70 @@ class DashboardTests(unittest.TestCase):
                 self.assertEqual(w.store.revision, revision)
             restart.assert_not_called()
             stop.assert_not_called()
+
+    def test_live_theme_preview_rolls_back_on_cancel_and_write_failure(self):
+        w = self.window
+        baseline = w.banner.grab().toImage()
+        initial = w.settings
+        original = tuple(w.graph.samples)
+
+        def edit(dialog):
+            dialog.show()
+            self.qt.processEvents()
+            QTest.mouseClick(dialog.theme.button(2), Qt.MouseButton.LeftButton)
+            self.qt.processEvents()
+            self.assertEqual(w.settings, initial)
+            self.assertEqual(w.banner.theme, 'Aero')
+            self.assertEqual(w.colors, app.appearance('Aero', 'Pink'))
+            self.assertNotEqual(w.banner.grab().toImage(), baseline)
+            if cancel:
+                QTest.keyClick(dialog, Qt.Key.Key_Escape)
+            else:
+                dialog.validate()
+            return dialog.result()
+
+        with (patch.object(app, 'discover', return_value=self.adapters),
+              patch.object(app.SettingsDialog, 'exec', edit),
+              patch.object(app, 'save_preferences', side_effect=OSError('Unavailable')) as write,
+              patch.object(app.QMessageBox, 'warning') as warning,
+              patch.object(w, 'start_monitor') as restart, patch.object(w.journal, 'stop') as stop):
+            for cancel in (True, False):
+                w.open_preferences()
+                self.qt.processEvents()
+                self.assertEqual(w.settings, initial)
+                self.assertEqual(w.banner.grab().toImage(), baseline)
+                self.assertEqual(w.graph.plot.colors, w.colors)
+                self.assertEqual(tuple(w.graph.samples), original)
+                self.assertFalse(w.preferences_open)
+            restart.assert_not_called()
+            stop.assert_not_called()
+            write.assert_called_once()
+            warning.assert_called_once()
+
+    def test_each_header_uses_the_selected_palette_and_keeps_its_layout(self):
+        w = self.window
+        banner = w.banner
+        size = banner.size()
+        artwork = []
+        for theme, accent in (('Dark', 'Pink'), ('Dark', 'Coral'), ('Dark', 'Tangerine'),
+                              ('Retro Terminal', 'Pink'), ('Aero', 'Pink'), ('Vapourwave', 'Pink')):
+            with self.subTest(theme=theme, accent=accent):
+                w.apply_theme(theme, accent)
+                self.qt.processEvents()
+                self.assertEqual(banner.size(), size)
+                self.assertTrue(banner.wordmark.isValid() and banner.mark.isValid())
+                frame = banner.grab().toImage()
+                for fraction, ink in zip((0, .5, 1), w.colors.brand):
+                    sample = frame.pixelColor(round((frame.width()-1)*fraction), frame.height()-2)
+                    expected = app.QColor(ink)
+                    for actual, target in zip(sample.getRgb(), expected.getRgb()):
+                        self.assertLessEqual(abs(actual - target), 2)
+                # Check the scene itself, independent of the title and bottom rule.
+                self.assertNotIn(banner.scene.toImage(), artwork)
+                artwork.append(banner.scene.toImage())
+                before = banner.scene.cacheKey()
+                banner.grab()
+                self.assertEqual(banner.scene.cacheKey(), before)
 
     def test_traffic_layout_save_cancel_and_classification_gaps(self):
         w = self.window

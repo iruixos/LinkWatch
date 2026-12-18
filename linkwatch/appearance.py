@@ -53,7 +53,9 @@ def appearance(theme: str, accent: str) -> Palette:
     palette = _PALETTES[theme]
     if theme == 'Dark':
         ink, highlight = ACCENTS[accent]
-        return replace(palette, accent=ink, selected=highlight)
+        brand = {'Coral': ('#fb4a79', '#ff736c', '#ffac94'),
+                 'Tangerine': ('#ff923e', '#ffb450', '#ffdf86')}.get(accent, palette.brand)
+        return replace(palette, accent=ink, selected=highlight, brand=brand)
     return palette
 
 
@@ -155,3 +157,76 @@ _EXTRA_STYLES = {
         QTabBar::tab:selected { border-bottom-color: #56eee8; }
     """,
 }
+
+
+def preferences_style(theme: str, p: Palette, selection: str) -> str:
+    """DiskLens settings geometry, using the active LinkWatch colours."""
+    control = '#917d94' if theme == 'Dark' else p.border
+    secondary = '#cdc5cf' if theme == 'Dark' else p.muted
+    text = '#bdb2c2' if theme == 'Dark' else p.muted
+    start, mid, end = p.brand
+    return f"""
+    QDialog#settingsDialog, QFrame#settingsFooter, QWidget#settingsPage,
+    QScrollArea#settingsScroll, QStackedWidget#settingsPages {{ background: {p.bg}; }}
+    QDialog#settingsDialog QWidget {{ font-size: 14px; color: {p.fg}; }}
+    QDialog#settingsDialog QLabel, QDialog#settingsDialog QCheckBox,
+    QDialog#settingsDialog QDialogButtonBox {{ background: transparent; }}
+    QFrame#settingsRail {{ background: {p.panel}; border-right: 1px solid {p.border}; }}
+    QFrame#settingsFooter {{ border-top: 1px solid {p.border}; }}
+    QFrame#settingsCard {{ background: {p.panel}; border: 1px solid {p.border}; border-radius: 14px; }}
+    QListWidget#settingsSections {{ background: transparent; outline: none; border: none; }}
+    QListWidget#settingsSections::item {{ padding: 10px 8px; margin: 2px; border: 1px solid transparent;
+        border-radius: 8px; }}
+    QListWidget#settingsSections::item:hover {{ background: {p.card}; }}
+    QListWidget#settingsSections::item:selected {{ background: {selection}; color: {p.fg}; }}
+    QListWidget#settingsSections:focus::item:selected {{ border-color: {p.accent}; }}
+    QDialog#settingsDialog QLabel#settingsTitle {{ font-size: 22px; font-weight: 700; }}
+    QDialog#settingsDialog QLabel#settingsIntro {{ color: {secondary}; }}
+    QDialog#settingsDialog QLabel#settingsNote {{ font-size: 13px; color: {text}; }}
+    QDialog#settingsDialog QLabel#settingsRailTitle {{ font-size: 20px; font-weight: 700; }}
+    QDialog#settingsDialog QLabel#settingsHeading {{ font-size: 17px; font-weight: 700; }}
+    QDialog#settingsDialog QLabel#settingsCaption {{ font-weight: 700; }}
+    QDialog#settingsDialog QLabel#reviewNote {{ background: {selection}; color: {p.fg};
+        border: 1px solid {p.accent}; border-radius: 9px; padding: 8px 12px; font-size: 13px; }}
+    QDialog#settingsDialog QLabel#settingsStatus {{ color: {p.warn}; font-weight: 700; font-size: 13px; }}
+    QDialog#settingsDialog QCheckBox {{ font-weight: 700; spacing: 8px; }}
+    QDialog#settingsDialog QCheckBox:focus {{ color: {p.warn}; text-decoration: underline; }}
+    QDialog#settingsDialog QCheckBox:hover {{ color: {p.accent}; }}
+    QCheckBox::indicator {{ width: 16px; height: 16px; }}
+    QCheckBox::indicator:unchecked {{ border: 1px solid {text}; background: {p.panel}; border-radius: 4px; }}
+    QCheckBox::indicator:checked {{ border: 1px solid {p.accent}; background: {selection}; border-radius: 4px; }}
+    QDialog#settingsDialog QPushButton, QDialog#settingsDialog QComboBox,
+    QDialog#settingsDialog QSpinBox, QDialog#settingsDialog QLineEdit,
+    QDialog#settingsDialog QPlainTextEdit {{ background: {p.card}; border: 1px solid {control};
+        border-radius: 8px; padding: 8px 13px; min-height: 19px; color: {p.fg};
+        selection-background-color: {selection}; selection-color: {p.fg}; }}
+    QDialog#settingsDialog QComboBox {{ padding-right: 30px; }}
+    QDialog#settingsDialog QComboBox::drop-down {{ width: 0; border: none; }}
+    QDialog#settingsDialog QComboBox QAbstractItemView {{ color: {p.fg}; background: {p.card};
+        border: 1px solid {control}; selection-background-color: {selection}; selection-color: {p.fg}; }}
+    QDialog#settingsDialog QSpinBox {{ padding-right: 30px; }}
+    QSpinBox::up-button, QSpinBox::down-button {{ width: 26px; border: none; background: transparent; }}
+    QSpinBox::up-arrow, QSpinBox::down-arrow {{ image: none; width: 0; height: 0; }}
+    QSpinBox::up-button:hover, QSpinBox::down-button:hover {{ background: {selection}; }}
+    QDialog#settingsDialog QSpinBox QLineEdit {{ border: none; background: transparent; padding: 0; }}
+    QDialog#settingsDialog QLineEdit, QDialog#settingsDialog QPlainTextEdit {{
+        placeholder-text-color: {text}; }}
+    QDialog#settingsDialog QPlainTextEdit {{ font-size: 13px; background: {p.bg}; }}
+    QDialog#settingsDialog QPushButton {{ font-weight: 700; }}
+    QDialog#settingsDialog QPushButton#restoreDefaults {{ background: transparent; color: {secondary}; }}
+    QDialog#settingsDialog QPushButton:hover, QDialog#settingsDialog QComboBox:hover,
+    QDialog#settingsDialog QLineEdit:hover, QDialog#settingsDialog QSpinBox:hover,
+    QDialog#settingsDialog QPushButton#restoreDefaults:hover {{ border-color: {p.accent}; }}
+    QDialog#settingsDialog QPushButton:focus, QDialog#settingsDialog QComboBox:focus,
+    QDialog#settingsDialog QLineEdit:focus, QDialog#settingsDialog QSpinBox:focus,
+    QDialog#settingsDialog QPlainTextEdit:focus, QDialog#settingsDialog QPushButton#restoreDefaults:focus {{
+        border-color: {p.warn}; }}
+    QDialog#settingsDialog QPushButton:pressed {{ background: {selection}; }}
+    QDialog#settingsDialog QSpinBox:disabled, QDialog#settingsDialog QSpinBox:disabled QLineEdit,
+    QDialog#settingsDialog QCheckBox:disabled {{ color: {p.muted}; background: {p.panel}; }}
+    QDialog#settingsDialog QPushButton#saveSettings {{ color: {p.bg}; padding: 10px 17px;
+        border-color: transparent; background: qlineargradient(x1:0,y1:0,x2:1,y2:0,
+        stop:0 {start}, stop:.5 {mid}, stop:1 {end}); }}
+    QDialog#settingsDialog QPushButton#saveSettings:hover {{ background: {p.accent}; }}
+    QDialog#settingsDialog QPushButton#saveSettings:focus {{ border-color: {p.fg}; text-decoration: underline; }}
+    """

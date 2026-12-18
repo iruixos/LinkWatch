@@ -1,81 +1,76 @@
-"""Theme Control's brand lockup with application-specific artwork."""
+"""Responsive iruixos lockup with themed network artwork."""
 from pathlib import Path
 
-from PySide6.QtCore import QRectF, Qt
-from PySide6.QtGui import QColor, QFont, QFontInfo, QLinearGradient, QPainter
+from PySide6.QtCore import QRectF, QSize, Qt
+from PySide6.QtGui import QColor, QFont, QFontInfo, QPainter
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QWidget
 
 from .appearance import appearance
+from .header_art import banner_art, branded_svg, spectrum
 
 
 class BrandHeader(QWidget):
     def __init__(self, title, illustration, parent=None):
         super().__init__(parent)
-        assets = Path(__file__).parent
         self.title = title
-        self.mark = QSvgRenderer(str(assets / 'brand-cube.svg'), self)
-        self.wordmark = QSvgRenderer(str(assets / 'brand-wordmark.svg'), self)
-        self.illustration = QSvgRenderer(str(assets / illustration), self)
+        self.mark = QSvgRenderer(self)
+        self.wordmark = QSvgRenderer(self)
+        self.illustration = QSvgRenderer(str(Path(__file__).with_name(illustration)), self)
         self.title_family = QFontInfo(self.font()).family()
         self.set_appearance('Dark', appearance('Dark', 'Pink'))
         self.setAccessibleName(f'iruixos {title}')
         self.setFixedHeight(140)
 
     def fit_window_height(self, height):
-        # Keep the full composition on short displays while giving the dashboard room.
         self.setFixedHeight(max(88, min(162, round(88 + (height - 660) * .28))))
 
     def set_appearance(self, theme, palette):
+        self.theme = theme
+        self.colors = palette
         self.accent = QColor(palette.selected)
-        self.left_background = QColor(palette.bg)
-        self.mid_background = QColor('#171219' if theme == 'Dark' else palette.panel)
+        self.mark.load(branded_svg('brand-cube.svg', palette))
+        self.wordmark.load(branded_svg('brand-wordmark.svg', palette))
+        self.scene = None
         self.update()
 
     def paintEvent(self, _event):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
         w, h = self.width(), self.height() - 3
-        background = QLinearGradient(0, h, w, 0)
-        background.setColorAt(0, self.left_background)
-        background.setColorAt(.28, self.mid_background)
-        background.setColorAt(.76, QColor('#33202e'))
-        background.setColorAt(1, QColor('#432433'))
-        p.fillRect(self.rect(), background)
-
-        glow = QLinearGradient(w * .48, h, w, 0)
-        light = QColor(self.accent)
-        light.setAlpha(0)
-        glow.setColorAt(0, light)
-        light.setAlpha(35)
-        glow.setColorAt(1, light)
-        p.fillRect(self.rect(), glow)
-
-        if self.illustration.isValid():
-            art = self.illustration.viewBoxF()
-            scale = min((w - 220) / art.width(), h / art.height())
-            art_width, art_height = art.width() * scale, art.height() * scale
-            self.illustration.render(p, QRectF(w - art_width, (h - art_height) / 2,
-                                              art_width, art_height))
-
-        # Match the proportions and optical alignment of Theme Control's cube and lettering.
+        ratio = self.devicePixelRatioF()
+        size = QSize(w, h)
         scale = min(1., h / 128.)
         left = 25
-        title_font = QFont(self.title_family)
-        title_font.setWeight(QFont.Weight.Light)
-        title_font.setPixelSize(round(40 * scale))
-        p.setFont(title_font)
-        text_height = p.fontMetrics().height()
-        top = (h - 38 * scale - text_height) / 2
+        terminal = self.theme == 'Retro Terminal'
+        font = QFont('monospace' if terminal else self.title_family)
+        font.setWeight(QFont.Weight.Medium if terminal else QFont.Weight.Light)
+        font.setPixelSize(round(40 * scale))
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setFont(font)
+        metrics = p.fontMetrics()
+        title_width = metrics.horizontalAdvance(self.title)
+        reserved = left + max(144 * scale, title_width) + (32 if terminal else 10)
+        if (self.scene is None or self.scene.size() != size * ratio
+                or self.scene.devicePixelRatio() != ratio):
+            self.scene = banner_art(size, ratio, self.theme, self.colors, self.illustration, reserved)
+        p.drawPixmap(0, 0, self.scene)
+
+        top = (h - 38 * scale - metrics.height()) / 2
         self.mark.render(p, QRectF(left, top, 38 * scale, 38 * scale))
         self.wordmark.render(p, QRectF(left + 44 * scale, top + 3 * scale, 100 * scale, 29 * scale))
-        p.setPen(QColor('#f9f6fa'))
-        p.drawText(QRectF(left, top + 38 * scale, w - left, text_height),
-                   Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, self.title)
-
-        rule = QLinearGradient(0, 0, w, 0)
-        rule.setColorAt(0, QColor('#f527a5'))
-        rule.setColorAt(.5, QColor('#fb4a79'))
-        rule.setColorAt(1, QColor('#ff923e'))
-        p.fillRect(QRectF(0, h, w, 3), rule)
+        box = QRectF(left, top + 38 * scale, w - left, metrics.height())
+        flags = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+        if self.theme == 'Vapourwave':
+            for offset, color in ((-.85, self.colors.tx), (.85, self.colors.accent)):
+                p.setPen(QColor(color))
+                p.drawText(box.translated(offset, 0), flags, self.title)
+        elif self.theme == 'Aero':
+            p.setPen(QColor(self.colors.bg))
+            p.drawText(box.translated(0, 2), flags, self.title)
+        elif terminal:
+            p.fillRect(QRectF(left + title_width + 4, box.center().y() + 12 * scale,
+                              19 * scale, 3 * scale), self.accent)
+        p.setPen(QColor(self.colors.fg))
+        p.drawText(box, flags, self.title)
+        p.fillRect(QRectF(0, h, w, 3), spectrum(self.colors, w))
         p.end()

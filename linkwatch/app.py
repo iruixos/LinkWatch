@@ -22,21 +22,23 @@ from PySide6.QtGui import (QColor, QDesktopServices, QIcon, QPainter, QPalette, 
                            QPixmap, QPainterPath, QLinearGradient, QBrush, QKeySequence)
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
-    QGridLayout, QLabel, QPushButton, QComboBox, QLineEdit, QCheckBox, QDialog,
-    QDialogButtonBox, QFormLayout, QSpinBox, QFrame, QTableWidget, QTableWidgetItem,
+    QGridLayout, QLabel, QPushButton, QComboBox, QLineEdit, QDialog,
+    QFrame, QTableWidget, QTableWidgetItem,
     QHeaderView, QAbstractItemView, QPlainTextEdit, QSystemTrayIcon, QMenu,
     QMessageBox, QFileDialog, QScrollArea, QSizePolicy, QTabWidget)
 
-from .appearance import ACCENTS, THEME_NAMES, appearance, stylesheet
-from .startup import APP_ID, autostart_enabled, save_preferences
+from .appearance import appearance, stylesheet
+from .preferences import SettingsDialog
+from .startup import APP_ID, save_preferences
 from .traffic import TrafficClassifier
 from .trafficgraph import TrafficGraph
 from .brandcredit import BrandCredit, VersionButton
 from .brandheader import BrandHeader
+from .header_art import brand_icon
 from .updates import EXIT_UPDATE, UpdateDialog, parent_channel
 from .core import (APP, VERSION, Settings, Snapshot, Event, Store, LABELS,
     config_dir, state_dir, boot_id, snapshot, journal_event,
-    changes, rates, duration, local_time, export_csv, csv_text, valid_iface, sampled_uptime)
+    changes, rates, duration, local_time, export_csv, csv_text, sampled_uptime)
 from .hardware import collect, hardware_changes, Hardware, WATCH, FLOW, PRESSURE, module_alarms
 from .neighbors import collect_neighbors
 from .discovery import (discover, inventory_signature, startup_selection, bind_adapter,
@@ -314,235 +316,6 @@ class OutageChart(QWidget):
             p.setPen(QColor(self.colors.muted)); p.drawText(QRectF(12,h-18,w-24,16),Qt.AlignmentFlag.AlignLeft,f'{self.days*24}h ago')
             p.drawText(QRectF(12,h-18,w-24,16),Qt.AlignmentFlag.AlignRight,'Now')
         p.end()
-
-
-class SettingsDialog(QDialog):
-    def __init__(self, settings: Settings, parent, adapters, current_snapshot):
-        super().__init__(parent)
-        self.draft = settings
-        self.adapters = adapters
-        self.current_snapshot = current_snapshot
-        self.setWindowTitle('LinkWatch preferences')
-        self.setMinimumWidth(530)
-        outer = QVBoxLayout(self)
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.Shape.NoFrame)
-        body = QWidget()
-        layout = QVBoxLayout(body)
-        layout.setContentsMargins(0, 0, 0, 0)
-        scroll.setWidget(body)
-        outer.addWidget(scroll)
-        self.review_note = label('▼  Quick configuration check\nPlease double-check Monitored interface and Expected minimum speed, then select Save to confirm.')
-        self.review_note.setWordWrap(True)
-        self.review_note.setObjectName('reviewNote')
-        self.review_note.setVisible(needs_review(settings, adapters))
-        layout.addWidget(self.review_note)
-        form = QFormLayout()
-        self.form = form
-        self.iface = QComboBox()
-        for name in dict.fromkeys([settings.interface] + list(adapters)):
-            item = adapters.get(name)
-            self.iface.addItem(item.display(settings.aliases) if item else f'{name} (not present)', name)
-        self.iface.setCurrentIndex(self.iface.findData(settings.interface))
-        self.auto_select = QCheckBox('Select active interface using traffic at next launch')
-        self.auto_select.setChecked(settings.auto_select)
-        self.auto_speed = QCheckBox('Learn speed on first usable connection')
-        self.auto_speed.setChecked(settings.auto_speed)
-        self.alias = QLineEdit(settings.aliases.get(settings.adapter_id, ''))
-        self.alias.setMaxLength(100)
-        self.alias.setPlaceholderText('Optional custom friendly name')
-        self.speed = QSpinBox()
-        self.speed.setRange(0, 1000000)
-        self.speed.setSpecialValueText('Not set / disabled')
-        self.speed.setSuffix(' Mbps')
-        self.speed.setValue(settings.expected_speed)
-        self.speed.setEnabled(not settings.auto_speed)
-        self.use_speed = QPushButton('Use current link speed')
-        self.use_speed.clicked.connect(self.reset_speed)
-        self.speed_note = label('', 'muted')
-        self.speed_note.setWordWrap(True)
-        self.interval = QSpinBox()
-        self.interval.setRange(1, 60)
-        self.interval.setSuffix(' s')
-        self.interval.setValue(settings.interval)
-        self.traffic_view = QComboBox()
-        self.traffic_view.setAccessibleName('Live traffic view')
-        self.traffic_view.addItem('Overlay (combined graph)', 'overlay')
-        self.traffic_view.addItem('Separate tabs', 'tabs')
-        self.traffic_view.setCurrentIndex(self.traffic_view.findData(settings.traffic_view))
-        self.traffic_view.setToolTip('Local covers the adapter’s subnets and private or local-scope peers. '
-                                     'Internet covers other IP peers visible on this adapter. '
-                                     'Both use the optional traffic counter helper.')
-        self.theme = QComboBox()
-        self.theme.setAccessibleName('Theme')
-        self.theme.addItems(THEME_NAMES)
-        self.theme.setCurrentText(settings.theme)
-        self.accent = QComboBox()
-        self.accent.setAccessibleName('Accent')
-        self.accent.addItems(list(ACCENTS))
-        self.accent.setCurrentText(settings.accent)
-        self.autostart = QCheckBox('Start LinkWatch when I log in')
-        try:
-            self.login_enabled = autostart_enabled()
-            self.autostart.setChecked(self.login_enabled)
-        except OSError as exc:
-            self.login_enabled = None
-            self.autostart.setEnabled(False)
-            self.autostart.setText('Login setting unavailable')
-            self.autostart.setToolTip(str(exc))
-        self.startup_mode = QComboBox()
-        self.startup_mode.setAccessibleName('Main window on startup')
-        self.startup_mode.addItem('Open the main window', 'window')
-        self.startup_mode.addItem('Minimise to the system tray', 'tray')
-        self.startup_mode.addItem('Minimise only at login', 'login-tray')
-        self.startup_mode.setCurrentIndex(self.startup_mode.findData(settings.startup_mode))
-        self.startup_mode.setToolTip('Applies on the next launch. If there is no system tray, the main window opens.')
-        self.notify = QCheckBox('Show desktop notifications for anomalies and recovery')
-        self.notify.setChecked(settings.notifications)
-        self.drops = QCheckBox('Log RX/TX drop counter increases (can be noisy)')
-        self.drops.setChecked(settings.log_drops)
-        form.addRow('Monitored interface', self.iface)
-        form.addRow('', self.auto_select)
-        form.addRow('Friendly name', self.alias)
-        form.addRow('Expected minimum speed', self.speed)
-        form.addRow('', self.auto_speed)
-        form.addRow('', self.use_speed)
-        form.addRow('', self.speed_note)
-        form.addRow('Sampling interval', self.interval)
-        form.addRow('Live traffic view', self.traffic_view)
-        form.addRow('Theme', self.theme)
-        form.addRow('Accent', self.accent)
-        self.theme.currentTextChanged.connect(self.update_accent_row)
-        self.update_accent_row(self.theme.currentText())
-        layout.addLayout(form)
-        layout.addWidget(self.notify)
-        layout.addWidget(self.drops)
-        self.firewall = QCheckBox('Exclude routine UFW firewall messages (including existing history)')
-        self.firewall.setChecked(settings.exclude_firewall)
-        layout.addWidget(self.firewall)
-        self.exclusions = QPlainTextEdit()
-        self.exclusions.setPlaceholderText('Optional literal substrings, one per line')
-        self.exclusions.setPlainText('\n'.join(settings.journal_exclusions))
-        self.exclusions.setMaximumHeight(74)
-        layout.addWidget(label('Additional kernel INFO exclusions (never exclude link/driver anomalies)', 'muted'))
-        layout.addWidget(self.exclusions)
-        self.hw_interval = QSpinBox()
-        self.hw_interval.setRange(10,300)
-        self.hw_interval.setSuffix(' s')
-        self.hw_interval.setValue(settings.hardware_interval)
-        form.addRow('Hardware polling interval', self.hw_interval)
-        form.addRow('Startup', self.autostart)
-        form.addRow('Main window on startup', self.startup_mode)
-        note = label('Kernel events are followed continuously. Sampling controls live statistics and counter checks only.', 'muted')
-        note.setWordWrap(True)
-        layout.addWidget(note)
-        layout.addStretch()
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
-        buttons.accepted.connect(self.validate)
-        buttons.rejected.connect(self.reject)
-        outer.addWidget(buttons)
-        self.iface.currentIndexChanged.connect(self.change_adapter)
-        self.auto_speed.toggled.connect(self.change_speed_mode)
-        self.update_speed_note()
-
-        # Keep the actions in view on short screens. On taller displays the
-        # dialog can show the form at its natural size.
-        margins = outer.contentsMargins()
-        available = self.screen().availableGeometry()
-        self.resize(min(available.width() - 40, body.sizeHint().width() + margins.left() + margins.right()
-                        + scroll.verticalScrollBar().sizeHint().width()),
-                    min(available.height() - 64, body.sizeHint().height() + buttons.sizeHint().height()
-                        + margins.top() + margins.bottom() + outer.spacing()))
-
-    def update_accent_row(self, theme):
-        dark = theme == 'Dark'
-        self.form.setRowVisible(self.accent, dark)
-        self.accent.setEnabled(dark)
-
-    def selected_snapshot(self, name):
-        current = self.current_snapshot()
-        return current if name == current.interface else snapshot(name)
-
-    def remember_draft(self):
-        aliases = dict(self.draft.aliases)
-        value = self.alias.text().strip()
-        if value:
-            aliases[self.draft.adapter_id] = value
-        else:
-            aliases.pop(self.draft.adapter_id, None)
-        self.draft = replace(self.draft, expected_speed=self.speed.value(), auto_speed=self.auto_speed.isChecked(), aliases=aliases)
-
-    def change_adapter(self, *_):
-        self.remember_draft()
-        name = self.iface.currentData()
-        if not name:
-            return
-        adapter = self.adapters.get(name)
-        current = self.current_snapshot()
-        # The monitor obtains the preferred Wi-Fi TX rate asynchronously.
-        sample = current if current.interface == name else (
-            None if adapter and adapter.wireless else snapshot(name))
-        self.draft = bind_adapter(self.draft, name, self.adapters, sample)
-        self.auto_speed.blockSignals(True)
-        self.auto_speed.setChecked(self.draft.auto_speed)
-        self.auto_speed.blockSignals(False)
-        self.speed.setValue(self.draft.expected_speed)
-        self.speed.setEnabled(not self.draft.auto_speed)
-        self.alias.setText(self.draft.aliases.get(self.draft.adapter_id, ''))
-        self.update_speed_note()
-
-    def change_speed_mode(self, enabled):
-        self.speed.setEnabled(not enabled)
-        if enabled and not self.speed.value():
-            self.reset_speed()
-        self.update_speed_note()
-
-    def reset_speed(self):
-        s = self.selected_snapshot(self.iface.currentData())
-        if s.state == 'UP' and s.speed:
-            self.speed.setValue(s.speed)
-        elif self.auto_speed.isChecked():
-            self.speed.setValue(0)
-        else:
-            QMessageBox.information(self, APP, 'No current link speed is available. Connect the adapter or enter a manual threshold.')
-        self.update_speed_note()
-
-    def update_speed_note(self):
-        item = self.adapters.get(self.iface.currentData())
-        self.speed_note.setText(('Wi-Fi rates vary: automatic speed is a reference, not an alarm threshold. Use manual mode for speed warnings.' if item and item.wireless else 'Automatic mode learns once and retains the baseline through outages. Use current link speed to deliberately re-learn it.') if self.auto_speed.isChecked() else 'Manual minimum: 0 disables speed warnings. For Wi-Fi, set a conservative minimum.')
-
-    def validate(self):
-        if not valid_iface(self.iface.currentData() or ''):
-            QMessageBox.warning(self, APP, 'Enter a valid Linux interface name.')
-            return
-        terms = self.exclusion_terms()
-        if len(terms) > 50 or any(len(x)>200 for x in terms):
-            QMessageBox.warning(self, APP, 'Use up to 50 exclusion lines, each no longer than 200 characters.')
-            return
-        self.accept()
-
-    def exclusion_terms(self):
-        return tuple(dict.fromkeys(x.strip() for x in self.exclusions.toPlainText().splitlines() if x.strip()))
-
-    def login_change(self):
-        enabled = self.autostart.isChecked()
-        # Older installer entries hard-coded --minimized. Replace them when
-        # the user changes the startup mode, even if login stays enabled.
-        mode_changed = self.startup_mode.currentData() != self.draft.startup_mode
-        if self.login_enabled is not None and (enabled != self.login_enabled or (enabled and mode_changed)):
-            return enabled
-        return None
-
-    def settings(self):
-        self.remember_draft()
-        return replace(self.draft, interval=self.interval.value(), theme=self.theme.currentText(),
-                       accent=self.accent.currentText(), traffic_view=self.traffic_view.currentData(),
-                       startup_mode=self.startup_mode.currentData(),
-                       notifications=self.notify.isChecked(), log_drops=self.drops.isChecked(),
-                       exclude_firewall=self.firewall.isChecked(), journal_exclusions=self.exclusion_terms(),
-                       hardware_interval=self.hw_interval.value(), auto_select=self.auto_select.isChecked(),
-                       reviewed_inventory=inventory_signature(self.adapters), reviewed_adapter=self.draft.adapter_id)
 
 
 class MainWindow(QMainWindow):
@@ -1050,9 +823,10 @@ class MainWindow(QMainWindow):
         self.tray.messageClicked.connect(self.show_window)
         self.tray.show()
 
-    def apply_theme(self):
-        theme = self.settings.theme
-        self.colors = appearance(theme, self.settings.accent)
+    def apply_theme(self, theme=None, accent=None):
+        # Preview a preference without changing the monitor's saved settings.
+        theme = theme or self.settings.theme
+        self.colors = appearance(theme, accent or self.settings.accent)
         app = QApplication.instance()
         colors = self.colors
         # Qt uses its native palette for check marks, arrows and popup selections.
@@ -1069,7 +843,7 @@ class MainWindow(QMainWindow):
             native.setColor(key, QColor(value))
         app.setPalette(native)
         app.setStyleSheet(stylesheet(theme, colors))
-        self.setWindowIcon(icon_for(self.colors.accent))
+        self.setWindowIcon(brand_icon(self.colors))
         self.version_label.set_appearance(self.colors)
         self.banner.set_appearance(theme, self.colors)
         self.brand_credit.set_appearance(self.colors)
@@ -1468,44 +1242,54 @@ class MainWindow(QMainWindow):
         self.inventory_at = 0.0
         self.check_inventory()
         self.update_review()
-        dialog = SettingsDialog(self.settings, self, dict(self.adapters), lambda: self.current)
         try:
-            new = dialog.settings() if dialog.exec() == QDialog.DialogCode.Accepted else None
-            login_change = dialog.login_change() if new is not None else None
-        finally:
-            dialog.deleteLater()
-            self.preferences_open = False
-        if new is not None:
-            # Keep edits with the device the user saw. Another NIC may now
-            # occupy the same name and already have its own learned threshold.
-            self.inventory_at = 0.0
-            self.check_inventory()
-            identity = adapter_identity(new, new.interface, self.adapters)
-            if identity != new.adapter_id:
-                if identity == self.settings.adapter_id:
-                    profiles = {**new.speed_profiles, identity: (self.settings.expected_speed, self.settings.auto_speed)}
-                    new = replace(new, speed_profiles=profiles)
-                new = bind_adapter(new, new.interface, self.adapters)
+            dialog = SettingsDialog(self.settings, self, dict(self.adapters), lambda: self.current)
+            dialog.theme_preview.connect(self.apply_theme)
             try:
-                save_preferences(self.settings, new, login_change)
-            except (OSError, ValueError) as exc:
-                QMessageBox.warning(self, APP, f'Could not save preferences: {exc}')
-                self.update_review()
-                return
-            if new != self.settings:
-                old = self.settings
-                self.settings = new
-                if (new.theme, new.accent) != (old.theme, old.accent):
-                    self.apply_theme()
-                if new.traffic_view != old.traffic_view:
-                    self.graph.set_mode(new.traffic_view)
-                self.adapter_title.setText(self.friendly_name())
-                if (new.interface, new.adapter_id, new.interval, new.expected_speed, new.auto_speed, new.log_drops, new.exclude_firewall, new.journal_exclusions, new.hardware_interval) != (old.interface, old.adapter_id, old.interval, old.expected_speed, old.auto_speed, old.log_drops, old.exclude_firewall, old.journal_exclusions, old.hardware_interval):
-                    self.journal.stop()
-                    self._journal_warned = False
-                    self.start_monitor()
+                if dialog.exec() != QDialog.DialogCode.Accepted:
+                    return
+                new = dialog.settings()
+                login_change = dialog.login_change()
+            finally:
+                dialog.deleteLater()
+            self._save_editor_settings(new, login_change)
+        finally:
+            self.preferences_open = False
+            # Cancel, window close and failed writes all roll back the preview.
+            if self.colors != appearance(self.settings.theme, self.settings.accent):
+                self.apply_theme()
                 self.refresh()
-        self.update_review()
+            self.update_review()
+
+    def _save_editor_settings(self, new, login_change):
+        # Keep edits with the device the user saw. Another NIC may now
+        # occupy the same name and already have its own learned threshold.
+        self.inventory_at = 0.0
+        self.check_inventory()
+        identity = adapter_identity(new, new.interface, self.adapters)
+        if identity != new.adapter_id:
+            if identity == self.settings.adapter_id:
+                profiles = {**new.speed_profiles, identity: (self.settings.expected_speed, self.settings.auto_speed)}
+                new = replace(new, speed_profiles=profiles)
+            new = bind_adapter(new, new.interface, self.adapters)
+        try:
+            save_preferences(self.settings, new, login_change)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, APP, f'Could not save preferences: {exc}')
+            return
+        if new != self.settings:
+            old = self.settings
+            self.settings = new
+            if new.traffic_view != old.traffic_view:
+                self.graph.set_mode(new.traffic_view)
+            self.adapter_title.setText(self.friendly_name())
+            monitor_fields = ('interface', 'adapter_id', 'interval', 'expected_speed', 'auto_speed',
+                              'log_drops', 'exclude_firewall', 'journal_exclusions', 'hardware_interval')
+            if any(getattr(new, field) != getattr(old, field) for field in monitor_fields):
+                self.journal.stop()
+                self._journal_warned = False
+                self.start_monitor()
+            self.refresh()
 
     def tray_clicked(self, reason):
         if reason in (QSystemTrayIcon.ActivationReason.Trigger, QSystemTrayIcon.ActivationReason.DoubleClick):
