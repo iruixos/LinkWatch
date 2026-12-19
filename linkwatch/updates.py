@@ -329,6 +329,7 @@ class UpdateDialog(QDialog):
         self.restart = False
         self.pending = ''
         self.selection = None
+        self.leave_previews = False
         self.loading_versions = False
         self.buffer = b''
         self.auto = QTimer(self)
@@ -554,6 +555,12 @@ class UpdateDialog(QDialog):
         except OSError:
             self.disconnect_parent()
 
+    def restore_channel_on_failure(self):
+        # A failed recheck or lost connection can interrupt an approved restart.
+        if self.state == 'installing' and self.leave_previews:
+            self.save_setting('include_prereleases', True)
+            self.load_controls()
+
     def disconnect_parent(self):
         self.auto.stop()
         self.periodic.stop()
@@ -566,6 +573,7 @@ class UpdateDialog(QDialog):
             self.channel = None
         self.supported = False
         if not self.restart and not self.owner.allow_close:
+            self.restore_channel_on_failure()
             self.show_status('error', 'Updates unavailable', ERRORS['manual'])
 
     def read_messages(self, *_):
@@ -709,7 +717,7 @@ class UpdateDialog(QDialog):
             return
         # A stable return should not offer the beta again after relaunch.
         # Browsing, downloading and choosing Later leave the channel untouched.
-        if self.selection and not self.selection['prerelease'] and self.owner.settings.include_prereleases:
+        if self.leave_previews:
             if not self.save_setting('include_prereleases', False):
                 return
             self.load_controls()
@@ -767,10 +775,15 @@ class UpdateDialog(QDialog):
             if self.selection:
                 action = 'Downgrade' if msg['downgrade'] else 'Switch'
                 detail = f'{action} from {VERSION} to {display_version(msg)} on restart.'
-                if not early and SIDE_BETA:
-                    detail += ' Stable uses the regular profile. Close any running stable copy first.'
-                elif not early and self.owner.settings.include_prereleases:
-                    detail += '\nPre-releases will be turned off.'
+            # A normal stable-to-stable update preserves an explicit opt-in.
+            # Every ready offer replaces the previous decision, even after Later.
+            self.leave_previews = (not early and self.owner.settings.include_prereleases
+                                   and (IS_BETA or self.selection is not None))
+            if not early and SIDE_BETA:
+                detail += '\nStable uses the regular profile. Close any running stable copy first.'
+            if self.leave_previews:
+                detail += ('\nPre-releases will be turned off for the beta profile.' if SIDE_BETA
+                           else '\nPre-releases will be turned off.')
             self.show_status('ready', title, detail, announce=True)
         elif kind == 'current':
             message = f'LinkWatch {VERSION} is current.'
@@ -779,6 +792,7 @@ class UpdateDialog(QDialog):
             self.show_status('current', 'Up to date', message)
             self.schedule_next()
         elif kind == 'error':
+            self.restore_channel_on_failure()
             self.selection = None
             self.pending = ''
             detail = ERRORS.get(msg.get('code'), 'The update could not be verified. Your copy is unchanged.')

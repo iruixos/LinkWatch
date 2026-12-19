@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.0-beta.3 · December 18, 2026
+
+When a regular update takes you from a beta to a stable release, **Restart & install** now turns off **Include pre-releases** for this profile. You can opt back in for the next beta cycle.
+
+Automatic and manual checks follow the same rule. **Later** keeps your current choice, as do updates between betas. The automatic check schedule stays the same.
+
 ## 1.1.0-beta.2 · December 18, 2026
 
 Open **Network activity → Applications** for live TCP receive and acknowledged-send rates across all interfaces. Expand an application to see its processes and sockets. A dash means no measurement is available. UDP and QUIC rates are unavailable.

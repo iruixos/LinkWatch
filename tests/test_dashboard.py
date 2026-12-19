@@ -694,6 +694,62 @@ class DashboardTests(unittest.TestCase):
             dialog.dismiss.click()
             self.assertEqual(geometry(), fixed)
 
+    def test_beta_final_after_later_leaves_previews_only_on_approval(self):
+        dialog = self.start_updates()
+        with (patch.dict(os.environ, XDG_CONFIG_HOME=str(self.profile)), patch.object(dialog, 'send') as send,
+              patch.object(updates, 'IS_BETA', True), patch.object(updates, 'SIDE_BETA', False)):
+            dialog.include_prereleases.click()
+            dialog.startup_check()
+            item = dict(self.ready_message(), version='1.1.0', prerelease=False)
+            dialog.receive(item)
+            self.assertIn('Pre-releases will be turned off', dialog.description.text())
+            dialog.dismiss.click()
+            self.assertTrue(Settings.load().include_prereleases)
+            dialog.present()
+            with patch.object(Settings, 'save', side_effect=OSError):
+                dialog.install.click()
+                self.assertEqual(dialog.state, 'ready')
+                self.assertEqual(send.call_count, 1)
+            dialog.install.click()
+            send.assert_called_with(type='install', id=item['id'], visible=True)
+            self.assertFalse(Settings.load().include_prereleases)
+            self.assertTrue(Settings.load().automatic_updates)
+            dialog.receive(dict(type='error', code='changed'))
+            self.assertTrue(Settings.load().include_prereleases)
+            self.assertTrue(dialog.include_prereleases.isChecked())
+            dialog.check_updates.click()
+            dialog.receive(item)
+            dialog.install.click()
+            self.assertFalse(Settings.load().include_prereleases)
+
+    def test_beta_restart_disconnect_restores_channel(self):
+        dialog = self.start_updates()
+        with (patch.dict(os.environ, XDG_CONFIG_HOME=str(self.profile)), patch.object(dialog, 'send'),
+              patch.object(updates, 'IS_BETA', True), patch.object(updates, 'SIDE_BETA', True)):
+            dialog.present()
+            dialog.include_prereleases.click()
+            dialog.check_updates.click()
+            dialog.receive(dict(self.ready_message(), prerelease=False))
+            self.assertIn('regular profile', dialog.description.text())
+            dialog.install.click()
+            self.assertFalse(Settings.load().include_prereleases)
+            dialog.disconnect_parent()
+            self.assertTrue(Settings.load().include_prereleases)
+
+    def test_ordinary_updates_within_channel_preserve_opt_in(self):
+        dialog = self.start_updates()
+        with (patch.dict(os.environ, XDG_CONFIG_HOME=str(self.profile)), patch.object(dialog, 'send')):
+            dialog.present()
+            dialog.include_prereleases.click()
+            for beta in (True, False):
+                with patch.object(updates, 'IS_BETA', beta), patch.object(updates, 'SIDE_BETA', False):
+                    dialog.check_updates.click()
+                    dialog.receive(dict(self.ready_message(), prerelease=beta))
+                    dialog.install.click()
+                    self.assertEqual(dialog.state, 'installing')
+                    self.assertTrue(Settings.load().include_prereleases)
+                    dialog.receive(dict(type='error', code='changed'))
+
     def test_ready_later_and_matching_exit(self):
         w = self.window
         dialog = self.start_updates()
