@@ -173,10 +173,14 @@ class DashboardTests(unittest.TestCase):
             self.qt.processEvents()
             self.assertIs(self.qt.activeModalWidget(), dialog)
             self.assertTrue(dialog.automatic_updates.isChecked())
+            send.assert_called_once_with(type='check', include_prereleases=False)
             dialog.automatic_updates.click()
             self.assertFalse(dialog.auto.isActive())
             self.assertFalse(Settings.load().automatic_updates)
             self.assertFalse(w.settings.automatic_updates)
+            dialog.receive({'type': 'error', 'code': 'offline'})
+            self.assertFalse(dialog.periodic.isActive())
+            send.reset_mock()
             dialog.startup_check()
             send.assert_not_called()
             dialog.check_updates.click()
@@ -253,10 +257,10 @@ class DashboardTests(unittest.TestCase):
             picker = dialog.picker
             self.assertEqual(picker.versions.currentData(), stable)
             self.assertIn('Latest stable', picker.versions.currentText())
-            picker.versions.setCurrentIndex(1)
+            QTest.keyClick(picker.versions, Qt.Key.Key_Down)
             self.assertIn('Pre-release', picker.versions.currentText())
             self.assertIn('may be less stable', picker.detail.text())
-            picker.versions.setCurrentIndex(0)
+            QTest.keyClick(picker.versions, Qt.Key.Key_Up)
             self.assertIn('turns off pre-releases', picker.detail.text())
             self.assertEqual(send.call_count, 1)
             picker.prepare.click()
@@ -324,6 +328,40 @@ class DashboardTests(unittest.TestCase):
             self.assertTrue(dialog.auto.isActive())
             self.assertFalse(dialog.selection or dialog.pending)
 
+    def test_version_picker_groups_and_dates_are_display_only(self):
+        dialog = self.start_updates()
+        dialog.present()
+        picker = dialog.picker
+        combo = picker.versions
+        stable = self.version_option()
+        beta = self.version_option(id='c'*64, version='1.1.0-beta.3', latest=False, prerelease=True)
+        with patch.dict(os.environ, XDG_CONFIG_HOME=str(self.profile)), patch.object(dialog, 'send') as send:
+            dialog.include_prereleases.click()
+            dialog.choose_version.click()
+            dialog.receive(dict(type='versions', items=[dict(beta, published_at='bad'),
+                                dict(stable, published_at='2026-12-18T00:13:27Z')]))
+            self.assertEqual(picker.count.text(), '2 verified')
+            self.assertEqual(combo.count(), 4)
+            for row, text in ((0, 'Stable releases'), (2, 'Pre-releases')):
+                self.assertEqual(combo.itemText(row), text)
+                self.assertFalse(combo.model().index(row, 0).flags() & Qt.ItemFlag.ItemIsSelectable)
+                self.assertIsNone(combo.itemData(row))
+            self.assertEqual(combo.currentData(), stable)
+            self.assertIn('Dec 2026', combo.currentText())
+            self.assertIn('(local time)', combo.toolTip())
+            self.assertFalse(combo.itemIcon(1).isNull() or combo.itemIcon(3).isNull())
+            QTest.keyClick(combo, Qt.Key.Key_Down)
+            self.assertEqual(combo.currentData(), beta)
+            self.assertIn('Date unavailable', combo.currentText())
+            picker.refresh.click()
+            dialog.receive(dict(type='versions', items=[stable, dict(beta, published_at='2026-12-18T12:00:00Z')]))
+            self.assertEqual(combo.currentData(), beta)
+            self.assertIn('Dec 2026', combo.currentText())
+            picker.prepare.click()
+            send.assert_called_with(type='select', id=beta['id'])
+            dialog.receive(dict(beta, type='ready', selected=True))
+            self.assertEqual(dialog.state, 'ready')
+
     def test_picker_cancel_and_stale_list_preserve_ready_update(self):
         dialog = self.start_updates()
         dialog.present()
@@ -365,7 +403,9 @@ class DashboardTests(unittest.TestCase):
             dialog.choose_version.click()
             dialog.receive(dict(type='versions', items=[early]))
             dialog.picker.prepare.click()
-            dialog.receive(dict(type='progress', received=20, total=100))
+            dialog.receive(dict(early, type='progress', received=20, total=100))
+            self.assertIn(early['version'], self.window.version_label.text())
+            dialog.receive(dict(early, type='progress', received=100, total=100))
             dialog.receive(dict(early, type='ready', selected=True))
             self.assertEqual(dialog.title.text(), 'Pre-release 1.1.0-beta.2 is ready')
             dialog.dismiss.click()
@@ -458,7 +498,7 @@ class DashboardTests(unittest.TestCase):
         interval = dialog.update_interval
         self.assertEqual([interval.itemData(i) for i in range(interval.count())], [0, 1, 6, 12, 24])
         self.assertEqual(interval.currentData(), 6)
-        self.assertEqual(dialog.auto.interval(), 3000)
+        self.assertEqual(dialog.auto.interval(), 0)
         self.assertFalse(dialog.periodic.isActive())
         with patch.dict(os.environ, XDG_CONFIG_HOME=str(self.profile)), patch.object(dialog, 'send') as send:
             interval.setCurrentIndex(interval.findData(0))
@@ -497,6 +537,114 @@ class DashboardTests(unittest.TestCase):
             self.assertFalse(dialog.periodic.isActive())
             self.assertEqual(send.call_count, 2)
 
+    def test_retry_backoff_exhaustion_and_recovery(self):
+        dialog = self.start_updates()
+        regular = 6 * 3_600_000
+        with patch.object(dialog, 'send') as send:
+            self.qt.processEvents()
+            send.assert_called_once_with(type='check', include_prereleases=False)
+            for minutes in (1, 5, 15, 360, 1):
+                self.assertEqual(dialog.state, 'checking')
+                dialog.receive(dict(type='error', code='offline'))
+                self.assertTrue(dialog.periodic.isActive())
+                self.assertEqual(dialog.periodic.interval(), minutes * 60_000)
+                self.assertEqual('retry automatically' in dialog.description.text(), minutes != 360)
+                self.assertFalse(dialog.isVisible() or dialog.notice_pending)
+                dialog.periodic_check()
+            dialog.receive(dict(type='current'))
+            self.assertEqual(dialog.periodic.interval(), regular)
+            for code in ('limited', 'signature', 'expired', 'missing', 'offline'):
+                dialog.periodic_check()
+                dialog.receive(dict(type='error', code=code))
+                self.assertEqual(dialog.periodic.interval(), 60_000 if code == 'offline' else regular)
+            dialog.check()
+            dialog.receive(dict(type='error', code='offline'))
+            self.assertEqual(dialog.periodic.interval(), regular)
+            self.assertNotIn('retry automatically', dialog.description.text())
+
+    def test_cancel_retries_and_keep_one_shot_checks_one_shot(self):
+        dialog = self.start_updates()
+        with patch.dict(os.environ, XDG_CONFIG_HOME=str(self.profile)), patch.object(dialog, 'send'):
+            dialog.startup_check()
+            dialog.receive(dict(type='error', code='offline'))
+            dialog.present()
+            dialog.update_interval.setCurrentIndex(dialog.update_interval.findData(0))
+            self.assertFalse(dialog.periodic.isActive())
+            self.assertNotIn('retry automatically', dialog.description.text())
+            dialog.save_channel(False)
+            dialog.startup_check()
+            dialog.receive(dict(type='error', code='offline'))
+            self.assertFalse(dialog.periodic.isActive())
+            dialog.update_interval.setCurrentIndex(dialog.update_interval.findData(1))
+            self.assertEqual(dialog.periodic.interval(), 3_600_000)
+            dialog.choose_version.click()
+            dialog.receive(dict(type='versions', items=[self.version_option()]))
+            dialog.picker.prepare.click()
+            dialog.receive(dict(type='error', code='offline'))
+            self.assertEqual(dialog.periodic.interval(), 3_600_000)
+            self.assertIsNone(dialog.selection)
+            dialog.periodic_check()
+            dialog.receive(dict(type='error', code='offline'))
+            dialog.automatic_updates.click()
+            self.assertFalse(dialog.periodic.isActive())
+            self.assertNotIn('retry automatically', dialog.description.text())
+
+    def test_download_footer_click_through_and_validation(self):
+        w = self.window
+        dialog = self.start_updates()
+        ready = self.ready_message(revision=2)
+        start = dict(ready, type='progress', received=0, total=1000)
+        button = w.version_label
+        original = button.text()
+        with patch.object(dialog, 'send') as send:
+            dialog.startup_check()
+            dialog.receive(start)
+            self.assertIn('downloading… (0%)', button.text())
+            width = button.sizeHint().width()
+            dialog.receive(dict(start, received=299))
+            self.assertEqual(button.text(), f"LinkWatch {ready['version']} r2 downloading… (29%)")
+            self.assertIn(button.text(), button.accessibleName())
+            self.assertFalse(button.ready or dialog.isVisible())
+            button.click()
+            self.assertIs(self.qt.activeModalWidget(), dialog)
+            self.assertEqual(dialog.progress.value(), 29)
+            dialog.dismiss.click()
+            send.assert_called_once()
+            for change in (dict(id='b'*64), dict(version='3.1.0'), dict(revision=1), dict(total=2000),
+                           dict(received=298), dict(received=1001), dict(total=True), dict(received=True)):
+                with self.subTest(change=change), self.assertRaises(ValueError):
+                    dialog.receive(start | {'received': 300} | change)
+            with self.assertRaises(ValueError):
+                dialog.receive(ready)
+            dialog.receive(dict(start, received=1000))
+            self.assertIn('verifying… (100%)', button.text())
+            self.assertFalse(button.ready)
+            self.assertEqual(button.sizeHint().width(), width)
+            with self.assertRaises(ValueError):
+                dialog.receive(dict(ready, id='c'*64))
+            dialog.receive(ready)
+            self.assertEqual(button.text(), original)
+            self.assertTrue(button.ready)
+            self.assertIn(ready['version'], button.accessibleDescription())
+
+    def test_interrupted_download_clears_footer_and_stays_quiet(self):
+        dialog = self.start_updates()
+        button = self.window.version_label
+        progress = dict(self.ready_message(), type='progress', received=1, total=8)
+        with patch.object(dialog, 'send'):
+            dialog.startup_check()
+            dialog.receive(progress)
+            dialog.receive(dict(type='error', code='offline'))
+            self.assertFalse(dialog.isVisible() or button.ready)
+            self.assertIn('interrupted', dialog.description.text())
+            self.assertEqual(dialog.periodic.interval(), 60_000)
+            self.assertEqual(button.text(), f'LinkWatch {app.VERSION}')
+            dialog.periodic_check()
+            dialog.receive(dict(progress, id='b'*64))
+            dialog.disconnect_parent()
+            self.assertFalse(dialog.periodic.isActive() or button.ready)
+            self.assertEqual(button.text(), f'LinkWatch {app.VERSION}')
+
     def test_scheduled_checks_in_tray_retry_after_failure_and_never_overlap(self):
         w = self.window
         w.hide()
@@ -517,13 +665,14 @@ class DashboardTests(unittest.TestCase):
             dialog.receive({'type': 'error', 'code': 'offline'})
             self.assertFalse(w.isVisible() or dialog.isVisible() or dialog.notice_pending)
             self.assertTrue(dialog.periodic.isActive())
-            self.assertEqual(dialog.periodic.interval(), 6 * 3_600_000)
+            self.assertEqual(dialog.periodic.interval(), 60_000)
             dialog.periodic.start(0)
             self.qt.processEvents()
-            dialog.receive({'type': 'progress', 'received': 4, 'total': 8})
+            dialog.receive(dict(self.ready_message(), type='progress', received=4, total=8))
             self.assertFalse(w.version_label.ready)
             dialog.periodic_check()
             self.assertEqual(send.call_count, 3)
+            dialog.receive(dict(self.ready_message(), type='progress', received=8, total=8))
             dialog.receive(self.ready_message())
             self.assertTrue(w.version_label.ready and dialog.notice_pending)
             self.assertFalse(w.isVisible() or dialog.isVisible() or dialog.periodic.isActive())
@@ -656,7 +805,7 @@ class DashboardTests(unittest.TestCase):
             return (w.size(), area.viewport().size(), area.verticalScrollBar().maximum(),
                     area.verticalScrollBar().value(), w.banner.geometry(), w.prefs.geometry(),
                     w.metrics['link'][0].parentWidget().geometry(), w.tabs.geometry(),
-                    w.table.viewport().size(), w.version_label.geometry())
+                    w.table.viewport().size(), w.version_label.pos(), w.version_label.height())
 
         self.assertTrue(dialog.isWindow() and dialog.isModal())
         self.assertFalse(area.isAncestorOf(dialog))
@@ -665,7 +814,7 @@ class DashboardTests(unittest.TestCase):
             self.assertTrue(dialog.isAncestorOf(widget))
         with patch.object(dialog, 'send'):
             dialog.startup_check()
-            dialog.receive({'type': 'progress', 'received': 4, 'total': 8})
+            dialog.receive(dict(self.ready_message(), type='progress', received=4, total=8))
             self.assertFalse(dialog.isVisible())
             for theme in ('Dark', 'Retro Terminal', 'Aero', 'Vapourwave'):
                 w.settings = replace(w.settings, theme=theme)
@@ -688,6 +837,7 @@ class DashboardTests(unittest.TestCase):
                         self.assertEqual(dialog.progress.value(), 50)
                         dialog.dismiss.click()
                         self.assertEqual(geometry(), fixed)
+            dialog.receive(dict(self.ready_message(), type='progress', received=8, total=8))
             dialog.receive(self.ready_message())
             self.assertEqual(geometry(), fixed)
             self.assertIs(self.qt.activeModalWidget(), dialog)

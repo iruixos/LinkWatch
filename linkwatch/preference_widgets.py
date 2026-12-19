@@ -23,10 +23,12 @@ _SYMBOLS = {
               'M8 8h8m-8 4h8m-8 4h5',
     'Startup': 'M12 2v10 M6 5a9 9 0 1 0 12 0',
     'About': 'M12 2a10 10 0 1 0 0 20 10 10 0 1 0 0-20 M12 11v6m0-10v.3',
+    'Stable': 'M12 2 3.5 5.5v6C3.5 17 8 20 12 22c4-2 8.5-5 8.5-10.5v-6Z M8 12l2.5 2.5L16 9',
+    'Preview': 'M12 2 2 7l10 5 10-5Z M2 12l10 5 10-5 M2 17l10 5 10-5',
 }
 
 
-def section_icon(name, ink):
+def section_icon(name, ink, *, selected_ink=None):
     svg = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">'
            f'<path fill="none" stroke="{ink}" stroke-width="1.9" stroke-linecap="round" '
            f'stroke-linejoin="round" d="{_SYMBOLS[name]}"/></svg>')
@@ -39,8 +41,13 @@ def section_icon(name, ink):
         art.render(painter)
         painter.end()
         pix.setDevicePixelRatio(scale)
-        for mode in (QIcon.Mode.Normal, QIcon.Mode.Selected):
-            icon.addPixmap(pix, mode)
+        icon.addPixmap(pix, QIcon.Mode.Normal)
+        if selected_ink:
+            painter = QPainter(pix)
+            painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceIn)
+            painter.fillRect(pix.rect(), QColor(selected_ink))
+            painter.end()
+        icon.addPixmap(pix, QIcon.Mode.Selected)
     return icon
 
 

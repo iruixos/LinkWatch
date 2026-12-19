@@ -50,13 +50,20 @@ class FixtureConnection:
             print(self.host, path, file=log)
 
     def getresponse(self):
+        if (Path.home() / 'offline').exists():
+            raise OSError('Pilot network disconnected')
         name = self.path.split('/')[-1]
         stable = Path.home() / 'release'
         preview = Path.home() / 'preview'
         # The feed and Latest routes are independent of the signed labels.
         root = '/iruixos/LinkWatch/releases'
         content, location = None, None
-        if self.host == 'github.com':
+        if self.host == 'api.github.com':
+            assert self.path == '/repos/iruixos/LinkWatch/releases?per_page=30'
+            content = json.dumps([dict(tag_name=(folder / 'github-tag').read_text(),
+                                       published_at='2026-12-18T12:00:00Z')
+                                  for folder in (stable, preview) if folder.exists()]).encode()
+        elif self.host == 'github.com':
             if self.path == root + '.atom':
                 content = (b'<truncated' if (Path.home() / 'broken-feed').exists()
                            else (Path.home() / 'releases.atom').read_bytes())
@@ -94,6 +101,14 @@ DRIVER = r'''
         def pilot_event(event):
             with (Path.home() / 'events').open('a') as log:
                 print(VERSION, event, file=log, flush=True)
+        def pilot_progress(target, percent):
+            if target and percent in (0, 100):
+                version = window.version_label
+                assert target in version.text() and f'({percent}%)' in version.text()
+                assert ('verifying' if percent else 'downloading') in version.text()
+                assert not version.ready
+                pilot_event(f'footer {target} {percent}%')
+        dialog.download_changed.connect(pilot_progress)
         def pilot():
             if dialog.confirmation is not None:
                 success = dialog.confirmation
@@ -107,6 +122,14 @@ DRIVER = r'''
                 window.quit_app()
                 return
             state = dialog.state
+            if mode == 'reconnect' and state == 'error':
+                assert dialog.periodic.isActive() and dialog.periodic.interval() == 60_000
+                assert not dialog.isVisible() and not dialog.notice_pending
+                (Path.home() / 'offline').unlink()
+                pilot_event('offline, retry scheduled')
+                dialog.periodic.start(10)
+                PilotTimer.singleShot(80, pilot)
+                return
             if mode == 'disabled':
                 assert dialog.supported and state == 'idle' and not dialog.auto.isActive()
                 assert not dialog.periodic.isActive()
@@ -128,6 +151,7 @@ DRIVER = r'''
                 if not dialog.loading_versions:
                     item = dialog.picker.versions.currentData()
                     assert item['latest'] and item['downgrade'] and not item['prerelease']
+                    assert 'Published' in dialog.picker.versions.toolTip() and 'published_at' not in item
                     assert dialog.include_prereleases.isChecked()
                     if broken_feed.exists():
                         assert dialog.picker.warning.isVisible() and dialog.picker.refresh.text() == 'Retry'
@@ -284,6 +308,8 @@ def pilot(work, screenshot, edition):
         try:
             require(outcome.returncode == 0, outcome)
             require(all(entry in log for entry in expected), log)
+            if scenario != 'pick-stable':
+                require('api.github.com' not in requests.read_text(), 'Date API used outside version picker')
             require(not (state / 'instance.lock').exists(), 'Instance lock leaked')
             require(json.loads(settings.read_text())['theme'] == 'Vapourwave', 'Settings lost')
             require(checksum(autostart) == desktop, 'Changed login path')
@@ -347,10 +373,14 @@ def pilot(work, screenshot, edition):
     require(current > count, 'Previous events lost')
     network, _ = run('current', [NEXT + ' current'])
     require('.AppImage' not in network and '.atom' not in network, 'Stable check requested a pre-release')
+    (work / 'offline').touch()
+    network, _ = run('reconnect', [NEXT + ' offline, retry scheduled', NEXT + ' current'])
+    require('.AppImage' not in network and checksum(live) == checksum(new), 'Retry altered the current build')
     checked = check_public_assets(PREVIEW, 'preview', preview)
     require(checked.returncode == 0 and PREVIEW_TAG in checked.stdout, checked)
     settings.write_text(json.dumps(dict(json.loads(settings.read_text()), include_prereleases=True)))
-    network, _ = run('preview', [NEXT + ' ready Pre-release ' + PREVIEW, PREVIEW + ' updated'])
+    network, _ = run('preview', [NEXT + ' ready Pre-release ' + PREVIEW, PREVIEW + ' updated',
+                                 NEXT + ' footer ' + PREVIEW + ' 0%', NEXT + ' footer ' + PREVIEW + ' 100%'])
     require('releases.atom' in network and f'/download/{PREVIEW_TAG}/' + preview.name in network
             and checksum(live) == checksum(preview), 'Opt-in did not use the Atom tag')
     settings.write_text(json.dumps(dict(json.loads(settings.read_text()), include_prereleases=False)))
@@ -383,7 +413,7 @@ def pilot(work, screenshot, edition):
     network, _ = run('stable', [PREVIEW + ' ready', FINAL + ' updated'])
     require(checksum(live) == checksum(final), 'Final release did not replace preview')
     if '-beta.' in VERSION:
-        require('releases.atom' in network, 'Beta did not check with previews enabled')
+        require('releases.atom' not in network, 'Beta ignored the stable handoff')
         require(not json.loads(settings.read_text())['include_prereleases'], 'Final kept preview opt-in')
         network, _ = run('stable-only', [FINAL + ' current'])
         require('.atom' not in network, 'Final continued checking previews')

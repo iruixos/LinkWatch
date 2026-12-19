@@ -9,18 +9,21 @@ from pathlib import Path
 import re
 import stat
 
-from PySide6.QtCore import QEvent, QSignalBlocker, QSocketNotifier, QTimer, Qt, QUrl, Signal
-from PySide6.QtGui import QDesktopServices, QTextCursor, QTextDocument, QTextOption
+from PySide6.QtCore import (QDateTime, QEvent, QLocale, QSignalBlocker, QSize, QSocketNotifier,
+                            QTimer, Qt, QUrl, Signal)
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QStandardItem, QTextCursor, QTextDocument, QTextOption
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFrame, QHBoxLayout,
                                QLabel, QProgressBar, QPushButton, QStackedLayout, QTextBrowser,
-                               QVBoxLayout, QWidget)
+                               QStyle, QStyledItemDelegate, QStyleOptionViewItem, QVBoxLayout, QWidget)
 
 from .core import IS_BETA, SIDE_BETA, UPDATE_INTERVALS, VERSION
+from .preference_widgets import section_icon
 
 EXIT_UPDATE = 42
 RELEASES = 'https://github.com/iruixos/LinkWatch/releases'
+RETRY_MINUTES = (1, 5, 15)
 ERRORS = {
-    'offline': 'Could not reach GitHub. Check your connection and try again.',
+    'offline': 'Could not reach GitHub. Check your internet connection.',
     'missing': 'GitHub could not find updates-v1.json on the latest release.',
     'signature_missing': 'GitHub could not find updates-v1.json.sig on the latest release.',
     'tag': 'The signed release tag contains invalid characters.',
@@ -64,6 +67,10 @@ def valid_offer(item, previews):
 def display_version(item):
     suffix = '' if item['revision'] == 1 else f" r{item['revision']}"
     return item['version'] + suffix
+
+
+def offer_identity(item):
+    return item['id'], item['version'], item['revision']
 
 
 def parent_channel():
@@ -186,6 +193,57 @@ class UpdateConfirmation(QDialog):
         self.resize(self.width(), min(self.maximumHeight(), fixed + ceil(doc.size().height()) + 2))
 
 
+class VersionDelegate(QStyledItemDelegate):
+    """Separate release channels and keep publication dates aligned in the popup."""
+
+    SECTION = Qt.ItemDataRole.UserRole + 1
+    CAPTION = SECTION + 1
+    DATE = SECTION + 2
+
+    def sizeHint(self, option, index):
+        size = super().sizeHint(option, index)
+        return QSize(size.width() + 20, max(32, size.height() + 10))
+
+    def paint(self, painter, option, index):
+        section = index.data(self.SECTION)
+        colors = self.colors
+        area = option.rect.adjusted(10, 0, -10, 0)
+        painter.save()
+        try:
+            if section is not None:
+                tint = QColor(colors.warn if section else colors.good)
+                painter.fillRect(option.rect, QColor(colors.panel))
+                font = QFont(option.font)
+                font.setWeight(QFont.Weight.DemiBold)
+                font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 0.7)
+                if font.pixelSize() > 0:
+                    font.setPixelSize(max(12, font.pixelSize() - 2))
+                painter.setFont(font)
+                painter.setPen(tint)
+                title = index.data().upper()
+                painter.drawText(area, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, title)
+                start = area.left() + painter.fontMetrics().horizontalAdvance(title) + 12
+                if start < area.right():
+                    tint.setAlphaF(0.45)
+                    painter.setPen(tint)
+                    painter.drawLine(start, area.center().y(), area.right(), area.center().y())
+                return
+            row = QStyleOptionViewItem(option)
+            self.initStyleOption(row, index)
+            date = index.data(self.DATE)
+            space = area.width() - row.decorationSize.width() - row.fontMetrics.horizontalAdvance(date) - 24
+            row.text = row.fontMetrics.elidedText(index.data(self.CAPTION), Qt.TextElideMode.ElideMiddle,
+                                                  max(0, space))
+            style = row.widget.style() if row.widget else QApplication.style()
+            style.drawControl(QStyle.ControlElement.CE_ItemViewItem, row, painter, row.widget)
+            painter.setFont(row.font)
+            selected = row.state & QStyle.StateFlag.State_Selected
+            painter.setPen(row.palette.highlightedText().color() if selected else self.date_color)
+            painter.drawText(area, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, date)
+        finally:
+            painter.restore()
+
+
 class VersionPicker(QWidget):
     """Use a second page of Updates so browsing cannot approve an installation."""
 
@@ -214,6 +272,8 @@ class VersionPicker(QWidget):
         self.warning.hide()
         layout.addWidget(self.warning)
         self.versions = QComboBox()
+        self.delegate = VersionDelegate(self.versions)
+        self.versions.setItemDelegate(self.delegate)
         self.versions.setAccessibleName('Verified LinkWatch versions')
         self.versions.setMaxVisibleItems(10)
         self.versions.currentIndexChanged.connect(self.describe)
@@ -253,7 +313,7 @@ class VersionPicker(QWidget):
         self.prepare.setEnabled(False)
         self.prepare.setText('Prepare version')
 
-    def populate(self, message):
+    def populate(self, message, colors):
         items = message.get('items', [])
         warning = message.get('warning', '')
         if (type(items) is not list or len(items) > 10 or not isinstance(warning, str)
@@ -273,17 +333,56 @@ class VersionPicker(QWidget):
         if warning:
             self.warning.setText(PICKER_WARNINGS[warning])
             self.warning.show()
+        groups = {False: [], True: []}
+        for item in items:
+            if (not valid_offer(item, self.previews)
+                    or any(type(item.get(k)) is not bool for k in ('latest', 'prerelease', 'downgrade'))
+                    or (item['latest'] and item['prerelease'])):
+                raise ValueError
+            # Publication time is optional and must never be part of a version switch.
+            offer = item.copy()
+            stamp = offer.pop('published_at', '')
+            groups[item['prerelease']].append((offer, stamp))
+        self.delegate.colors = colors
+        # Aero uses light combo boxes on a dark dashboard. Match the popup
+        # palette, including the icon ink on a highlighted row.
+        view = self.versions.view()
+        view.ensurePolished()
+        palette = view.palette()
+        light = palette.base().color().lightness() > 127
+        self.delegate.date_color = QColor('#456177' if light else colors.muted)
         with QSignalBlocker(self.versions):
-            selected = 0
-            for index, item in enumerate(items):
-                if (not valid_offer(item, self.previews)
-                        or any(type(item.get(k)) is not bool for k in ('latest', 'prerelease', 'downgrade'))
-                        or (item['latest'] and item['prerelease'])):
-                    raise ValueError
-                label = 'Latest stable' if item['latest'] else ('Pre-release' if item['prerelease'] else 'Stable')
-                self.versions.addItem(f"{display_version(item)}  ·  {label}", item)
-                if item == self.previous:
-                    selected = index
+            selected = -1
+            for preview, group in groups.items():
+                if not group:
+                    continue
+                if all(groups.values()):
+                    heading = QStandardItem('Pre-releases' if preview else 'Stable releases')
+                    heading.setFlags(Qt.ItemFlag.NoItemFlags)
+                    heading.setData(preview, VersionDelegate.SECTION)
+                    self.versions.model().appendRow(heading)
+                ink = colors.warn if preview else colors.good
+                if light:
+                    ink = '#8a4500' if preview else '#006245'
+                icon = section_icon('Preview' if preview else 'Stable', ink,
+                                    selected_ink=palette.highlightedText().color())
+                for offer, stamp in group:
+                    label = 'Latest stable' if offer['latest'] else ('Pre-release' if preview else 'Stable')
+                    caption = f'{display_version(offer)}  ·  {label}'
+                    date = when = 'Date unavailable'
+                    if isinstance(stamp, str) and len(stamp) == 20 and stamp.endswith('Z'):
+                        local = QDateTime.fromString(stamp, Qt.DateFormat.ISODate).toLocalTime()
+                        if local.isValid():
+                            date = QLocale.c().toString(local.date(), 'd MMM yyyy')
+                            when = f"Published {date} at {local.toString('HH:mm')} (local time)"
+                    index = self.versions.count()
+                    self.versions.addItem(icon, f'{caption}  ·  {date}', offer)
+                    self.versions.setItemData(index, caption, VersionDelegate.CAPTION)
+                    self.versions.setItemData(index, date, VersionDelegate.DATE)
+                    for role in (Qt.ItemDataRole.ToolTipRole, Qt.ItemDataRole.AccessibleTextRole):
+                        self.versions.setItemData(index, f'{caption}  ·  {when}', role)
+                    if selected < 0 or offer == self.previous:
+                        selected = index
             self.versions.setCurrentIndex(selected)
         self.count.setText(f'{len(items)} verified')
         self.versions.setEnabled(True)
@@ -293,8 +392,12 @@ class VersionPicker(QWidget):
 
     def describe(self):
         item = self.versions.currentData()
+        self.prepare.setEnabled(bool(item))
         if not item:
+            self.versions.setToolTip('')
             return
+        tip = self.versions.currentData(Qt.ItemDataRole.ToolTipRole)
+        self.versions.setToolTip(tip)
         self.prepare.setText('Prepare downgrade' if item['downgrade'] else 'Prepare update')
         notes = []
         if item['downgrade']:
@@ -313,6 +416,7 @@ class UpdateDialog(QDialog):
     """Keep update controls and the parent channel on the main event loop."""
 
     ready_changed = Signal(str)
+    download_changed = Signal(str, int)
 
     def __init__(self, window):
         super().__init__(window)
@@ -331,6 +435,9 @@ class UpdateDialog(QDialog):
         self.selection = None
         self.leave_previews = False
         self.loading_versions = False
+        self.automatic_check = False
+        self.retry = 0
+        self.transfer = None
         self.buffer = b''
         self.auto = QTimer(self)
         self.auto.setSingleShot(True)
@@ -394,7 +501,8 @@ class UpdateDialog(QDialog):
                 repeat = 'hour' if hours == 1 else f'{hours} hours'
                 text = f'On startup and every {repeat}'
             self.update_interval.addItem(text, hours)
-        self.update_interval.setToolTip('Checks continue in the tray. A ready update pauses further checks.')
+        self.update_interval.setToolTip('Checks continue in the tray. Scheduled checks retry after 1, 5 and 15 '
+                                       'minutes offline. A ready update pauses further checks.')
         self.update_interval.currentIndexChanged.connect(self.save_interval)
         schedule.addWidget(self.interval_label)
         schedule.addStretch()
@@ -475,10 +583,13 @@ class UpdateDialog(QDialog):
         self.update_interval.setEnabled(enabled)
         if not enabled:
             self.auto.stop()
+            self.automatic_check = False
         self.schedule_next()
 
     def save_interval(self):
         if self.save_setting('update_interval_hours', self.update_interval.currentData()):
+            if not self.owner.settings.update_interval_hours:
+                self.automatic_check = False
             self.schedule_next()
 
     def save_channel(self, enabled):
@@ -600,9 +711,16 @@ class UpdateDialog(QDialog):
 
     def show_status(self, state, title, description, *, announce=False):
         was_ready = self.state == 'ready'
+        if self.state == 'progress' and state != 'progress':
+            self.transfer = None
+            self.download_changed.emit('', 0)
         self.state = state
+        if state not in ('checking', 'progress', 'error'):
+            self.retry = 0
         if was_ready or state == 'ready':
             self.ready_changed.emit(title if state == 'ready' else '')
+        if state == 'error':
+            self.error_detail = description
         self.status = f'{title} · {description}'
         self.title.setText(title)
         self.description.setText(description)
@@ -635,24 +753,36 @@ class UpdateDialog(QDialog):
 
     def startup_check(self):
         if self.owner.settings.automatic_updates and self.state == 'idle':
-            self.check()
+            self.check(automatic=True)
 
     def schedule_next(self):
         self.periodic.stop()
         settings = self.owner.settings
+        if not settings.automatic_updates or not settings.update_interval_hours:
+            self.retry = 0
         if (self.supported and not self.browsing and settings.automatic_updates and settings.update_interval_hours
                 and not self.owner.allow_close and not self.auto.isActive()
                 and self.state in ('idle', 'current', 'error')):
-            self.periodic.start(settings.update_interval_hours * 3_600_000)
+            delay = RETRY_MINUTES[self.retry - 1] * 60_000 if self.retry else settings.update_interval_hours * 3_600_000
+            self.periodic.start(delay)
+        if self.state == 'error' and self.supported:
+            note = self.error_detail
+            if self.retry and self.periodic.isActive():
+                retry_at = QDateTime.currentDateTime().addMSecs(self.periodic.interval())
+                note += f" LinkWatch will retry automatically at {retry_at.toString('HH:mm')}."
+            self.description.setText(note)
 
     def periodic_check(self):
         if self.owner.settings.automatic_updates and self.owner.settings.update_interval_hours:
-            self.check()
+            self.check(automatic=True)
 
-    def check(self):
+    def check(self, *, automatic=False):
         if (self.owner.allow_close or self.browsing or not self.supported
                 or self.state not in ('idle', 'current', 'error')):
             return
+        self.automatic_check = automatic and bool(self.owner.settings.update_interval_hours)
+        if not self.automatic_check:
+            self.retry = 0
         self.auto.stop()
         self.periodic.stop()
         self.pending = ''
@@ -692,7 +822,7 @@ class UpdateDialog(QDialog):
         self.pages.setCurrentIndex(0)
         self.dismiss.setFocus()
         if self.resume_startup and self.owner.settings.automatic_updates:
-            self.auto.start(3000)
+            self.auto.start(0)
         self.schedule_next()
 
     def prepare_selection(self):
@@ -703,6 +833,8 @@ class UpdateDialog(QDialog):
         if not valid_offer(item, self.owner.settings.include_prereleases):
             return
         self.selection = item
+        self.automatic_check = False
+        self.retry = 0
         self.pending = ''
         self.notice_pending = False
         self.pages.setCurrentIndex(0)
@@ -746,24 +878,38 @@ class UpdateDialog(QDialog):
                     self.notice_pending = True
                     self.show_pending()
                 elif self.supported and self.owner.settings.automatic_updates:
-                    self.auto.start(3000)
+                    # Queue the check as soon as the primary AppImage GUI has
+                    # its launcher handshake. A restart already checked this build.
+                    self.auto.start(0)
             self.schedule_next()
         elif kind == 'versions' and self.loading_versions:
             self.loading_versions = False
             self.choose_version.setEnabled(True)
             if self.browsing:
-                self.picker.populate(msg)
+                self.picker.populate(msg, self.owner.colors)
         elif kind == 'progress' and self.state in ('checking', 'progress'):
             received, total = msg['received'], msg['total']
-            if not (type(received) is int and type(total) is int and 0 < received <= total):
+            if (not valid_offer(msg, self.owner.settings.include_prereleases)
+                    or type(received) is not int or type(total) is not int
+                    or not 0 <= received <= total or not 0 < total <= 512 * 1024 * 1024):
                 raise ValueError
-            percent = int(100 * received / total)
+            identity = offer_identity(msg)
+            if ((self.selection and identity != offer_identity(self.selection))
+                    or (self.transfer and (self.transfer[:2] != (identity, total) or received < self.transfer[2]))):
+                raise ValueError
+            self.transfer = identity, total, received
+            percent = 100 * received // total
+            target = display_version(msg)
             self.progress.setValue(percent)
-            self.show_status('progress', 'Downloading LinkWatch',
+            self.download_changed.emit(target, percent)
+            action = 'Verifying' if percent == 100 else 'Downloading'
+            self.show_status('progress', f'{action} LinkWatch {target}',
                              f'{percent}%  ·  {received / 1048576:.1f} of {total / 1048576:.1f} MiB')
         elif kind == 'ready' and self.state in ('checking', 'progress'):
             early = msg.get('prerelease', False)
             if (not valid_offer(msg, self.owner.settings.include_prereleases)
+                    or (self.transfer and (self.transfer[0] != offer_identity(msg)
+                                           or self.transfer[1] != self.transfer[2]))
                     or msg.get('selected', False) is not (self.selection is not None)
                     or (self.selection and any(msg.get(k) != v for k, v in self.selection.items()))
                     or (not self.selection and msg.get('downgrade'))):
@@ -793,10 +939,18 @@ class UpdateDialog(QDialog):
             self.schedule_next()
         elif kind == 'error':
             self.restore_channel_on_failure()
+            code = msg.get('code')
+            offline = code == 'offline'
+            background = self.automatic_check and not self.selection and self.state in ('checking', 'progress')
+            self.retry = self.retry + 1 if offline and background and self.retry < len(RETRY_MINUTES) else 0
             self.selection = None
             self.pending = ''
-            detail = ERRORS.get(msg.get('code'), 'The update could not be verified. Your copy is unchanged.')
-            self.show_status('error', 'Update unavailable', detail)
+            detail = ERRORS.get(code, 'The update could not be verified. Your copy is unchanged.')
+            title = 'Update check failed' if offline else 'Update unavailable'
+            if offline and self.state == 'progress':
+                title = 'Download interrupted'
+                detail = 'The connection to GitHub was interrupted. Your installed copy is unchanged.'
+            self.show_status('error', title, detail)
             self.schedule_next()
         elif (kind == 'quit' and self.state == 'installing' and self.pending
               and msg.get('id') == self.pending and not self.owner.allow_close):

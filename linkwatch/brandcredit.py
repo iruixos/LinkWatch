@@ -50,13 +50,17 @@ class FooterButton(QAbstractButton):
 
 
 class VersionButton(FooterButton):
-    """Draw the update reminder inside a fixed footprint, without reflowing the footer."""
+    """Use available footer space for transfers. Reserve a constant width for percentages."""
 
     def __init__(self, version):
         super().__init__()
         self.setObjectName('versionLink')
-        self.setText(f'LinkWatch {version}')
-        self.setAccessibleName(f'{self.text()}, open updates')
+        self.installed = f'LinkWatch {version}'
+        self.target = ''
+        self.percent = 0
+        self.setText(self.installed)
+        self.setAccessibleName(f'{self.installed}, open updates')
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         self.pulse = QVariantAnimation(self)
         self.pulse.setDuration(2400)
         self.pulse.setLoopCount(-1)
@@ -71,7 +75,29 @@ class VersionButton(FooterButton):
 
     def sizeHint(self):
         metrics = self.fontMetrics()
-        return QSize(metrics.horizontalAdvance(self.text()) + 27, metrics.height() + 9)
+        width = metrics.horizontalAdvance(self.installed)
+        if self.target:
+            width = max(width, metrics.horizontalAdvance(f'LinkWatch {self.target} downloading… (100%)'))
+        return QSize(width + 27, metrics.height() + 9)
+
+    def minimumSizeHint(self):
+        metrics = self.fontMetrics()
+        return QSize(metrics.horizontalAdvance(self.installed) + 27, metrics.height() + 9)
+
+    def set_download(self, target, percent):
+        if self.target == target and self.percent == percent:
+            return
+        action = 'verifying' if percent == 100 else 'downloading'
+        self.target = target
+        self.percent = percent
+        text = f'LinkWatch {target} {action}… ({percent}%)' if target else self.installed
+        self.setText(text)
+        self.setAccessibleName(f'{text}, open updates')
+        detail = f'{text}. Open LinkWatch updates' if target else 'Open LinkWatch updates'
+        self.setAccessibleDescription(detail)
+        self.setToolTip(detail)
+        self.updateGeometry()
+        self.update()
 
     def set_ready(self, notice):
         self.ready = bool(notice)
@@ -118,8 +144,14 @@ class VersionButton(FooterButton):
         font.setUnderline(True)
         p.setFont(font)
         p.setPen(color)
-        p.drawText(self.rect().adjusted(18, 0, -9, 0),
-                   Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, self.text())
+        area = self.rect().adjusted(18, 0, -9, 0)
+        text = self.text()
+        if self.target and self.fontMetrics().horizontalAdvance(text) > area.width():
+            # Keep progress visible even with a very long version or a narrow window.
+            suffix = f' ({self.percent}%)'
+            space = max(0, area.width() - self.fontMetrics().horizontalAdvance(suffix))
+            text = self.fontMetrics().elidedText(self.target, Qt.TextElideMode.ElideMiddle, space) + suffix
+        p.drawText(area, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, text)
         if self.hasFocus():
             p.setPen(QPen(QColor(self.colors.fg), 1, Qt.PenStyle.DotLine))
             p.setBrush(Qt.BrushStyle.NoBrush)

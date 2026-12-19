@@ -3,6 +3,7 @@ from contextlib import contextmanager
 from dataclasses import replace
 import fcntl
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -11,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import MagicMock, patch
@@ -135,7 +137,7 @@ class ReleaseTests(unittest.TestCase):
             tags = releases.atom_tags()
             self.assertEqual(tags, ['valid', 'early+1', '0', '1', '2'])
             request.assert_called_once_with('https://github.com/iruixos/LinkWatch/releases.atom',
-                                            releases.ATOM_LIMIT, 'feed')
+                                            releases.ATOM_LIMIT, 'feed', connections=None)
         self.assertIn('/download/early%2B1/', releases.asset_url('file', 'early+1'))
         with self.assertRaises(UpdateError):
             releases.asset_url('file', 'evil/../../bad')
@@ -159,15 +161,118 @@ class ReleaseTests(unittest.TestCase):
         raw = json.dumps(doc).encode()
         return raw, self.sign(raw)
 
+    def metadata_for(self, stable, /, **tags):
+        """Resolve by tag and file, independent of worker start/completion order."""
+        def read(leaf, limit, source_tag=None, *, connections):
+            self.assertIsInstance(connections, releases.CheckConnections)
+            pair = stable if source_tag is None else tags[source_tag]
+            self.assertIn((leaf, limit), [(releases.NAME, releases.LIMIT), (releases.NAME + '.sig', 64)])
+            if pair is None:
+                raise UpdateError('missing' if leaf == releases.NAME else 'signature_missing')
+            return pair[leaf.endswith('.sig')]
+        return read
+
     def test_stable_only_does_not_request_atom_or_offer_preview(self):
         pair = self.pair('2.0.11-rc.1')
-        with patch('releases.atom_tags') as feed, patch('releases.metadata', side_effect=pair):
+        with patch('releases.atom_tags') as feed, patch('releases.metadata', side_effect=self.metadata_for(pair)):
             with self.assertRaisesRegex(UpdateError, 'channel'):
                 releases.latest(self.key, self.edition)
             feed.assert_not_called()
-        with patch('releases.atom_tags') as feed, patch('releases.metadata', side_effect=self.pair('2.0.10')):
+        with patch('releases.atom_tags') as feed, patch('releases.metadata', side_effect=self.metadata_for(self.pair('2.0.10'))):
             self.assertIsNone(releases.latest(self.key, self.edition)[0].source_tag)
             feed.assert_not_called()
+
+    def test_stable_pair_overlaps_and_waits_for_both_files(self):
+        read = self.metadata_for(self.pair('2.0.10'))
+        together = threading.Barrier(2, timeout=5)
+        signature_read = threading.Event()
+
+        def delayed(leaf, *args, **options):
+            data = read(leaf, *args, **options)
+            together.wait()
+            if leaf == releases.NAME:
+                self.assertTrue(signature_read.wait(5))
+            else:
+                signature_read.set()
+            return data
+
+        with patch('releases.metadata', side_effect=delayed) as fetch, patch('releases.atom_tags') as feed:
+            result = releases.latest(self.key, self.edition)
+            self.assertEqual(result[0].version, '2.0.10')
+            self.assertEqual(fetch.call_count, 2)
+            feed.assert_not_called()
+
+    def test_stable_rate_limit_overrides_other_failure_without_retries(self):
+        for limited in (releases.NAME, releases.NAME + '.sig'):
+            def read(leaf, *args, **kwargs):
+                raise UpdateError('limited' if leaf == limited else 'offline')
+
+            with (self.subTest(limited=limited), patch('releases.metadata', side_effect=read),
+                  patch('releases.atom_tags') as feed, patch('releases.time.sleep') as retry,
+                  self.assertRaisesRegex(UpdateError, '^limited$')):
+                releases.latest(self.key, self.edition, include_prereleases=True)
+            retry.assert_not_called()
+            feed.assert_not_called()
+
+    def test_parallel_previews_stay_bounded_and_ignore_completion_order(self):
+        stable = self.pair('2.0.10')
+        winner = self.pair('2.1.0beta4')
+        tags = {'slow': winner, 'fast': self.pair('2.1.0beta3'), 'stable': stable,
+                'later': self.pair('2.1.0beta2'), 'empty': None}
+        read = self.metadata_for(stable, **tags)
+        together = threading.Barrier(3, timeout=5)
+        fast_finished = threading.Event()
+        first_done = threading.Event()
+        threads = set()
+
+        def timed(leaf, limit, source_tag=None, **options):
+            if source_tag in ('slow', 'fast', 'stable') and leaf == releases.NAME:
+                threads.add(threading.current_thread())
+                together.wait()
+            if source_tag in ('later', 'empty'):
+                self.assertTrue(first_done.is_set())
+            if source_tag == 'stable':
+                self.assertEqual(leaf, releases.NAME)  # Already verified through Latest.
+            if source_tag == 'slow':
+                self.assertTrue(fast_finished.wait(5))
+                if leaf.endswith('.sig'):
+                    first_done.set()
+            if source_tag == 'fast' and leaf.endswith('.sig'):
+                fast_finished.set()
+            return read(leaf, limit, source_tag, **options)
+
+        with patch('releases.atom_tags', return_value=list(tags)), patch('releases.metadata', side_effect=timed):
+            result = releases.latest(self.key, self.edition, include_prereleases=True)
+        self.assertEqual(result[1:], winner)
+        self.assertEqual(result[0].source_tag, 'slow')
+        self.assertEqual(len(threads), 3)
+        for worker in threads - {threading.current_thread()}:
+            self.assertTrue(worker.daemon)
+            self.assertFalse(worker.is_alive())
+
+    def test_preview_transport_failure_stops_next_batch(self):
+        stable = self.pair('2.0.10')
+        read = self.metadata_for(stable)
+        for failure in ('offline', 'limited'):
+            def unavailable(leaf, limit, source_tag=None, **options):
+                if source_tag is None:
+                    return read(leaf, limit, **options)
+                self.assertIn(source_tag, ['first', 'second', 'third'])
+                raise UpdateError(failure)
+
+            with (self.subTest(failure=failure), patch('releases.metadata', side_effect=unavailable) as fetch,
+                  patch('releases.atom_tags', return_value=['first', 'second', 'third', 'fourth', 'fifth']),
+                  self.assertRaisesRegex(UpdateError, '^' + failure + '$')):
+                releases.latest(self.key, self.edition, current=releases.order('2.0.10', 1),
+                                include_prereleases=True)
+            self.assertLessEqual(fetch.call_count, 5)
+
+    def test_thread_limit_falls_back_to_serial_reads(self):
+        read = self.metadata_for(self.pair('2.0.10'), test=self.pair('2.1.0beta3'))
+        with (patch('releases.metadata', side_effect=read), patch('releases.atom_tags', return_value=['test']),
+              patch('threading.Thread.start', side_effect=RuntimeError)):
+            result = releases.latest(self.key, self.edition, include_prereleases=True)
+        self.assertEqual(result[0].version, '2.1.0beta3')
 
     def test_picker_latest_first_verified_edition_and_channel_only(self):
         versions = ['1.0.9', '1.0.5', '1.1.0-beta.2', '1.0.10', '1.1.0-beta.1', '1.2.0']
@@ -354,7 +459,7 @@ class ReleaseTests(unittest.TestCase):
             self.assertFalse(install.folder.exists())
 
     def test_beta_label_preview_gate_and_final_version(self):
-        version, tag = '1.1.0-beta.2', 'beta-1.1.0-2'
+        version, tag = '1.1.0-beta.4', 'beta-1.1.0-4'
         self.assertEqual(sign_updates.release_label('1.1.0-beta.1', 1), 'beta-1.1.0-1')
         self.assertEqual(sign_updates.release_label(version, 1), tag)
         self.assertEqual(sign_updates.release_label('1.1.0', 1), 'release-1.1.0')
@@ -364,16 +469,31 @@ class ReleaseTests(unittest.TestCase):
         with patch.dict(self.doc, tag=tag):
             preview = self.pair(version)
         stable = self.pair('1.0.10')
-        with patch('releases.metadata', side_effect=stable), patch('releases.atom_tags') as feed:
+        with patch('releases.metadata', side_effect=self.metadata_for(stable)), patch('releases.atom_tags') as feed:
             self.assertEqual(releases.latest(self.key, self.edition)[0].version, '1.0.10')
             feed.assert_not_called()
-        with patch('releases.metadata', side_effect=preview), self.assertRaisesRegex(UpdateError, 'channel'):
+        with patch('releases.metadata', side_effect=self.metadata_for(preview)), self.assertRaisesRegex(UpdateError, 'channel'):
             releases.latest(self.key, self.edition)
-        with patch('releases.metadata', side_effect=[*stable, *preview]), \
+        with patch('releases.metadata', side_effect=self.metadata_for(stable, **{tag:preview})), \
              patch('releases.atom_tags', return_value=[tag]):
             item, _, _ = releases.latest(self.key, self.edition, include_prereleases=True)
             self.assertEqual(item.version, version)
-            self.assertIn('/download/beta-1.1.0-2/LinkWatch-1.1.0-beta.2-', item.url)
+            self.assertIn('/download/beta-1.1.0-4/LinkWatch-1.1.0-beta.4-', item.url)
+
+    def test_beta_prefers_stable_handoff_before_next_cycle(self):
+        stable = self.pair('1.1.0')
+        preview = self.pair('1.2.0-beta.1')
+        with (patch('releases.metadata', side_effect=self.metadata_for(stable, future=preview)),
+              patch('releases.atom_tags', return_value=['future']) as feed):
+            item, *_ = releases.latest(self.key, self.edition, include_prereleases=True,
+                                       current=releases.order('1.1.0-beta.4', 1))
+            self.assertEqual(item.version, '1.1.0')
+            feed.assert_not_called()
+            # A stable user explicitly joining the beta is still offered the newest preview.
+            item, *_ = releases.latest(self.key, self.edition, include_prereleases=True,
+                                       current=releases.order('1.0.10', 1))
+            self.assertEqual(item.version, '1.2.0-beta.1')
+            feed.assert_called_once()
 
     def test_beta_profile_follows_only_the_updated_image(self):
         env = {'XDG_STATE_HOME': str(self.folder / 'state')}
@@ -391,34 +511,42 @@ class ReleaseTests(unittest.TestCase):
         stable = self.pair('2.0.10')
         early, newest = self.pair('2.0.11-beta.9'), self.pair('2.0.11-rc.1')
         altered = self.pair('9.9.9')[0]
-        files = [*stable, *early, altered, b'x' * 64, *newest, *self.pair('2.0.10-rc.1'), UpdateError('missing')]
-        tags = ['beta', 'tampered', 'unrelated-label', 'old', 'empty']
-        with patch('releases.atom_tags', return_value=tags), patch('releases.metadata', side_effect=files):
+        tags = {'beta': early, 'tampered': (altered, b'x' * 64), 'unrelated-label': newest,
+                'old': self.pair('2.0.10-rc.1'), 'empty': None}
+        with patch('releases.atom_tags', return_value=list(tags)), \
+                patch('releases.metadata', side_effect=self.metadata_for(stable, **tags)):
             item, raw, sig = releases.latest(self.key, self.edition, include_prereleases=True)
         self.assertEqual((raw, sig), newest)
         self.assertEqual(item.version, '2.0.11-rc.1')
         self.assertEqual(item.url, releases.ROOT + '/download/unrelated-label/LinkWatch-2.0.11-rc.1-'
                                    'x86_64-system-qt.AppImage')
 
+    def test_atom_reachability_distinct_from_rate_limit_and_invalid_feed(self):
+        for failure in ('offline', 'limited', 'feed'):
+            with patch('releases.atom_tags', side_effect=UpdateError(failure)), \
+                 patch('releases.metadata', side_effect=self.metadata_for(self.pair('2.0.10'))), \
+                 self.assertRaisesRegex(UpdateError, failure):
+                releases.latest(self.key, self.edition, include_prereleases=True, current=releases.order('2.0.10', 1))
+
     def test_atom_optional_on_failure_and_never_replaces_stable_with_older_build(self):
         stable, older = self.pair('2.0.10'), self.pair('2.0.10-rc.2')
         with patch('releases.atom_tags', side_effect=UpdateError('feed')), \
-             patch('releases.metadata', side_effect=stable):
+             patch('releases.metadata', side_effect=self.metadata_for(stable)):
             item, _, _ = releases.latest(self.key, self.edition, include_prereleases=True,
                                         current=releases.order('2.0.9', 1))
             self.assertIsNone(item.source_tag)
         with patch('releases.atom_tags', side_effect=UpdateError('feed')), \
-             patch('releases.metadata', side_effect=stable), self.assertRaisesRegex(UpdateError, 'feed'):
+             patch('releases.metadata', side_effect=self.metadata_for(stable)), self.assertRaisesRegex(UpdateError, 'feed'):
             releases.latest(self.key, self.edition, include_prereleases=True, current=item.number)
         with patch('releases.atom_tags', return_value=['old']), \
-             patch('releases.metadata', side_effect=[*stable, *older]):
+             patch('releases.metadata', side_effect=self.metadata_for(stable, old=older)):
             result = releases.latest(self.key, self.edition, include_prereleases=True)
             self.assertEqual(result[0], item)
 
     def test_numeric_prerelease_and_missing_stable(self):
         candidate = self.pair('2.0.11')
         with patch('releases.atom_tags', return_value=['candidate']), \
-             patch('releases.metadata', side_effect=[UpdateError('missing'), *candidate]):
+             patch('releases.metadata', side_effect=self.metadata_for(None, candidate=candidate)):
             item, _, _ = releases.latest(self.key, self.edition, include_prereleases=True)
             self.assertEqual(item.source_tag, 'candidate')
             self.assertEqual(item.version, '2.0.11')
@@ -458,6 +586,74 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaises(UpdateError):
             releases.authenticate(duplicate, self.sign(duplicate), self.key, self.edition)
 
+    @staticmethod
+    def http_reply(data=b'OK', *, redirect=None, close=False):
+        wire = b'HTTP/1.1 ' + (b'302 Found' if redirect else b'200 OK') + b'\r\n'
+        if redirect:
+            wire += b'Location: ' + redirect.encode() + b'\r\n'
+        if close:
+            wire += b'Connection: close\r\n'
+        socket = MagicMock()
+        socket.makefile.return_value = io.BytesIO(wire + f'Content-Length: {len(data)}\r\n\r\n'.encode() + data)
+        reply = http.client.HTTPResponse(socket)
+        reply.begin()
+        return reply
+
+    def test_connections_reused_by_host_for_one_check_only(self):
+        origin, assets, next_check = MagicMock(), MagicMock(), MagicMock()
+        target = 'https://release-assets.githubusercontent.com/asset'
+        origin.getresponse.side_effect = [self.http_reply(b'', redirect=target) for _ in range(2)]
+        assets.getresponse.side_effect = [self.http_reply(b'a'), self.http_reply(b'b')]
+        next_check.getresponse.return_value = self.http_reply(b'c')
+        with patch('http.client.HTTPSConnection', side_effect=[origin, assets, next_check]) as connect:
+            with releases.CheckConnections() as pool:
+                for expected in (b'a', b'b'):
+                    self.assertEqual(releases.metadata(releases.NAME, releases.LIMIT, connections=pool), expected)
+                origin.close.assert_not_called()
+                assets.close.assert_not_called()
+            origin.close.assert_called_once()
+            assets.close.assert_called_once()
+            with releases.CheckConnections() as fresh:
+                self.assertEqual(releases.metadata(releases.NAME, releases.LIMIT, connections=fresh), b'c')
+        next_check.close.assert_called_once()
+        self.assertEqual([c.args[0] for c in connect.call_args_list],
+                         ['github.com', 'release-assets.githubusercontent.com', 'github.com'])
+        self.assertIs(connect.call_args_list[0].kwargs['context'], connect.call_args_list[1].kwargs['context'])
+        self.assertIsNot(connect.call_args_list[0].kwargs['context'], connect.call_args_list[2].kwargs['context'])
+
+    def test_stale_keepalive_retries_only_before_headers_and_only_once(self):
+        for retry_ok in (True, False):
+            old, fresh = MagicMock(), MagicMock()
+            old.getresponse.side_effect = [self.http_reply(), http.client.RemoteDisconnected()]
+            fresh.getresponse.side_effect = [self.http_reply(b'new') if retry_ok else BrokenPipeError()]
+            with (self.subTest(retry_ok=retry_ok),
+                  patch('http.client.HTTPSConnection', side_effect=[old, fresh]) as connect,
+                  releases.CheckConnections() as pool):
+                self.assertEqual(releases.read_small(releases.ROOT, 5, 'missing', connections=pool), b'OK')
+                if retry_ok:
+                    self.assertEqual(releases.read_small(releases.ROOT, 5, 'missing', connections=pool), b'new')
+                else:
+                    with self.assertRaisesRegex(UpdateError, '^offline$'):
+                        releases.read_small(releases.ROOT, 5, 'missing', connections=pool)
+                self.assertEqual(connect.call_count, 2)
+                self.assertEqual(old.request.call_args, fresh.request.call_args)
+            old.close.assert_called_once()
+            fresh.close.assert_called_once()
+
+    def test_never_reuse_unread_body_or_close_response(self):
+        first, second, third = MagicMock(), MagicMock(), MagicMock()
+        first.getresponse.return_value = self.http_reply(b'unread', redirect=releases.ROOT + '/other')
+        second.getresponse.return_value = self.http_reply(close=True)
+        third.getresponse.return_value = self.http_reply(b'part')
+        with (patch('http.client.HTTPSConnection', side_effect=[first, second, third]) as connect,
+              releases.CheckConnections() as pool):
+            self.assertEqual(releases.read_small(releases.ROOT, 5, 'missing', connections=pool), b'OK')
+            with releases.response(releases.ROOT, 5, connections=pool) as reply:
+                self.assertEqual(reply.read1(1), b'p')
+            self.assertEqual(connect.call_count, 3)
+            for conn in (first, second, third):
+                conn.close.assert_called_once()
+
     def test_no_untrusted_redirects(self):
         with patch('http.client.HTTPSConnection') as connection:
             reply = connection.return_value.getresponse.return_value.__enter__.return_value
@@ -486,6 +682,63 @@ class ReleaseTests(unittest.TestCase):
             connection.return_value.request.side_effect = TimeoutError
             with self.assertRaisesRegex(UpdateError, 'offline'):
                 releases.metadata(releases.NAME, releases.LIMIT)
+
+    def test_picker_dates_use_publication_time_and_only_valid_rows(self):
+        stamp = '2026-12-19T04:01:02Z'
+        rows = [dict(tag_name='release-1.0.0', created_at='2025-01-01T00:00:00Z',
+                     updated_at='2027-04-01T00:00:00Z', published_at=stamp),
+                dict(tag_name='early', prerelease=True, published_at=stamp),
+                dict(tag_name='edited', updated_at=stamp), dict(tag_name='draft', draft=True, published_at=stamp),
+                dict(tag_name='bad-day', published_at='2026-02-29T00:00:00Z'),
+                dict(tag_name='url/path', published_at=stamp), dict(tag_name='bad', published_at=42), None]
+        with patch('releases.read_small', return_value=json.dumps(rows).encode()) as request:
+            self.assertEqual(releases.publication_dates(), {'release-1.0.0': stamp, 'early': stamp})
+            request.assert_called_once_with('https://api.github.com/repos/iruixos/LinkWatch/releases?per_page=30',
+                                            2*1024*1024, 'missing')
+            for invalid in [b'{}', b'not json', b'\xff', b'[{"a":1,"a":2}]', json.dumps(rows * 4).encode()]:
+                request.return_value = invalid
+                with self.assertRaises(UpdateError):
+                    releases.publication_dates()
+
+    def test_picker_date_cache_is_optional_and_expires(self):
+        release = self.release()[0]
+        preview = replace(release, version='2.1.0-beta.1', source_tag='preview', digest='f'*64)
+        choices = releases.VersionList([releases.Choice(release, False), releases.Choice(preview, True)], '')
+        session = supervisor.Session(None, MagicMock(current=releases.order(VERSION, 1)), self.info)
+        dates = {release.label: '2026-12-15T02:33:52Z', 'preview': '2026-12-18T11:23:00Z'}
+        with (patch('supervisor.publication_dates', return_value=dates) as request,
+              patch('supervisor.time.monotonic', return_value=10) as clock):
+            self.assertEqual(session.version_rows([], True), [])
+            request.assert_not_called()
+            rows = session.version_rows(choices, False)
+            self.assertEqual([row['published_at'] for row in rows], list(dates.values()))
+            self.assertEqual(session.version_rows(choices, False), rows)
+            request.assert_called_once()
+            request.side_effect = UpdateError('limited')
+            clock.return_value += 100
+            self.assertEqual(session.version_rows(choices, True), rows)
+            self.assertEqual(request.call_count, 2)
+            clock.return_value = 10 + releases.PICKER_CACHE_SECONDS
+            choices.warning = 'limited'
+            undated = [dict(row, published_at='') for row in rows]
+            self.assertEqual(session.version_rows(choices, True), undated)
+            self.assertEqual(request.call_count, 2)
+            choices.warning = ''
+            self.assertEqual(session.version_rows(choices, False), undated)
+            self.assertEqual(session.version_rows(choices, False), undated)
+            self.assertEqual(request.call_count, 3)
+
+    def test_dates_do_not_expand_allowed_asset_hosts(self):
+        with patch('http.client.HTTPSConnection') as connection:
+            reply = connection.return_value.getresponse.return_value.__enter__.return_value
+            reply.status = 302
+            for source, target in [(releases.DATES_URL, releases.ROOT),
+                                   (releases.ROOT + '.atom', releases.DATES_URL),
+                                   ('https://api.github.com/other', releases.ROOT)]:
+                reply.getheader.return_value = target
+                with self.assertRaisesRegex(UpdateError, 'redirect'):
+                    releases.read_small(source, 1024, 'missing')
+            self.assertEqual(connection.call_count, 2)
 
     def test_missing_file_after_redirect_identifies_the_requested_asset(self):
         item, _, _ = self.release()
@@ -519,21 +772,41 @@ class ReleaseTests(unittest.TestCase):
     def test_refetch_mismatched_metadata_only_once(self):
         item, raw, signature = self.release()
         for last in (signature, b'x' * 64):
-            with patch('releases.metadata', side_effect=[raw, b'x' * 64, raw, last]) as get, \
-                 patch('time.sleep') as backoff:
+            # Only count the updater's backoff. Waiting for OpenSSL can also
+            # call time.sleep in subprocess when the system is busy.
+            proofs = iter([b'x' * 64, last])
+            def fetch(leaf, limit, **kwargs):
+                return raw if leaf == releases.NAME else next(proofs)
+            with patch('releases.metadata', side_effect=fetch) as get, \
+                 patch('releases.time', wraps=time) as clock:
+                clock.sleep.return_value = None
                 if last == signature:
                     self.assertEqual(releases.latest(self.key, self.edition)[0], item)
                 else:
                     with self.assertRaisesRegex(UpdateError, 'signature'):
                         releases.latest(self.key, self.edition)
                 self.assertEqual(get.call_count, 4)
-                backoff.assert_called_once()
+                clock.sleep.assert_called_once_with(1)
 
     def test_reject_damaged_or_excess_data(self):
         item, _, _ = self.release()
         for payload in [self.data[1:], b'X' + self.data[1:], self.data+b'X']:
             with patch('releases.response', return_value=io.BytesIO(payload)), self.assertRaises(UpdateError):
                 releases.download(item, io.BytesIO(), lambda *a: None)
+
+    def test_github_repository_not_yet_available(self):
+        for previews in (True, False):
+            with patch('releases.metadata', side_effect=UpdateError('missing')), \
+                    patch('releases.atom_tags', side_effect=UpdateError('feed')), \
+                    self.assertRaisesRegex(UpdateError, '^missing$'):
+                releases.latest(self.key, self.edition, include_prereleases=previews)
+
+    def test_no_stable_release_does_not_hide_a_bad_preview_signature(self):
+        invalid = self.metadata_for(None, **{'release-0.10.0alpha3': (b'bad', bytes(64))})
+        with patch('releases.metadata', side_effect=invalid), \
+                patch('releases.atom_tags', return_value=['release-0.10.0alpha3']), \
+                self.assertRaisesRegex(UpdateError, '^signature$'):
+            releases.latest(self.key, self.edition, include_prereleases=True)
 
     def copy(self):
         image = self.folder / 'renamed.AppImage'
@@ -705,6 +978,23 @@ class ReleaseTests(unittest.TestCase):
         self.assertNotIn('trial', json.loads(resumed.state_file.read_text()))
         self.assertEqual(install.image.read_bytes(), self.data)
         self.assertEqual(resumed.pending.read_bytes(), old)
+
+    @unittest.skipIf(os.getuid() == 0, 'Desktop users only')
+    def test_retry_reclaims_partial_before_space_check_and_reports_target(self):
+        install = self.installation()
+        install.reserve()
+        partial = install.folder / 'partial'
+        partial.write_bytes(b'interrupted download')
+        usage = shutil.disk_usage
+        def space(folder):
+            self.assertFalse(partial.exists())
+            return usage(folder)
+        progress = []
+        with self.fixture_feed(), patch('shutil.disk_usage', side_effect=space):
+            item = install.check(lambda target, received: progress.append((target, received)))
+        self.assertEqual(progress, [(item, 0), (item, len(self.data))])
+        self.assertFalse(partial.exists())
+        self.assertEqual(install.pending.read_bytes(), self.data)
 
     @unittest.skipIf(os.getuid() == 0, 'Desktop users only')
     def test_insufficient_space_preserves_previous_image(self):

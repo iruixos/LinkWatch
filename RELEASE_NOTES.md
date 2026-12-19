@@ -1,20 +1,27 @@
-![LinkWatch header](https://raw.githubusercontent.com/iruixos/LinkWatch/refs/heads/main/docs/readme-header.png)
+![LinkWatch Beta](https://raw.githubusercontent.com/iruixos/LinkWatch/beta-1.1.0-4/docs/readme-header-beta.png)
 
-# LinkWatch 1.1.0 Beta 3
+# LinkWatch 1.1.0 Beta 4
 
-December 18, 2026 · `1.1.0-beta.3` · Pre-release
+December 19, 2026 · `1.1.0-beta.4` · Pre-release
 
-## Return to stable at the end of a beta
+## Faster checks and visible downloads
 
-If you upgraded your usual LinkWatch AppImage to Beta 3, the regular updater will offer 1.1.0 when the final release becomes available. Choosing **Restart & install** turns off **Include pre-releases**. Future updates will follow stable releases until you opt in again.
+With automatic updates enabled, LinkWatch checks as soon as the AppImage finishes starting. It requests the signed release files together, reuses connections and checks up to three pre-release tags at a time. Only the chosen AppImage downloads.
 
-This works for both automatic checks and **Check for updates**. Choosing **Later** keeps your current setting. Updates between betas also keep you enrolled.
+- **Watch the version link** at the bottom of the dashboard. It shows the target version and download percentage, then switches to verification at 100%. Click it for details. LinkWatch still waits for your approval to restart.
+- **Choose version…** lists stable builds first and groups pre-releases separately. Dates use your local time. Hover over a build for its publication time. A missing date won't prevent you from selecting a verified build.
+- **Starting offline?** If GitHub is unreachable, scheduled checks retry quietly after 1, 5 and 15 minutes, then return to your usual interval. Manual checks and **On startup only** stay one-shot.
+- **Finish this beta cycle.** If you're on a beta and a newer stable release is available, LinkWatch offers it first, even if the next beta cycle has started. Installing it turns off **Include pre-releases**. You can opt back in later.
 
-## Try Beta 3
+Your installed version handles the download of Beta 4. The faster checks and new footer take effect once you're running Beta 4.
 
-- **From Beta 1, Beta 2 or 1.0.10** · Click the version number, enable **Include pre-releases**, then choose **Check for updates**. Confirm **1.1.0-beta.3** before **Restart & install**.
-- **Alongside stable** · Download an AppImage and keep it at a separate path. A separate beta uses its own profile. Quit the other beta first if another beta is running. Automatic checks and notifications start off for a new side installation.
-- **Choose an edition** · The system Qt AppImage uses your distribution’s Python 3.10+ and PySide6 6.4+ with Qt SVG. The bundled AppImage requires an x86-64-v3 CPU and glibc 2.44 or later.
-- **Return to stable** · If you upgraded in place, open **Choose version… → Latest stable → Prepare downgrade**. Review both versions, then choose **Restart & downgrade**. This turns off pre-releases. Turning off pre-releases by itself keeps the installed version in place.
+## Try Beta 4
 
-For a separate beta, quit it and reopen your regular stable copy. Older versions can forget newer preferences. Please redact private addresses and application names from screenshots when reporting a problem.
+**From LinkWatch 1.0.10 or an earlier 1.1.0 beta**, click the version number, enable **Include pre-releases**, then choose **Check for updates**. Confirm **1.1.0-beta.4** before choosing **Restart & install**.
+
+**To try it alongside stable**, download one AppImage and save it at a separate path. Quit any running beta first. A new standalone beta profile starts with automatic checks and notifications off.
+
+- The **system Qt** AppImage uses your distribution's Python 3.10+ and PySide6 6.4+ with Qt SVG.
+- The **bundled** AppImage requires an x86-64-v3 CPU and glibc 2.44 or later.
+
+**To return to stable early**, open **Choose version… → Latest stable → Prepare downgrade** and review both versions before restarting. For a separate beta, quit it and reopen your usual stable copy. Older versions can forget newer preferences.

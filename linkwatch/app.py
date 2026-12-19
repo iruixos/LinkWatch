@@ -555,6 +555,7 @@ class MainWindow(QMainWindow):
         self.version_label = VersionButton(VERSION)
         self.version_label.clicked.connect(self.updates.present)
         self.updates.ready_changed.connect(self.version_label.set_ready)
+        self.updates.download_changed.connect(self.version_label.set_download)
         footer.addWidget(self.version_label)
         footer.addWidget(label('·  read-only monitoring', 'muted'))
         footer.addStretch()

@@ -12,7 +12,7 @@ import stat
 import subprocess
 import tempfile
 
-from releases import (UpdateError, authenticate, channel_for, download, latest, order, require,
+from releases import (CheckConnections, UpdateError, authenticate, channel_for, download, latest, order, require,
                       selected_release, unique, version_choices)
 
 # The builder appends a build identity after the SquashFS payload. It prevents a
@@ -168,25 +168,26 @@ class Installation:
 
     def check(self, progress, *, include_prereleases=False):
         self.choices.clear()
-        self.selected = None
-        self.release = None
+        self.release = self.selected = None
         self.check_original()
-        item, raw, sig = latest(self.key, self.info['edition'],
-                                include_prereleases=include_prereleases, current=self.current)
-        require(item.source_tag is None or include_prereleases, 'channel')
-        if item.number <= self.current:
-            return None
-        return self.stage_verified(item, raw, sig, progress)
+        with CheckConnections() as connections:
+            item, raw, sig = latest(self.key, self.info['edition'], include_prereleases=include_prereleases,
+                                    current=self.current, connections=connections)
+            require(item.source_tag is None or include_prereleases, 'channel')
+            if item.number <= self.current:
+                return None
+            return self.stage_verified(item, raw, sig, progress, connections=connections)
 
     def list_versions(self, *, include_prereleases, refresh=False):
-        """Browsing never invalidates a pending update or changes the installed file."""
+        """Browsing leaves any prepared update and the installed image alone."""
         self.choices.clear()
         self.check_original()
         choices = version_choices(self.key, self.info['edition'], self.current,
-                                  include_prereleases=include_prereleases, cache=self.version_cache,
-                                  refresh=refresh)
-        self.choices = {choice.release.digest: choice for choice in choices}
-        require(len(self.choices) == len(choices), 'conflict')
+                                  include_prereleases=include_prereleases,
+                                  cache=self.version_cache, refresh=refresh)
+        offers = {choice.release.digest: choice for choice in choices}
+        require(len(offers) == len(choices), 'conflict')
+        self.choices = offers
         return choices
 
     def select(self, identity, progress):
@@ -201,7 +202,7 @@ class Installation:
         item, raw, sig = selected_release(self.key, self.info['edition'], choice)
         return self.stage_verified(item, raw, sig, progress, choice=choice)
 
-    def stage_verified(self, item, raw, sig, progress, *, choice=None):
+    def stage_verified(self, item, raw, sig, progress, *, choice=None, connections=None):
         require(item.number > self.current if choice is None else item == choice.release, 'downgrade')
         # Current and offline checks leave no hidden files at the install path.
         self.reserve()
@@ -209,10 +210,10 @@ class Installation:
         self.remember(item, choice=choice)
         self.save()
         self.old_hash = digest(self.image)
-        if self.pending.exists():
+        if self.pending.exists() or self.pending.is_symlink():
             regular(self.pending)
         if not self.pending.exists() or digest(self.pending) != item.digest:
-            self.stage(item, progress)
+            self.stage(item, progress, connections=connections)
         self.raw, self.sig = raw, sig
         self.validate(item)
         try:
@@ -250,15 +251,15 @@ class Installation:
         if advance:
             self.state[record] = current
 
-    def stage(self, item, progress):
-        require(shutil.disk_usage(self.folder).free > item.size + 1024 * 1024, 'space')
+    def stage(self, item, progress, *, connections=None):
         # Fixed scratch name inside an exclusively locked, owner-only directory.
-        # A terminated download is discarded on the next attempt.
+        # Reclaim an interrupted transfer before checking the available space.
         scratch = self.folder / 'partial'
         scratch.unlink(missing_ok=True)
+        require(shutil.disk_usage(self.folder).free > item.size + 1024 * 1024, 'space')
         try:
             with scratch.open('xb') as out:
-                download(item, out, progress)
+                download(item, out, progress, connections=connections)
                 out.flush()
                 os.fchmod(out.fileno(), 0o700)
                 os.fsync(out.fileno())

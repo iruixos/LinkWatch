@@ -22,7 +22,7 @@ EXIT_UPDATE = 42
 # Run under Python -I so imports cannot come from the working directory.
 sys.path.insert(0, str(HERE))
 from installation import Installation, clean_env, command, digest, regular
-from releases import UpdateError, require
+from releases import PICKER_CACHE_SECONDS, UpdateError, publication_dates, require
 
 
 def in_place_beta(image, env):
@@ -129,12 +129,33 @@ class Session:
         self.info = info
         self.confirmed = None
         self.visible = True
+        self.dates = {}
+        self.dates_until = 0
 
     def send(self, kind, **data):
         os.write(self.channel[1], (json.dumps(dict(type=kind, **data)) + '\n').encode())
 
-    def progress(self, received, total):
-        self.send('progress', received=received, total=total)
+    def progress(self, item, received):
+        self.send('progress', version=item.version, revision=item.revision, id=item.digest,
+                  received=received, total=item.size)
+
+    def version_rows(self, choices, refresh):
+        # A date is display text only. Keep the optional API out of normal checks
+        # and never let it suppress a signed build or trigger a rate-limit retry.
+        expired = time.monotonic() >= self.dates_until
+        if choices and choices.warning != 'limited' and (refresh or expired):
+            try:
+                dates = publication_dates()
+            except (UpdateError, OSError):
+                dates = None
+            # Cache unavailable dates too, but don't extend existing dates on failure.
+            if expired or dates is not None:
+                self.dates = dates or {}
+                self.dates_until = time.monotonic() + PICKER_CACHE_SECONDS
+        visible_dates = self.dates if time.monotonic() < self.dates_until else {}
+        return [dict(self.describe(c.release, c.prerelease),
+                     published_at=visible_dates.get(c.release.source_tag or c.release.label, ''))
+                for c in choices]
 
     def describe(self, item, early):
         return dict(version=item.version, revision=item.revision, id=item.digest,
@@ -168,7 +189,7 @@ class Session:
                             require(type(previews) is bool and type(refresh) is bool)
                             choices = self.install.list_versions(include_prereleases=previews, refresh=refresh)
                             self.send('versions', warning=choices.warning,
-                                      items=[self.describe(c.release, c.prerelease) for c in choices])
+                                      items=self.version_rows(choices, refresh))
                         elif kind == 'select':
                             require(isinstance(msg.get('id'), str), 'selection')
                             release = self.install.select(msg['id'], self.progress)

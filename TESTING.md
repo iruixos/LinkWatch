@@ -1,4 +1,4 @@
-# Verifying LinkWatch 1.1.0-beta.3
+# Verifying LinkWatch 1.1.0-beta.4
 
 ## Automated checks
 
@@ -11,7 +11,7 @@ QT_QPA_PLATFORM=offscreen /usr/bin/python -m unittest discover -s tests -v
 (cd dist && sha256sum -c SHA256SUMS)
 ```
 
-The version command should print `1.1.0-beta.3`. The suite exercises the Qt dashboard, adapter discovery, journal parsing, outage timing, SQLite storage, CSV export, installer and traffic counters. LLDP fixtures include multiple neighbors, escaped fields, a port move, repeated observations and missing discovery data.
+The version command should print `1.1.0-beta.4`. The suite exercises the Qt dashboard, adapter discovery, journal parsing, outage timing, SQLite storage, CSV export, installer and traffic counters. LLDP fixtures include multiple neighbors, escaped fields, a port move, repeated observations and missing discovery data.
 
 ## Network activity
 
@@ -56,17 +56,23 @@ The [pilot](tests/upgrade_pilot.py) builds five disposable AppImages with a temp
 
 The simulated GitHub tag is independent of the signed label. Both the app and `sign_updates.py verify --github` must find a stable release under a different tag. Removing its AppImage must produce a specific error and leave the running file intact. Automatic stable checks must skip Atom.
 
-With **Include pre-releases** on, the beta pilot follows the Atom entry for `beta-1.1.0-3` to a signed `1.1.0-beta.3` build. Check that the app retains the existing profile at the original path. Turning off the option must avoid a downgrade. The pilot tests a manual stable replacement and an explicit return through the version picker. It interrupts the feed while browsing, checks the warning and **Retry** action, then restores the feed before choosing stable. It checks that the signed previous AppImage is reused, the regular profile remains intact and the next check stays on stable. After opting in again, the matching final release must replace the candidate, turn off pre-releases and check only stable releases on the following launch. The unit tests also cover malformed XML, unsafe links, modified signatures, numeric version ordering and clearing a pending early build when the user opts out.
+With **Include pre-releases** on, the beta pilot follows the Atom entry for `beta-1.1.0-4` to a signed `1.1.0-beta.4` build. Check that the app retains the existing profile at the original path. Turning off the option must avoid a downgrade. The pilot tests a manual stable replacement and an explicit return through the version picker. It interrupts the feed while browsing, checks the warning and **Retry** action, then restores the feed before choosing stable. It checks that the signed previous AppImage is reused, the regular profile remains intact and the next check stays on stable. After opting in again, the matching final release must replace the candidate, turn off pre-releases and check only stable releases on the following launch. The unit tests also cover malformed XML, unsafe links, modified signatures, numeric version ordering and clearing a pending early build when the user opts out.
+
+The pilot disconnects its local transport, checks for a silent one-minute retry and restores the connection before advancing the timer. It checks the target version in the footer at 0% and 100%, the local publication date in the picker and the absence of date lookups on ordinary checks. The final stable upgrade skips the preview feed.
 
 The pilot checks silent background downloads, a modal restart prompt, opt-out, deferred installation, reuse of the staged file, one startup request pair, version detection, same-path relaunch, settings, SQLite history and the login entry. For each successful restart, it checks that the confirmation shows only the matching changelog entry. Its final signed build passes the version probe and then exits before GUI readiness. Confirm that the previous image restarts, displays the recovery dialog and skips the failed download on the next check.
 
-To test Beta 2 → Beta 3, repeat the opt-in check on a disposable Beta 2 AppImage. Confirm `beta-1.1.0-3` is offered and both editions keep their own runtime. To test 1.0.10 → 1.1.0-beta.3, use a disposable writable 1.0.10 AppImage. Confirm **Include pre-releases** off offers only stable versions. Turn it on and confirm **Pre-release 1.1.0-beta.3** before **Restart & install**. Check the release notes, close the confirmation, quit and relaunch at the same path. The regular profile should remain in use. Separately launch a freshly downloaded beta at a different path and confirm an independent instance, login option, settings and event database. The standalone source installer must also leave a regular installation alone.
+To test Beta 3 → Beta 4, repeat the opt-in check on a disposable Beta 3 AppImage. Confirm `beta-1.1.0-4` is offered and both editions keep their own runtime. To test 1.0.10 → 1.1.0-beta.4, use a disposable writable 1.0.10 AppImage. Confirm **Include pre-releases** off offers only stable versions. Turn it on and confirm **Pre-release 1.1.0-beta.4** before **Restart & install**. Check the release notes, close the confirmation, quit and relaunch at the same path. The regular profile should remain in use. Separately launch a freshly downloaded beta at a different path and confirm an independent instance, login option, settings and event database. The standalone source installer must also leave a regular installation alone.
 
 In the beta, open **Choose version…**. Check **Back** and Escape, preview filtering, expired metadata, missing editions, changing Latest after selection, a damaged local copy and a failed settings save. No download should occur when browsing. Confirm the current and target versions before choosing **Restart & downgrade**. Reopen 1.0.10 at the same path, check the event count and confirm **Include pre-releases** is off. In all themes, test the error buttons and verify no action is clipped at 850 × 680.
+
+With both channels available, check the shield and layers icons, non-selectable headings and local date tooltips. Check the light Aero dropdown as well as the dark themes. With the date API unavailable, the verified builds should still be selectable. Click the footer during a download and hide the modal again. Neither the dashboard scroll position nor the download should change.
 
 Reopen the picker and check that **Refresh** retains a selection that is still available. Simulate an unreachable tag between two valid entries and confirm later entries remain available. After a successful lookup, simulate an unavailable Atom feed and check **Retry**, the five-minute cache limit and the warning. A fresh signed selection must still match before LinkWatch can stage an AppImage. Confirm that leaving during a retry preserves a previously prepared update.
 
 The ready reminder introduced in **1.0.9** appears when a newer build is ready to install. The pilot starts up to date, hides the dashboard, changes the simulated Latest release and advances the six-hour timer in the temporary build. It expects one startup check, one scheduled check and a single download. Returning to the dashboard should show the ready prompt once. **Later** should leave the [version number pulsing](docs/update-reminder.gif). Click it to reopen the prompt.
+
+With automatic checks enabled, confirm one check as soon as the primary launcher is ready. Verify the offline retry intervals of 1, 5 and 15 minutes before the regular cycle resumes. Manual checks, explicit version selections, signature errors and rate limits should never schedule these short retries.
 
 Check that the interval persists across launches and that **On startup only** disables repeats. Turning off automatic checks should stop both timers without disabling manual checks. Check each theme, reduced motion, minimise and restore. The reminder should stay steady with reduced motion, stop animating while hidden, resume when restored and disappear as installation begins.
 

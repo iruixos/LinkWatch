@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.1.0-beta.4 · December 19, 2026
+
+When automatic updates are enabled, LinkWatch checks as soon as the AppImage is ready. It checks independent release files in parallel and reuses connections during the check and download.
+
+The version link at the bottom of the dashboard shows the target version and download percentage. Click it for details. **Choose version…** groups stable and pre-release builds and shows publication dates when available.
+
+If GitHub is unreachable, scheduled checks retry quietly after 1, 5 and 15 minutes, then return to your normal interval. Manual and startup-only checks don't schedule retries.
+
+When a newer stable release is available to a beta tester, LinkWatch offers it first. Installing it turns off pre-releases for this profile. You can opt back in for a future beta.
+
 ## 1.1.0-beta.3 · December 18, 2026
 
 When a regular update takes you from a beta to a stable release, **Restart & install** now turns off **Include pre-releases** for this profile. You can opt back in for the next beta cycle.
