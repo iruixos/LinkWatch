@@ -22,7 +22,7 @@ jobs:
             libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-sync1 \
             libxcb-xfixes0 libxcb-xkb1 libsm6 libice6 libxrender1 libxi6 \
             libwayland-client0 libwayland-cursor0 libwayland-egl1
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Install pinned x86-64 build wheels
         run: |
           python3 -m venv /tmp/build-env
@@ -72,7 +72,7 @@ jobs:
           with sqlite3.connect(history) as db:
               assert db.execute("select count(*) from events where kind='monitor'").fetchone()[0] > 0
           PY
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: LinkWatch-portable-x86_64
           path: |

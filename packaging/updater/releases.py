@@ -186,6 +186,15 @@ def _get(conn, path):
     return conn.getresponse()
 
 
+def _can_reuse(reply):
+    if reply.will_close or reply.closed:
+        return False
+    # Python 3.11's read1() can exhaust Content-Length before isclosed()
+    # becomes true. The response context closes the reader before pool.put().
+    # Chunked bodies must reach the final chunk, including its trailers.
+    return reply.isclosed() if reply.chunked else reply.length == 0
+
+
 @contextmanager
 def response(url, maximum, *, exact=False, missing='missing', connections=None):
     """HTTPS only, with a bounded set of GitHub asset redirects and no ambient credentials."""
@@ -219,7 +228,7 @@ def response(url, maximum, *, exact=False, missing='missing', connections=None):
                     require(location and len(location) <= 8192, 'redirect')
                     url = urljoin(url, location)
                     # Never wait for or buffer a redirect body just to reuse a socket.
-                    reusable = pool and reply.length == 0 and not reply.will_close
+                    reusable = pool and _can_reuse(reply)
                     continue
                 if reply.status == 404:
                     raise UpdateError(missing)
@@ -232,7 +241,7 @@ def response(url, maximum, *, exact=False, missing='missing', connections=None):
                     require(length.isdecimal() and len(length) <= 10 and int(length) <= maximum)
                     require(not exact or int(length) == maximum, 'corrupt')
                 yield reply
-                reusable = pool and reply.isclosed() and not reply.will_close and reply.length in (0, None)
+                reusable = pool and _can_reuse(reply)
                 return
         except (OSError, http.client.HTTPException) as exc:
             raise UpdateError('offline') from exc

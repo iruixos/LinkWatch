@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.0-beta.5 · December 19, 2026
+
+On systems with Python 3.11, LinkWatch can now fetch several release files over the same GitHub connection. This can shorten the wait before an update starts downloading.
+
+LinkWatch still checks the signature and file integrity before offering to restart. Your monitoring settings, update schedule and pre-release preference stay the same.
+
 ## 1.1.0-beta.4 · December 19, 2026
 
 When automatic updates are enabled, LinkWatch checks as soon as the AppImage is ready. It checks independent release files in parallel and reuses connections during the check and download.

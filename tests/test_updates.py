@@ -459,12 +459,13 @@ class ReleaseTests(unittest.TestCase):
             self.assertFalse(install.folder.exists())
 
     def test_beta_label_preview_gate_and_final_version(self):
-        version, tag = '1.1.0-beta.4', 'beta-1.1.0-4'
+        version, tag = '1.1.0-beta.5', 'beta-1.1.0-5'
         self.assertEqual(sign_updates.release_label('1.1.0-beta.1', 1), 'beta-1.1.0-1')
         self.assertEqual(sign_updates.release_label(version, 1), tag)
         self.assertEqual(sign_updates.release_label('1.1.0', 1), 'release-1.1.0')
         self.assertEqual(sign_updates.release_label('1.1.0', 2), 'release-1.1.0-r2')
         self.assertLess(releases.order('1.0.10', 1), releases.order(version, 1))
+        self.assertLess(releases.order('1.1.0-beta.4', 1), releases.order(version, 1))
         self.assertLess(releases.order(version, 1), releases.order('1.1.0', 1))
         with patch.dict(self.doc, tag=tag):
             preview = self.pair(version)
@@ -478,7 +479,7 @@ class ReleaseTests(unittest.TestCase):
              patch('releases.atom_tags', return_value=[tag]):
             item, _, _ = releases.latest(self.key, self.edition, include_prereleases=True)
             self.assertEqual(item.version, version)
-            self.assertIn('/download/beta-1.1.0-4/LinkWatch-1.1.0-beta.4-', item.url)
+            self.assertIn(f'/download/{tag}/LinkWatch-{version}-', item.url)
 
     def test_beta_prefers_stable_handoff_before_next_cycle(self):
         stable = self.pair('1.1.0')
@@ -486,7 +487,7 @@ class ReleaseTests(unittest.TestCase):
         with (patch('releases.metadata', side_effect=self.metadata_for(stable, future=preview)),
               patch('releases.atom_tags', return_value=['future']) as feed):
             item, *_ = releases.latest(self.key, self.edition, include_prereleases=True,
-                                       current=releases.order('1.1.0-beta.4', 1))
+                                       current=releases.order('1.1.0-beta.5', 1))
             self.assertEqual(item.version, '1.1.0')
             feed.assert_not_called()
             # A stable user explicitly joining the beta is still offered the newest preview.
@@ -587,14 +588,15 @@ class ReleaseTests(unittest.TestCase):
             releases.authenticate(duplicate, self.sign(duplicate), self.key, self.edition)
 
     @staticmethod
-    def http_reply(data=b'OK', *, redirect=None, close=False):
+    def http_reply(data=b'OK', *, redirect=None, close=False, framing=None):
         wire = b'HTTP/1.1 ' + (b'302 Found' if redirect else b'200 OK') + b'\r\n'
         if redirect:
             wire += b'Location: ' + redirect.encode() + b'\r\n'
         if close:
             wire += b'Connection: close\r\n'
         socket = MagicMock()
-        socket.makefile.return_value = io.BytesIO(wire + f'Content-Length: {len(data)}\r\n\r\n'.encode() + data)
+        framing = framing or f'Content-Length: {len(data)}'.encode()
+        socket.makefile.return_value = io.BytesIO(wire + framing + b'\r\n\r\n' + data)
         reply = http.client.HTTPResponse(socket)
         reply.begin()
         return reply
@@ -621,6 +623,37 @@ class ReleaseTests(unittest.TestCase):
         self.assertIs(connect.call_args_list[0].kwargs['context'], connect.call_args_list[1].kwargs['context'])
         self.assertIsNot(connect.call_args_list[0].kwargs['context'], connect.call_args_list[2].kwargs['context'])
 
+    def test_exhausted_content_length_reuses_connection_even_if_reader_still_open(self):
+        first, conn = self.http_reply(), MagicMock()
+        conn.getresponse.side_effect = [first, self.http_reply(b'next')]
+        # Simulate Python 3.11's read1() even on runtimes that close at length zero.
+        with (patch.object(first, 'isclosed', return_value=False),
+              patch('http.client.HTTPSConnection', return_value=conn) as connect,
+              releases.CheckConnections() as pool):
+            self.assertEqual(releases.read_small(releases.ROOT, 5, 'missing', connections=pool), b'OK')
+            self.assertTrue(first.closed)
+            self.assertEqual(releases.read_small(releases.ROOT, 5, 'missing', connections=pool), b'next')
+            connect.assert_called_once()
+        conn.close.assert_called_once()
+
+    def test_only_reuse_complete_responses(self):
+        chunked = b'Transfer-Encoding: chunked'
+        body = b'2\r\nOK\r\n0\r\nX-End: yes\r\n\r\n'
+        for case, reply, reads, reusable in (
+                ('empty', self.http_reply(b''), [b''], True),
+                ('truncated', self.http_reply(b'OK', framing=b'Content-Length: 4'), [b'OK', b''], False),
+                ('complete chunked', self.http_reply(body, framing=chunked), [b'OK', b''], True),
+                ('unread trailer', self.http_reply(body, framing=chunked), [b'OK'], False)):
+            conn = MagicMock()
+            conn.getresponse.return_value = reply
+            with (self.subTest(case=case), patch('http.client.HTTPSConnection', return_value=conn),
+                  releases.CheckConnections() as pool):
+                with releases.response(releases.ROOT, 5, connections=pool) as stream:
+                    for expected in reads:
+                        self.assertEqual(stream.read1(5), expected)
+                self.assertEqual(conn.close.called, not reusable)
+            conn.close.assert_called_once()
+
     def test_stale_keepalive_retries_only_before_headers_and_only_once(self):
         for retry_ok in (True, False):
             old, fresh = MagicMock(), MagicMock()
@@ -636,6 +669,7 @@ class ReleaseTests(unittest.TestCase):
                     with self.assertRaisesRegex(UpdateError, '^offline$'):
                         releases.read_small(releases.ROOT, 5, 'missing', connections=pool)
                 self.assertEqual(connect.call_count, 2)
+                self.assertEqual(old.request.call_count, 2)
                 self.assertEqual(old.request.call_args, fresh.request.call_args)
             old.close.assert_called_once()
             fresh.close.assert_called_once()

@@ -1,23 +1,20 @@
-![LinkWatch Beta](https://raw.githubusercontent.com/iruixos/LinkWatch/beta-1.1.0-4/docs/readme-header-beta.png)
+![LinkWatch Beta](https://raw.githubusercontent.com/iruixos/LinkWatch/beta-1.1.0-5/docs/readme-header-beta.png)
 
-# LinkWatch 1.1.0 Beta 4
+# LinkWatch 1.1.0 Beta 5
 
-December 19, 2026 · `1.1.0-beta.4` · Pre-release
+December 19, 2026 · `1.1.0-beta.5` · Pre-release
 
-## Faster checks and visible downloads
+## Fewer connections during update checks
 
-With automatic updates enabled, LinkWatch checks as soon as the AppImage finishes starting. It requests the signed release files together, reuses connections and checks up to three pre-release tags at a time. Only the chosen AppImage downloads.
+On systems running Python 3.11, LinkWatch could open another connection to GitHub even after it had read the previous release file in full. Beta 5 reuses that connection for the next request when the server allows it. This can shorten update checks, particularly on higher-latency connections.
 
-- **Watch the version link** at the bottom of the dashboard. It shows the target version and download percentage, then switches to verification at 100%. Click it for details. LinkWatch still waits for your approval to restart.
-- **Choose version…** lists stable builds first and groups pre-releases separately. Dates use your local time. Hover over a build for its publication time. A missing date won't prevent you from selecting a verified build.
-- **Starting offline?** If GitHub is unreachable, scheduled checks retry quietly after 1, 5 and 15 minutes, then return to your usual interval. Manual checks and **On startup only** stay one-shot.
-- **Finish this beta cycle.** If you're on a beta and a newer stable release is available, LinkWatch offers it first, even if the next beta cycle has started. Installing it turns off **Include pre-releases**. You can opt back in later.
+LinkWatch closes the connections at the end of the check and download. It still verifies the signed manifest and the AppImage before asking you to restart. Your update schedule, pre-release preference and monitoring settings stay the same.
 
-Your installed version handles the download of Beta 4. The faster checks and new footer take effect once you're running Beta 4.
+The fix also restores the Debian 12 portable AppImage build. Its tests now cover complete, interrupted and chunked responses. The GitHub workflow uses Node.js 24 for checkout and artifact upload.
 
-## Try Beta 4
+## Try Beta 5
 
-**From LinkWatch 1.0.10 or an earlier 1.1.0 beta**, click the version number, enable **Include pre-releases**, then choose **Check for updates**. Confirm **1.1.0-beta.4** before choosing **Restart & install**.
+**From LinkWatch 1.0.10 or an earlier 1.1.0 beta**, click the version number, enable **Include pre-releases**, then choose **Check for updates**. Confirm **1.1.0-beta.5** before choosing **Restart & install**.
 
 **To try it alongside stable**, download one AppImage and save it at a separate path. Quit any running beta first. A new standalone beta profile starts with automatic checks and notifications off.
 

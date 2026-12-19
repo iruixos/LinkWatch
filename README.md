@@ -21,7 +21,7 @@
 
 LinkWatch is a Linux desktop monitor for investigating intermittent network links. It shows carrier state, negotiated speed, the connected switch and port when advertised, and a history of link losses and recoveries. Use it to answer questions such as *When did Ethernet go down?*, *How long did recovery take?* and *Which switch port did the adapter see afterward?*
 
-**1.1.0 Beta 4** · Check for updates sooner, watch downloads in the footer and browse stable and pre-release builds by publication date. [Release notes](RELEASE_NOTES.md)
+**1.1.0 Beta 5** · LinkWatch can reuse GitHub connections on Python 3.11 when it checks for updates. This release also fixes the portable AppImage build on Debian 12. [Release notes](RELEASE_NOTES.md)
 
 ## Run the AppImage
 
@@ -29,25 +29,25 @@ Keep the beta at a separate path to run it alongside stable. The two beta editio
 
 ### System Qt edition for CachyOS and Arch
 
-`LinkWatch-1.1.0-beta.4-x86_64-system-qt.AppImage` uses your system’s `/usr/bin/python3` (Python 3.10+) and PySide6 6.4+ with Qt SVG. This is the option for x86-64-v3 laptops and other x86-64 machines whose distribution supplies the desktop runtime. On CachyOS or Arch, install the dependencies once. If the source installation already runs on this machine, you have them.
+`LinkWatch-1.1.0-beta.5-x86_64-system-qt.AppImage` uses your system’s `/usr/bin/python3` (Python 3.10+) and PySide6 6.4+ with Qt SVG. This is the option for x86-64-v3 laptops and other x86-64 machines whose distribution supplies the desktop runtime. On CachyOS or Arch, install the dependencies once. If the source installation already runs on this machine, you have them.
 
 ```sh
 sudo pacman -S --needed python pyside6 qt6-svg openssl
-sha256sum -c LinkWatch-1.1.0-beta.4-x86_64-system-qt.AppImage.sha256
-chmod +x LinkWatch-1.1.0-beta.4-x86_64-system-qt.AppImage
-./LinkWatch-1.1.0-beta.4-x86_64-system-qt.AppImage
+sha256sum -c LinkWatch-1.1.0-beta.5-x86_64-system-qt.AppImage.sha256
+chmod +x LinkWatch-1.1.0-beta.5-x86_64-system-qt.AppImage
+./LinkWatch-1.1.0-beta.5-x86_64-system-qt.AppImage
 ```
 
 Run the AppImage as your desktop user. For application-menu integration, open the system Qt file in Gear Lever. For an existing Gear Lever installation, use its option to replace the previous AppImage.
 
 ### Bundled edition for x86-64-v3
 
-`LinkWatch-1.1.0-beta.4-x86_64-v3.AppImage` bundles Python, PySide6 and Qt. It requires an **x86-64-v3 CPU and glibc 2.44 or later**. Run `getconf GNU_LIBC_VERSION` to check glibc. In the output of `/lib64/ld-linux-x86-64.so.2 --help`, look for `x86-64-v3 (supported, searched)`. A bare `x86-64-v3` line indicates that this CPU cannot run the bundled edition.
+`LinkWatch-1.1.0-beta.5-x86_64-v3.AppImage` bundles Python, PySide6 and Qt. It requires an **x86-64-v3 CPU and glibc 2.44 or later**. Run `getconf GNU_LIBC_VERSION` to check glibc. In the output of `/lib64/ld-linux-x86-64.so.2 --help`, look for `x86-64-v3 (supported, searched)`. A bare `x86-64-v3` line indicates that this CPU cannot run the bundled edition.
 
 ```sh
-sha256sum -c LinkWatch-1.1.0-beta.4-x86_64-v3.AppImage.sha256
-chmod +x LinkWatch-1.1.0-beta.4-x86_64-v3.AppImage
-./LinkWatch-1.1.0-beta.4-x86_64-v3.AppImage
+sha256sum -c LinkWatch-1.1.0-beta.5-x86_64-v3.AppImage.sha256
+chmod +x LinkWatch-1.1.0-beta.5-x86_64-v3.AppImage
+./LinkWatch-1.1.0-beta.5-x86_64-v3.AppImage
 ```
 
 For either edition, append `--version` to print the version or `--minimized` to start in the tray. If FUSE mounting is unavailable, append `--appimage-extract-and-run` to the launch command. Before removing an AppImage, turn off login startup in Preferences, quit LinkWatch and remove the file or its Gear Lever entry.
@@ -62,7 +62,7 @@ Both editions use the host’s `journalctl` for kernel logs, `nmcli` for switch 
 
 If you still run 1.0.5 or earlier, download a new AppImage manually. Earlier updaters cannot use the current release tags.
 
-**When the final release arrives.** Beta 4 offers a newer stable release first, even if the next beta cycle has started. Starting with Beta 3, approving a regular update from a beta to stable turns off **Include pre-releases** for that profile. This applies to automatic checks and **Check for updates**. **Later** keeps your choice. Beta-to-beta updates keep you enrolled. You can opt in again for a future beta.
+**When the final release arrives.** LinkWatch offers a newer stable release first, even if the next beta cycle has started. Approving a regular update from a beta to stable turns off **Include pre-releases** for that profile. This applies to automatic checks and **Check for updates**. **Later** keeps your choice. Beta-to-beta updates keep you enrolled. You can opt in again for a future beta.
 
 ### Choose a version or return to stable
 
@@ -72,7 +72,7 @@ For an AppImage upgraded in place, click the **version number** at the bottom of
 2. Select a version for the installed edition. Choose **Prepare downgrade** for an older build or **Prepare update** for a newer one. LinkWatch checks the release again and verifies the saved AppImage or downloads a fresh copy.
 3. Check the source and destination versions. **Later** keeps your running version. **Restart & downgrade** or **Restart & install** approves the switch. Installing a stable build from the picker turns off pre-releases for this profile. Older builds may lack fixes and may forget settings introduced later.
 
-Returning from **1.1.0-beta.4** to **1.0.10** preserves the regular profile, login path and event history. The older release has its original Updates window. Enable **Include pre-releases** there if you want to try the beta again. Automatic checks may offer a newer stable build, and always ask before restarting. To stay on a particular older build without further offers, disable automatic checks.
+Returning from **1.1.0-beta.5** to **1.0.10** preserves the regular profile, login path and event history. The older release has its original Updates window. Enable **Include pre-releases** there if you want to try the beta again. Automatic checks may offer a newer stable build, and always ask before restarting. To stay on a particular older build without further offers, disable automatic checks.
 
 For a **separate beta**, quit it and open your usual stable copy. Switching that separate AppImage to stable replaces only its executable and opens the regular profile. Close any running stable copy first. The beta profile stays separate.
 
@@ -121,14 +121,14 @@ You need Bash, Python 3 and PySide6 (Qt 6). The supplied installer uses `/usr/bi
 sudo pacman -S --needed python pyside6 unzip
 ```
 
-Download **Source code (zip)** from the [Beta 4 release](https://github.com/iruixos/LinkWatch/releases/tag/beta-1.1.0-4), extract the archive and run `./install.sh` inside the extracted folder as your regular desktop user. The repository root contains the full source.
+Download **Source code (zip)** from the [Beta 5 release](https://github.com/iruixos/LinkWatch/releases/tag/beta-1.1.0-5), extract the archive and run `./install.sh` inside the extracted folder as your regular desktop user. The repository root contains the full source.
 
 If you have the separate maintainer archive and its matching `SHA256SUMS`, you can use these commands. The checksum applies only to that archive. GitHub generates its own source archives with different filenames and bytes.
 
 ```sh
 sha256sum -c SHA256SUMS
-unzip iruixos-linkwatch-1.1.0-beta.4.zip
-cd iruixos-linkwatch-1.1.0-beta.4
+unzip iruixos-linkwatch-1.1.0-beta.5.zip
+cd iruixos-linkwatch-1.1.0-beta.5
 ./install.sh
 ```
 
@@ -298,7 +298,7 @@ The helper installer needs a C compiler and `setcap`. On CachyOS or Arch you can
 **AppImage install.** An existing helper works across upgrades. For a first installation, extract the two setup files and their license to a new directory. Use the path to your AppImage, including its Gear Lever filename if you integrated it.
 
 ```sh
-./LinkWatch-1.1.0-beta.4-x86_64-system-qt.AppImage --appimage-extract-and-run --extract-traffic-helper ./LinkWatch-helper && sudo ./LinkWatch-helper/install-traffic-helper.sh
+./LinkWatch-1.1.0-beta.5-x86_64-system-qt.AppImage --appimage-extract-and-run --extract-traffic-helper ./LinkWatch-helper && sudo ./LinkWatch-helper/install-traffic-helper.sh
 ```
 
 LinkWatch retries automatically and starts drawing the split graphs after a complete sampling interval. Earlier gaps stay blank.
@@ -337,7 +337,7 @@ QT_QPA_PLATFORM=offscreen /usr/bin/python -m unittest discover -s tests -v
 /usr/bin/python build_release.py
 ```
 
-The build writes `dist/iruixos-linkwatch-1.1.0-beta.4.zip` and `dist/SHA256SUMS`. The repository root contains the official source. Archived development builds and generated release artifacts are excluded from the release payload. [Verification guide](TESTING.md) · [Release notes](RELEASE_NOTES.md) · [Sign and publish an AppImage update](UPDATES.md)
+The build writes `dist/iruixos-linkwatch-1.1.0-beta.5.zip` and `dist/SHA256SUMS`. The repository root contains the official source. Archived development builds and generated release artifacts are excluded from the release payload. [Verification guide](TESTING.md) · [Release notes](RELEASE_NOTES.md) · [Sign and publish an AppImage update](UPDATES.md)
 
 Build AppImages using Python 3.11+ and OpenSSL 3+. Each image includes the public verification key. Run `--update-info` on the finished AppImage to inspect its edition, version, revision and key fingerprint.
 
