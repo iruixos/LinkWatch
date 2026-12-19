@@ -18,7 +18,7 @@ def build(dist=None):
     dist.mkdir(exist_ok=True)
     paths = {Path('linkwatch') / name for name in PROGRAM_FILES}
     paths.update(map(Path, SUPPORT_FILES))
-    paths.update(map(Path, ('install.sh', 'build_release.py', 'sign_updates.py', '.gitignore')))
+    paths.update(map(Path, ('install.sh', 'build_release.py', 'sign_updates.py', '.gitignore', '.gitattributes')))
     paths.update(p.relative_to(root) for p in (root / 'tests').iterdir()
                  if p.is_file() and p.suffix in {'.py', '.c'})
     packaging = Path('packaging/appimage')

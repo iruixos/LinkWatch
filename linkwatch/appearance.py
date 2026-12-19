@@ -104,8 +104,15 @@ def stylesheet(theme: str, p: Palette) -> str:
     QPushButton:pressed {{ background: {p.border}; }}
     QPushButton:disabled, QCheckBox:disabled, QComboBox:disabled, QSpinBox:disabled {{ color: {p.muted}; }}
     QComboBox QAbstractItemView {{ background: {p.card}; color: {p.fg}; }}
-    QTableWidget {{ background: {p.bg}; alternate-background-color: {p.panel}; color: {p.fg};
+    QTableView {{ background: {p.bg}; alternate-background-color: {p.panel}; color: {p.fg};
         border: 1px solid {p.border}; border-radius: 8px; gridline-color: {p.border}; }}
+    QFrame#activityPane QPushButton, QFrame#activityPane QComboBox, QFrame#activityPane QLineEdit {{
+        font-size: 12px; padding: 4px 7px; }}
+    QFrame#activityPane QCheckBox {{ font-size: 12px; }}
+    QFrame#activityPane QPushButton:checked {{
+        color: {p.bg}; background: {p.accent}; border-color: {p.accent}; font-weight: 600; }}
+    QFrame#activityPane QHeaderView::section {{ padding: 5px 4px; font-size: 12px; }}
+    QFrame#activityPane QTableView {{ selection-background-color: {p.selected}; selection-color: {p.bg}; }}
     QHeaderView::section {{ background: {p.card}; color: {p.muted}; border: 0;
         border-bottom: 1px solid {p.border}; padding: 8px 7px; font-weight: 600; }}
     QPlainTextEdit {{ background: {p.bg}; border: 1px solid {p.border}; border-radius: 7px;
@@ -127,7 +134,7 @@ _EXTRA_STYLES = {
     'Retro Terminal': """
         QWidget { font-family: "IBM Plex Mono", "Cascadia Mono", "Liberation Mono", monospace; }
         QFrame#panel, QFrame#metric, QLabel#reviewNote, QPushButton, QComboBox, QSpinBox,
-        QLineEdit, QPlainTextEdit, QTableWidget, QTabWidget::pane, QScrollBar::handle:vertical {
+        QLineEdit, QPlainTextEdit, QTableView, QTabWidget::pane, QScrollBar::handle:vertical {
             border-radius: 0; }
         QTabBar::tab:selected { background: #00c86d; color: #011a0f; }
     """,

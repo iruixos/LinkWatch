@@ -16,7 +16,7 @@ from pathlib import Path
 import sys
 import time
 
-from PySide6.QtCore import (QObject, QProcess, QTimer, Qt, Signal, QUrl, QLockFile, QMetaObject, Q_ARG,
+from PySide6.QtCore import (QEvent, QObject, QProcess, QTimer, Qt, Signal, QUrl, QLockFile, QMetaObject, Q_ARG,
                             QPointF, QRectF, qVersion)
 from PySide6.QtGui import (QColor, QDesktopServices, QIcon, QPainter, QPalette, QPen,
                            QPixmap, QPainterPath, QLinearGradient, QBrush, QKeySequence)
@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, 
     QMessageBox, QFileDialog, QScrollArea, QSizePolicy, QTabWidget)
 
 from .appearance import appearance, stylesheet
+from .activityview import ActivityPage
 from .preferences import SettingsDialog
 from .startup import APP_ID, save_preferences
 from .traffic import TrafficClassifier
@@ -36,7 +37,7 @@ from .brandcredit import BrandCredit, VersionButton
 from .brandheader import BrandHeader
 from .header_art import brand_icon
 from .updates import EXIT_UPDATE, UpdateDialog, parent_channel
-from .core import (APP, VERSION, Settings, Snapshot, Event, Store, LABELS,
+from .core import (APP, PROFILE, VERSION, Settings, Snapshot, Event, Store, LABELS,
     config_dir, state_dir, boot_id, snapshot, journal_event,
     changes, rates, duration, local_time, export_csv, csv_text, sampled_uptime)
 from .hardware import collect, hardware_changes, Hardware, WATCH, FLOW, PRESSURE, module_alarms
@@ -537,6 +538,8 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(history, 'Events')
         self.tabs.addTab(self.build_outages(), 'Outages && stability')
         self.tabs.addTab(self.build_hardware(), 'Hardware diagnostics')
+        self.activity = ActivityPage(self.boot)
+        self.tabs.addTab(self.activity, 'Network activity')
         self.fit_active_tab()
         self.tabs.currentChanged.connect(self.tab_changed)
         outer.addWidget(self.tabs, 1)
@@ -688,6 +691,7 @@ class MainWindow(QMainWindow):
 
     def tab_changed(self, *_):
         self.fit_active_tab()
+        self.sync_activity()
         self.event_revision = -1
         self.outage_revision = -1
         self.refresh()
@@ -850,11 +854,13 @@ class MainWindow(QMainWindow):
         self.graph.set_appearance(self.colors)
         self.outage_chart.colors = self.colors
         self.outage_chart.update()
+        self.activity.set_appearance(self.colors)
         # Severity colours are stored in table items. Reapply them at the next
         # visible history refresh, even if there are no new events.
         self.event_revision = -1
 
     def start_monitor(self):
+        self.activity.set_adapter(self.settings.interface)
         self.reset_neighbor_query()
         self.last_neighbor = self.store.last_neighbors(self.settings.interface, self.settings.adapter_id)
         self.previous = None
@@ -1322,6 +1328,25 @@ class MainWindow(QMainWindow):
         super().resizeEvent(event)
         self.banner.fit_window_height(event.size().height())
 
+    def sync_activity(self):
+        if hasattr(self, 'activity'):
+            self.activity.set_active(self.tabs.currentWidget() is self.activity
+                                     and self.isVisible() and not self.isMinimized())
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.sync_activity()
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        if hasattr(self, 'activity'):
+            self.activity.set_active(False)
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.WindowStateChange:
+            self.sync_activity()
+
     def closeEvent(self, event):
         if not self.allow_close and QSystemTrayIcon.isSystemTrayAvailable():
             event.ignore()
@@ -1337,6 +1362,7 @@ class MainWindow(QMainWindow):
         QApplication.instance().quit()
 
     def shutdown(self):
+        self.activity.shutdown()
         self.updates.active_dialog.hide()
         self.updates.disconnect_parent()
         self.timer.stop()
@@ -1356,7 +1382,7 @@ def activation_server_name(directory: Path) -> str:
     name = f'{APP_ID}-{os.getuid()}'
     # Keep the existing address for upgrades in the default profile. Separate
     # XDG state directories each hold their own instance lock and socket.
-    if directory.resolve() != (Path.home() / '.local/state/iruixos-linkwatch').resolve():
+    if directory.resolve() != (Path.home() / '.local/state' / PROFILE).resolve():
         name += '-' + hashlib.sha256(os.fsencode(directory.resolve())).hexdigest()[:24]
     return name
 

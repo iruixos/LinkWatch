@@ -26,6 +26,13 @@ sys.path.pop(0)
 PUBLIC = UPDATER / 'public.pem'
 
 
+def release_label(version, revision):
+    beta = re.fullmatch(r'(\d+\.\d+\.\d+)-?beta\.?\d+', version)
+    if beta:
+        return f'beta-{beta[1]}'
+    return f'release-{version}{suffix(revision)}'
+
+
 def targets(images, version=VERSION):
     der = subprocess.check_output(['openssl', 'pkey', '-pubin', '-in', PUBLIC, '-outform', 'DER'])
     fingerprint = hashlib.sha256(der).hexdigest()
@@ -96,7 +103,7 @@ def run(args):
     signature = args.out / (NAME + '.sig')
     if args.action == 'create':
         revision = max(item['revision'] for item in items)
-        tag = args.tag if args.tag is not None else f'release-{VERSION}{suffix(revision)}'
+        tag = args.tag if args.tag is not None else release_label(VERSION, revision)
         require(valid_tag(tag), 'Expected a simple release label without path separators')
         require(not args.out.exists(), 'Use a new metadata directory')
         require(1 <= args.days <= 365, 'Choose a lifetime of 1 to 365 days')

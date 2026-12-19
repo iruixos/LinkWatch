@@ -4,6 +4,7 @@ on:
   push:
     tags:
       - 'release-*'
+      - 'beta-*'
 permissions:
   contents: read
 jobs:
@@ -62,8 +63,11 @@ jobs:
             /tmp/linkwatch-smoke.AppImage --appimage-extract-and-run || test "$?" -eq 124
           python3 - <<'PY'
           from pathlib import Path
+          import json
           import sqlite3
-          history = Path('/home/smoke/.local/state/iruixos-linkwatch/events.sqlite3')
+          version = json.loads(Path('build.json').read_text())['version']
+          profile = 'iruixos-linkwatch-beta' if '-beta.' in version else 'iruixos-linkwatch'
+          history = Path('/home/smoke/.local/state') / profile / 'events.sqlite3'
           assert history.is_file()
           with sqlite3.connect(history) as db:
               assert db.execute("select count(*) from events where kind='monitor'").fetchone()[0] > 0

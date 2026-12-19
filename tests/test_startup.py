@@ -20,7 +20,7 @@ class StartupTests(unittest.TestCase):
         env = patch.dict(os.environ, XDG_CONFIG_HOME=str(self.root), APPIMAGE='')
         env.start()
         self.addCleanup(env.stop)
-        self.path = self.root / 'autostart/org.iruixos.linkwatch.desktop'
+        self.path = self.root / 'autostart' / f'{startup.APP_ID}.desktop'
 
     def test_old_profile_and_explicit_modes(self):
         path = self.root / 'settings.json'

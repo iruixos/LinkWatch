@@ -24,8 +24,14 @@ from .appearance import ACCENTS, THEME_NAMES
 if TYPE_CHECKING:
     from .neighbors import NeighborSnapshot
 
-VERSION = '1.0.10'
-APP = 'iruixos LinkWatch'
+VERSION = '1.1.0-beta.1'
+IS_BETA = '-beta.' in VERSION
+APP = 'iruixos LinkWatch Beta' if IS_BETA else 'iruixos LinkWatch'
+# A separate beta download has its own settings, event database and login
+# entry. A signed update of an existing AppImage keeps its original profile.
+SIDE_BETA = IS_BETA and not (os.environ.get('APPIMAGE') and os.environ.get('LINKWATCH_UPDATE_FD')
+                             and os.environ.pop('LINKWATCH_IN_PLACE_BETA', '') == '1')
+PROFILE = 'iruixos-linkwatch-beta' if SIDE_BETA else 'iruixos-linkwatch'
 UPDATE_INTERVALS = (0, 1, 6, 12, 24)  # Hours after a check. Zero means startup only.
 SYS_NET = Path('/sys/class/net')
 SYS_MODULE = Path('/sys/module')
@@ -45,11 +51,11 @@ def xdg(env: str, default: str) -> Path:
 
 
 def config_dir() -> Path:
-    return xdg('XDG_CONFIG_HOME', '.config') / 'iruixos-linkwatch'
+    return xdg('XDG_CONFIG_HOME', '.config') / PROFILE
 
 
 def state_dir() -> Path:
-    return xdg('XDG_STATE_HOME', '.local/state') / 'iruixos-linkwatch'
+    return xdg('XDG_STATE_HOME', '.local/state') / PROFILE
 
 
 def boot_id() -> str:
@@ -135,7 +141,8 @@ class Settings:
         path = path or config_dir() / 'settings.json'
         if not path.exists():
             adapters = list_adapters()
-            return cls(interface='enp6s0' if 'enp6s0' in adapters or not adapters else adapters[0], expected_speed=0)
+            return cls(interface='enp6s0' if 'enp6s0' in adapters or not adapters else adapters[0],
+                       expected_speed=0, notifications=not SIDE_BETA, automatic_updates=not SIDE_BETA)
         data = json.loads(path.read_text())
         if not isinstance(data, dict):
             raise ValueError('Settings must be a JSON object.')

@@ -5,9 +5,9 @@ from pathlib import Path
 import sys
 import tempfile
 
-from .core import xdg
+from .core import APP, SIDE_BETA, xdg
 
-APP_ID = 'org.iruixos.linkwatch'
+APP_ID = 'org.iruixos.linkwatch.beta' if SIDE_BETA else 'org.iruixos.linkwatch'
 
 
 def autostart_path():
@@ -53,7 +53,7 @@ def desktop_entry(root, autostart=False, *, appimage=None, checkout=False):
         icon = str(root / 'linkwatch/icon.svg').replace('\\', '\\\\')
     if autostart:
         command += ' --login'
-    entry = ('[Desktop Entry]\nType=Application\nName=iruixos LinkWatch\n'
+    entry = (f'[Desktop Entry]\nType=Application\nName={APP}\n'
              'Comment=Read-only network adapter and kernel link monitor\n'
              f'Exec={command}\nIcon={icon}\nTerminal=false\nCategories=System;Monitor;Network;\n')
     if checkout:

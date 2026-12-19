@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.1.0-beta.1 · December 18, 2026
+
+Open **Network activity** to see live TCP and UDP connections and listening ports across all interfaces in this network namespace. The graph still follows the monitored adapter.
+
+Filter by app, PID, address or port. **Pause** freezes the view. Press **Enter** on a row for details, or **Ctrl+C** to copy its endpoint. **Look up name** sends one address to your system resolver when requested.
+
+Socket collection stops and the list clears when you leave the tab, hide the window or minimize it. No socket history is saved. Process names and connection direction can be unavailable.
+
+To go back to stable, click the version number and open **Choose version…**. Select **Latest stable**, then **Prepare downgrade**. Review both versions and choose **Restart & downgrade**. Returning to stable this way turns off pre-releases. Scheduled checks only offer newer builds.
+
+This is a beta. A separate beta download uses its own profile. An in-app upgrade retains the settings and history of the original installation.
+
 ## 1.0.10 · December 18, 2026
 
 **Preferences** now groups settings in six sections. Open **Appearance** to preview a theme on the dashboard. **Cancel** restores the previous look.

@@ -17,7 +17,8 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 sys.path.insert(0, str(ROOT))
 from installer import PROGRAM_FILES
-from linkwatch.core import VERSION
+from linkwatch.core import APP, VERSION
+from linkwatch.startup import APP_ID
 sys.path.insert(0, str(ROOT / 'packaging/updater'))
 from releases import channel_for
 sys.path.pop(0)
@@ -107,7 +108,7 @@ def stage_shared_files(appdir):
     copy(ROOT / 'LICENSE', helper / 'LICENSE')
     copy(ROOT / 'LICENSE', appdir / 'usr/share/licenses/LinkWatch/LICENSE')
 
-    name = 'org.iruixos.linkwatch'
+    name = APP_ID
     icon = Path(f'usr/share/icons/hicolor/scalable/apps/{name}.svg')
     copy(ROOT / 'linkwatch/icon.svg', appdir / icon)
     (appdir / f'{name}.svg').symlink_to(icon)
@@ -115,7 +116,7 @@ def stage_shared_files(appdir):
     desktop = Path(f'usr/share/applications/{name}.desktop')
     (appdir / desktop).parent.mkdir(parents=True)
     (appdir / desktop).write_text(
-        '[Desktop Entry]\nType=Application\nName=iruixos LinkWatch\n'
+        f'[Desktop Entry]\nType=Application\nName={APP}\n'
         f'Exec=AppRun\nIcon={name}\nTerminal=false\nCategories=System;Monitor;Network;\n'
         f'X-AppImage-Version={VERSION}\n'
     )

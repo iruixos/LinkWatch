@@ -2,16 +2,16 @@
 
 [Using automatic updates](README.md#appimage-updates) · [Test a restart and rollback](TESTING.md#exercise-appimage-updates)
 
-**Keep the usual `release-x.y.z` tags.** For LinkWatch 1.0.10, use source version `1.0.10`, GitHub tag `release-1.0.10` and the upload folder `dist/release-1.0.10/`. The signer records a label for maintainers. GitHub selects the actual download path, so the client works even when the release label and GitHub tag differ.
+**1.1.0 Beta 1** uses application version `1.1.0-beta.1`, the signed `preview` channel, tag `beta-1.1.0` and upload folder `dist/beta-1.1.0/`. Publish it from the beta commit as a **pre-release**. Leave `release-1.0.10` as Latest. The branch name and tag prefix alone do not control eligibility. Users on 1.0.10 can opt in through **Include pre-releases**.
 
 **One-time migration.** Users on 1.0.5 or earlier need to [install 1.0.10 manually](README.md#appimage-updates). The 1.0.4 and 1.0.5 clients require a signed tag starting with `v`. Their signed files point at paths like `/releases/download/v1.0.5/` while the assets are under `/releases/download/release-1.0.5/`. Changing the JSON breaks the signature, and even a freshly signed `release-` tag fails the old client’s validation. Leave the existing releases intact. Versions 1.0.6 through 1.0.9 can receive 1.0.10 in-app.
 
 ## 1. Prepare the release
 
 - Keep the same Ed25519 release key. Its public half is [public.pem](packaging/updater/public.pem). Keep the encrypted private key and a separate passphrase backup outside the source tree and release assets. Anyone with both can authorize executable code. Losing the key leaves existing installations without a trusted path to future updates.
-- Set `VERSION` in [core.py](linkwatch/core.py) to three decimal components, for example `1.0.10`. Update the changelog, release notes and user-facing version references. Build from a clean checkout, using the [documented tools](README.md#run-the-tests-and-build-the-release). Test on each supported CPU and library baseline.
-- Write the user-facing changes in [CHANGELOG.md](CHANGELOG.md) **before building**. Use a heading like `## 1.0.10 · December 18, 2026` with the exact version, including any pre-release suffix. The date is optional. The confirmation displays the Markdown below that heading up to the next `##` heading. Keep install instructions in [RELEASE_NOTES.md](RELEASE_NOTES.md). Each signed AppImage includes the changelog, so edits on GitHub after publication do not change the in-app notes.
-- Use new bytes only with a new version or revision. A normal release uses revision 1, with tag `release-1.0.10`. A packaging-only rebuild can use `--revision 2` in the local AppImage builder, appending `-r2` to the affected asset basename. The default signed label uses the highest revision in the release, for example `release-1.0.10-r2`. Include unchanged editions using the exact previously published files. Start revisions at 1 for each new version.
+- Set `VERSION` in [core.py](linkwatch/core.py) to a three-part version with an optional numbered pre-release suffix, such as `1.1.0-beta.1`. Update the changelog, release notes and user-facing references. Build from a clean checkout with the [documented tools](README.md#run-the-tests-and-build-the-release). Test on each supported CPU and library baseline.
+- Write the user-facing changes in [CHANGELOG.md](CHANGELOG.md) **before building**. Use a heading like `## 1.1.0-beta.1 · December 18, 2026` with the exact version, including any pre-release suffix. The date is optional. The confirmation displays the Markdown below that heading up to the next `##` heading. Keep install instructions in [RELEASE_NOTES.md](RELEASE_NOTES.md). Each signed AppImage includes the changelog, so edits on GitHub after publication do not change the in-app notes.
+- Use new bytes only with a new version or revision. A normal stable release uses revision 1 and a tag such as `release-1.0.10`. A numbered beta defaults to `beta-x.y.z`. Give each publication a unique tag. If the numeric part repeats, supply a fresh label with `--tag` and use a matching output folder. Never move a published tag. A packaging-only rebuild can use `--revision 2` in the local AppImage builder, appending `-r2` to the affected asset basename. The default stable label uses the highest revision in the release, for example `release-1.0.10-r2`. Include unchanged editions using the exact previously published files. Start revisions at 1 for each new version.
 - Keep each edition’s CPU and library requirements stable. The local builder produces `x86_64-system-qt` and, on the current Arch build machine, `x86_64-v3`. The separate [Debian workflow](.github/workflows/appimage.yml) can supply `x86_64`. Download and test that artifact before signing if you plan to offer it. A missing edition stays on its installed version.
 
 From the project root, use Bash as a regular desktop user. The following commands prepare a normal two-edition release. Use an empty build directory or a fresh checkout so prior releases remain intact.
@@ -26,7 +26,8 @@ runtime=packaging/appimage/portable-runtime-x86_64
 python3 -B packaging/appimage/build.py --runtime "$runtime" --system-qt
 python3 -B packaging/appimage/build.py --runtime "$runtime"
 version=$(python3 -B -m linkwatch --version)
-out="dist/release-$version"
+tag=$(python3 -B -c 'from sign_updates import VERSION, release_label; print(release_label(VERSION, 1))')
+out="dist/$tag"
 images=("dist/LinkWatch-$version-x86_64-system-qt.AppImage" "dist/LinkWatch-$version-x86_64-v3.AppImage")
 for image in "${images[@]}"; do
     "$image" --appimage-extract-and-run --version
@@ -43,7 +44,7 @@ Use the same Bash session. Substitute your encrypted Ed25519 PKCS#8 key path. Th
 
 ```bash
 key=/secure/path/to/linkwatch-private.pem
-python3 -B sign_updates.py create --key "$key" --out "$out" "${images[@]}"
+python3 -B sign_updates.py create --key "$key" --tag "$tag" --out "$out" "${images[@]}"
 for image in "${images[@]}"; do
     cp -- "$image" "$image.sha256" "$out/"
 done
@@ -58,35 +59,36 @@ Metadata is valid for 180 days by default. Use `--days N` for 1–365 days. Plan
 
 ## 3. Publish on GitHub
 
-1. In [GitHub Releases](https://github.com/iruixos/LinkWatch/releases), prepare a draft for `release-1.0.10` or the release tag you chose. Pushing a `release-*` tag triggers the portable build workflow. Other tags can use its manual trigger. Select the matching source commit. Paste the user-facing release notes.
+1. In [GitHub Releases](https://github.com/iruixos/LinkWatch/releases), prepare a draft for `beta-1.1.0`. Target the exact beta commit you built. Pushing a `beta-*` or `release-*` tag triggers the portable workflow. Paste the [release notes](RELEASE_NOTES.md).
 2. Attach the files **inside** the version directory as separate assets. Include every signed AppImage, each matching `.AppImage.sha256`, the source ZIP, `SHA256SUMS`, `updates-v1.json` and `updates-v1.json.sig`. Keep names, capitalization and bytes intact. The portable build workflow produces a build artifact only. It does not sign or publish the release.
-3. Check the draft’s asset list, then publish it as the **latest stable release**. The updater uses [GitHub’s latest release asset URLs](https://docs.github.com/en/repositories/releasing-projects-on-github/linking-to-releases). Drafts and prereleases are unsuitable for this channel.
+3. Check **Set as a pre-release** for this beta. Keep the existing stable release marked Latest. Reserve [GitHub’s Latest route](https://docs.github.com/en/repositories/releasing-projects-on-github/linking-to-releases) for stable releases built with an unsuffixed version and their own `release-x.y.z` tags.
 4. Verify the public downloads using the folder whose contents you uploaded. Run the following from the source directory, adjusting `out` if your packages are elsewhere. This needs only the bundled public key. You can also verify an earlier version signed with that key.
 
 ```bash
-out=dist/release-1.0.10
+out=dist/beta-1.1.0
 python3 -B sign_updates.py verify --github --out "$out" "$out"/*.AppImage
 ```
 
-The command first verifies the local release. It then fetches both files from `/releases/latest/download/`, compares the exact signed bytes and downloads each signed filename through the same Latest route. It checks every size and SHA-256 while discarding the downloaded bytes. It never runs those downloads or publishes changes. Omit `--github` for an offline check.
+The command first verifies the local release. For signed preview builds it discovers the matching tag through Atom, checks both signed files and downloads each signed asset through that tag. For stable builds it checks GitHub Latest. It checks sizes and SHA-256 without executing the downloads. Omit `--github` for offline verification.
 
 | Result | What to check |
 | --- | --- |
-| Missing or different `updates-v1.json` or `.sig` | Confirm the correct public stable release is marked Latest and both files were attached unchanged. |
+| Missing or different `updates-v1.json` or `.sig` | Check the release is public and both files were attached unchanged. Check Atom for previews and Latest for stable releases. |
 | `asset_missing` | Check that the individual AppImage with the exact signed filename is attached to that release. If Latest just changed, retry the check. |
 | `corrupt` | Compare the uploaded asset with the exact local AppImage that was signed. |
 | `offline` or `limited` | Check network access or retry after GitHub’s rate limit clears. |
 
-For this release, open a writable 1.0.9 AppImage outside the release directory. Keep **Include pre-releases** off. Check **Later** and **Restart & install**, then confirm the new version, its release notes, login entry, event history and preferences. Test both mounted and extract-and-run modes on supported desktops.
+## Test both channels
 
-## Publishing an optional pre-release
+Use a disposable writable 1.0.10 AppImage. With **Include pre-releases** off, the regular update check must remain on stable. Enable it and confirm the signed `1.1.0-beta.1` offer, **Later**, **Restart & install**, release notes, login entry and history. Then use **Choose version… → Latest stable → Prepare downgrade → Restart & downgrade**. Check that 1.0.10 starts with the same settings and events, with pre-releases off. Also check 1.1.0 final supersedes the beta when released.
 
-1. Prefer a version such as `1.0.11-rc.1`. Numbered `alpha`, `beta` and `rc` builds automatically use the signed `preview` channel. LinkWatch also accepts compact spelling such as `1.0.11alpha2`. The final `1.0.11` sorts after every candidate for that patch.
-2. Build and sign as above, then publish the individual files on a GitHub **pre-release**. Keep the previous stable release marked Latest. Use a single tag segment such as `release-1.0.11-rc.1`. A simple nonnumeric tag also works. The updater reads the actual entry link.
-3. Run the same `verify --github` command with the pre-release folder. For a numeric build marked pre-release only on GitHub, add `--prerelease` so verification uses Atom. If you later promote the exact same numeric build, reuse the same bytes. Give changed builds a higher version or revision.
-4. Check with **Include pre-releases** both off and on in the updates dialog. Stable-only clients should stay on Latest. An opted-in client should identify the newer build as a pre-release and wait for restart approval.
+Automatic pre-release checks read up to five same-repository links from [releases.atom](https://github.com/iruixos/LinkWatch/releases.atom). The app ignores titles and sorts authenticated versions for its own edition. Signed `alpha`, `beta` and `rc` builds precede the corresponding final version. Stable-only automatic checks use GitHub Latest. A numeric version marked as a pre-release only on GitHub needs `--prerelease` when verifying its public upload.
 
-The optional check reads up to five recent same-repository links from [releases.atom](https://github.com/iruixos/LinkWatch/releases.atom). Entries can include normal releases. LinkWatch compares signed versions for the installed edition, including public numeric builds newer than Latest. It ignores titles and release notes. Only the signed release metadata can identify a candidate file. The client rejects an unverified file before launch.
+## Switching to a specific version
+
+The version picker is on demand. It checks Latest and up to ten recent Atom entries, then lists up to ten other signed, unexpired builds for the installed edition. It excludes releases before 1.0.6 because they cannot follow today's release tags. Latest stable comes first. The pre-release option also includes previews and numeric builds ahead of Latest. On a feed error the signed stable release can still be offered. An old version can lack newer settings or fixes.
+
+The updater accepts only an identifier from the verified list. At selection it re-fetches the signed details, checks the same file identity, and reuses an existing matching AppImage or downloads and verifies it. A separate restart action approves the switch. A selected stable build turns off pre-releases at approval. Neither a background check nor disabling the pre-release checkbox can install an older version. Explicit selection never lowers stored replay limits for automatic checks. Returning to an older release also restores that release's own updater interface.
 
 ## How LinkWatch applies an update
 

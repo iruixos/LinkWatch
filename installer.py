@@ -6,11 +6,12 @@ import shlex
 import subprocess
 import sys
 
-from linkwatch.core import xdg, config_dir, state_dir
+from linkwatch.core import PROFILE, xdg, config_dir, state_dir
 from linkwatch.startup import APP_ID, autostart_enabled, autostart_path, desktop_entry, write_atomic
 from linkwatch.traffic import HELPER
 
 PROGRAM_FILES = ('__init__.py', '__main__.py', 'core.py', 'startup.py', 'updates.py', 'app.py', 'brandcredit.py',
+                 'activity.py', 'socketdiag.py', 'activitycontroller.py', 'activityview.py',
                  'brandheader.py', 'header_art.py', 'appearance.py', 'preferences.py', 'preference_widgets.py',
                  'traffic.py', 'trafficgraph.py', 'discovery.py', 'hardware.py', 'neighbors.py', 'icon.svg',
                  'brand-cube.svg', 'brand-wordmark.svg', 'network-hardware.svg')
@@ -63,7 +64,7 @@ def setup_traffic_helper(requested):
 
 def locations():
     data = xdg('XDG_DATA_HOME', '.local/share')
-    return (data / 'iruixos-linkwatch', data / 'applications' / f'{APP_ID}.desktop',
+    return (data / PROFILE, data / 'applications' / f'{APP_ID}.desktop',
             autostart_path())
 
 

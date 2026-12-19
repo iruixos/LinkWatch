@@ -9,12 +9,13 @@ from pathlib import Path
 import re
 import stat
 
-from PySide6.QtCore import QSignalBlocker, QSocketNotifier, QTimer, Qt, QUrl, Signal
+from PySide6.QtCore import QEvent, QSignalBlocker, QSocketNotifier, QTimer, Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QTextCursor, QTextDocument, QTextOption
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFrame, QHBoxLayout,
-                               QLabel, QProgressBar, QPushButton, QTextBrowser, QVBoxLayout)
+                               QLabel, QProgressBar, QPushButton, QStackedLayout, QTextBrowser,
+                               QVBoxLayout, QWidget)
 
-from .core import UPDATE_INTERVALS, VERSION
+from .core import IS_BETA, SIDE_BETA, UPDATE_INTERVALS, VERSION
 
 EXIT_UPDATE = 42
 RELEASES = 'https://github.com/iruixos/LinkWatch/releases'
@@ -37,7 +38,24 @@ ERRORS = {
     'storage': 'Could not save the update. Check free space and folder permissions.',
     'manual': 'Install new versions with your usual installer or AppImage manager.',
     'failed': 'This build failed to start earlier. Wait for a newer release.',
+    'selection': 'The selected release changed. Choose a version again.',
+    'conflict': 'Two signed files claim the same version. Your copy is unchanged.',
+    'downgrade': 'An older or conflicting build was offered. Your copy is unchanged.',
 }
+
+
+def valid_offer(item, previews):
+    return (type(item) is dict and type(item.get('prerelease', False)) is bool
+            and (previews or not item.get('prerelease'))
+            and type(item.get('revision')) is int and 1 <= item['revision'] < 10**9
+            and isinstance(item.get('id'), str) and re.fullmatch('[0-9a-f]{64}', item['id'])
+            and isinstance(item.get('version'), str)
+            and re.fullmatch(r'\d{1,9}\.\d{1,9}\.\d{1,9}(?:-?(?:alpha|beta|rc)\.?\d{1,9})?', item['version']))
+
+
+def display_version(item):
+    suffix = '' if item['revision'] == 1 else f" r{item['revision']}"
+    return item['version'] + suffix
 
 
 def parent_channel():
@@ -160,6 +178,97 @@ class UpdateConfirmation(QDialog):
         self.resize(self.width(), min(self.maximumHeight(), fixed + ceil(doc.size().height()) + 2))
 
 
+class VersionPicker(QWidget):
+    """Use a second page of Updates so browsing cannot approve an installation."""
+
+    def __init__(self):
+        super().__init__()
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(22, 22, 22, 18)
+        layout.setSpacing(12)
+        title = QLabel('Choose a version')
+        title.setObjectName('updateTitle')
+        layout.addWidget(title)
+        self.subtitle = QLabel()
+        self.subtitle.setObjectName('updateDescription')
+        self.subtitle.setWordWrap(True)
+        layout.addWidget(self.subtitle)
+        self.versions = QComboBox()
+        self.versions.setAccessibleName('Verified LinkWatch versions')
+        self.versions.setMaxVisibleItems(10)
+        self.versions.currentIndexChanged.connect(self.describe)
+        layout.addWidget(self.versions)
+        self.detail = QLabel()
+        self.detail.setTextFormat(Qt.TextFormat.PlainText)
+        self.detail.setWordWrap(True)
+        layout.addWidget(self.detail)
+        layout.addStretch()
+        row = QHBoxLayout()
+        self.back = QPushButton('Back')
+        self.prepare = QPushButton('Prepare version')
+        self.prepare.setObjectName('installUpdate')
+        self.back.setAutoDefault(False)
+        self.prepare.setAutoDefault(False)
+        row.addWidget(self.back)
+        row.addStretch()
+        row.addWidget(self.prepare)
+        layout.addLayout(row)
+
+    def start(self, previews):
+        self.previews = previews
+        channel = 'Stable and pre-release builds' if previews else 'Stable releases only'
+        self.subtitle.setText(f'Installed {VERSION}  ·  {channel}')
+        self.versions.clear()
+        self.versions.setEnabled(False)
+        self.versions.setPlaceholderText('Checking signed releases…')
+        self.detail.setText('Looking for compatible AppImages on GitHub.')
+        self.prepare.setEnabled(False)
+        self.prepare.setText('Prepare version')
+
+    def populate(self, message):
+        items = message.get('items', [])
+        if type(items) is not list or len(items) > 10:
+            raise ValueError
+        if not items:
+            code = message.get('code')
+            self.versions.setPlaceholderText('No versions available')
+            text = 'There are no other verified versions of this edition in recent releases.'
+            if not self.previews:
+                text += ' Enable “Include pre-releases” in Updates to see early builds.'
+            self.detail.setText(ERRORS.get(code, 'Could not verify the release list.') if code else text)
+            return
+        with QSignalBlocker(self.versions):
+            for item in items:
+                if (not valid_offer(item, self.previews)
+                        or any(type(item.get(k)) is not bool for k in ('latest', 'prerelease', 'downgrade'))
+                        or (item['latest'] and item['prerelease'])):
+                    raise ValueError
+                label = 'Latest stable' if item['latest'] else ('Pre-release' if item['prerelease'] else 'Stable')
+                self.versions.addItem(f"{display_version(item)}  ·  {label}", item)
+            self.versions.setCurrentIndex(0)
+        self.versions.setEnabled(True)
+        self.prepare.setEnabled(True)
+        self.versions.setFocus()
+        self.describe()
+
+    def describe(self):
+        item = self.versions.currentData()
+        if not item:
+            return
+        self.prepare.setText('Prepare downgrade' if item['downgrade'] else 'Prepare update')
+        notes = []
+        if item['downgrade']:
+            notes.append('Older versions may lack fixes or discard newer settings.')
+        if item['prerelease']:
+            notes.append('This is a pre-release and may be less stable.')
+        elif SIDE_BETA:
+            notes.append('Stable opens the regular profile. Quit any running stable copy first.')
+        elif self.previews:
+            notes.append('Installing a stable version turns off pre-releases.')
+        notes.append('LinkWatch will verify the AppImage and ask before restarting.')
+        self.detail.setText(' '.join(notes))
+
+
 class UpdateDialog(QDialog):
     """Keep update controls and the parent channel on the main event loop."""
 
@@ -179,6 +288,8 @@ class UpdateDialog(QDialog):
         self.notice_pending = False
         self.restart = False
         self.pending = ''
+        self.selection = None
+        self.loading_versions = False
         self.buffer = b''
         self.auto = QTimer(self)
         self.auto.setSingleShot(True)
@@ -188,7 +299,14 @@ class UpdateDialog(QDialog):
         self.periodic.setSingleShot(True)
         self.periodic.setTimerType(Qt.TimerType.PreciseTimer)
         self.periodic.timeout.connect(self.periodic_check)
-        layout = QVBoxLayout(self)
+        self.pages = QStackedLayout(self)
+        controls = QWidget()
+        self.pages.addWidget(controls)
+        self.picker = VersionPicker()
+        self.pages.addWidget(self.picker)
+        self.picker.back.clicked.connect(self.leave_picker)
+        self.picker.prepare.clicked.connect(self.prepare_selection)
+        layout = QVBoxLayout(controls)
         layout.setContentsMargins(22, 22, 22, 18)
         layout.setSpacing(16)
         header = QHBoxLayout()
@@ -254,6 +372,8 @@ class UpdateDialog(QDialog):
         row.setSpacing(9)
         self.open_release = QPushButton('Open releases')
         self.open_release.clicked.connect(self.open_downloads)
+        self.choose_version = QPushButton('Choose version…')
+        self.choose_version.clicked.connect(self.browse_versions)
         self.dismiss = QPushButton('Close')
         self.dismiss.clicked.connect(self.reject)
         self.check_updates = QPushButton('Check for updates')
@@ -261,16 +381,28 @@ class UpdateDialog(QDialog):
         self.install = QPushButton('Restart && install')
         self.install.setObjectName('installUpdate')
         self.install.clicked.connect(self.request_restart)
+        row.addWidget(self.choose_version)
         row.addWidget(self.open_release)
         row.addStretch()
         for button in (self.dismiss, self.check_updates, self.install):
             row.addWidget(button)
-        for button in (self.dismiss, self.open_release, self.check_updates, self.install):
+        for button in (self.dismiss, self.choose_version, self.open_release, self.check_updates, self.install):
             # Enter during a state change must never approve a restart.
             button.setAutoDefault(False)
         layout.addLayout(row)
         self.load_controls()
         self.show_status('idle', f'LinkWatch {VERSION}', ERRORS['manual'])
+
+    def event(self, event):
+        handled = super().event(event)
+        # A stacked layout can keep the one-line minimum from the previous
+        # page. Give wrapped warnings their full height after a page or font change.
+        if (event.type() in (QEvent.Type.LayoutRequest, QEvent.Type.Show, QEvent.Type.Resize)
+                and self.isVisible() and self.layout()):
+            height = self.layout().heightForWidth(self.width())
+            if height > 0 and self.minimumHeight() != height:
+                self.setMinimumHeight(height)
+        return handled
 
     def attach_tray(self, menu):
         self.action = menu.addAction('Updates…', self.present)
@@ -312,9 +444,12 @@ class UpdateDialog(QDialog):
             return
         # A previously offered pre-release must not remain installable after opt-out.
         self.pending = ''
+        self.selection = None
         self.notice_pending = False
         message = ('Checks include pre-releases, which may be less stable.' if enabled
                    else 'Checks use stable releases only.')
+        if IS_BETA and not enabled:
+            message = 'Checks now use stable releases only. Use Choose version… to leave this beta now.'
         self.show_status('idle', f'LinkWatch {VERSION}', message)
         self.schedule_next()
 
@@ -352,6 +487,9 @@ class UpdateDialog(QDialog):
             self.present()
 
     def reject(self):
+        if self.browsing and not self.owner.allow_close:
+            self.leave_picker()
+            return
         if self.state != 'installing' or self.owner.allow_close:
             super().reject()
 
@@ -378,6 +516,8 @@ class UpdateDialog(QDialog):
     def disconnect_parent(self):
         self.auto.stop()
         self.periodic.stop()
+        self.pages.setCurrentIndex(0)
+        self.loading_versions = False
         if self.channel is not None:
             self.reader.setEnabled(False)
             for fd in self.channel:
@@ -425,8 +565,15 @@ class UpdateDialog(QDialog):
         self.update_interval.setEnabled(self.owner.settings.automatic_updates and state != 'installing')
         self.include_prereleases.setVisible(self.supported)
         self.include_prereleases.setEnabled(state not in ('checking', 'progress', 'installing'))
+        self.choose_version.setVisible(self.supported and state in ('idle', 'current', 'ready', 'error'))
+        self.choose_version.setEnabled(not self.loading_versions)
+        # Errors add a fourth action. Keep all four readable on a small desktop.
+        self.open_release.setText('Releases' if self.supported else 'Open releases')
         self.check_updates.setVisible(self.supported and state in ('idle', 'current', 'error'))
+        self.check_updates.setText('Retry' if state == 'error' else 'Check for updates')
         self.install.setVisible(state == 'ready')
+        downgrade = self.selection and self.selection['downgrade']
+        self.install.setText('Restart && downgrade' if downgrade else 'Restart && install')
         self.open_release.setVisible(state == 'error' or not self.supported)
         self.dismiss.setText({'ready': 'Later', 'checking': 'Hide', 'progress': 'Hide'}.get(state, 'Close'))
         self.dismiss.setEnabled(state != 'installing')
@@ -444,7 +591,7 @@ class UpdateDialog(QDialog):
     def schedule_next(self):
         self.periodic.stop()
         settings = self.owner.settings
-        if (self.supported and settings.automatic_updates and settings.update_interval_hours
+        if (self.supported and not self.browsing and settings.automatic_updates and settings.update_interval_hours
                 and not self.owner.allow_close and not self.auto.isActive()
                 and self.state in ('idle', 'current', 'error')):
             self.periodic.start(settings.update_interval_hours * 3_600_000)
@@ -454,19 +601,71 @@ class UpdateDialog(QDialog):
             self.check()
 
     def check(self):
-        if self.owner.allow_close or not self.supported or self.state not in ('idle', 'current', 'error'):
+        if (self.owner.allow_close or self.browsing or not self.supported
+                or self.state not in ('idle', 'current', 'error')):
             return
         self.auto.stop()
         self.periodic.stop()
         self.pending = ''
+        self.selection = None
         self.show_status('checking', 'Checking for updates', 'Contacting GitHub Releases…')
         self.send(type='check', include_prereleases=self.owner.settings.include_prereleases)
 
-    def request_restart(self):
-        if self.state != 'ready' or not self.pending or not self.isVisible() or self.owner.allow_close:
+    @property
+    def browsing(self):
+        return self.pages.currentWidget() is self.picker
+
+    def browse_versions(self):
+        if (not self.isVisible() or self.owner.allow_close or not self.supported or self.browsing
+                or self.loading_versions or self.state not in ('idle', 'current', 'ready', 'error')):
             return
+        self.resume_startup = self.auto.isActive()
+        self.auto.stop()
+        self.periodic.stop()
+        self.loading_versions = True
+        self.choose_version.setEnabled(False)
+        self.picker.start(self.owner.settings.include_prereleases)
+        self.pages.setCurrentWidget(self.picker)
+        self.picker.back.setFocus()
+        self.send(type='versions', include_prereleases=self.picker.previews)
+
+    def leave_picker(self):
+        if not self.browsing:
+            return
+        self.pages.setCurrentIndex(0)
+        self.dismiss.setFocus()
+        if self.resume_startup and self.owner.settings.automatic_updates:
+            self.auto.start(3000)
+        self.schedule_next()
+
+    def prepare_selection(self):
+        if (not self.browsing or not self.isVisible() or self.loading_versions or self.owner.allow_close
+                or not self.supported or not self.picker.prepare.isEnabled()):
+            return
+        item = self.picker.versions.currentData()
+        if not valid_offer(item, self.owner.settings.include_prereleases):
+            return
+        self.selection = item
+        self.pending = ''
+        self.notice_pending = False
+        self.pages.setCurrentIndex(0)
+        self.show_status('checking', f'Preparing LinkWatch {display_version(item)}',
+                         'Checking the selected release again…')
+        self.dismiss.setFocus()
+        self.send(type='select', id=item['id'])
+
+    def request_restart(self):
+        if (self.browsing or self.state != 'ready' or not self.pending
+                or not self.isVisible() or self.owner.allow_close):
+            return
+        # A stable return should not offer the beta again after relaunch.
+        # Browsing, downloading and choosing Later leave the channel untouched.
+        if self.selection and not self.selection['prerelease'] and self.owner.settings.include_prereleases:
+            if not self.save_setting('include_prereleases', False):
+                return
+            self.load_controls()
         self.show_status('installing', 'Preparing restart', 'Rechecking the downloaded AppImage…')
-        self.send(type='install', id=self.pending,
+        self.send(type='switch' if self.selection else 'install', id=self.pending,
                   visible=self.owner.isVisible() and not self.owner.isMinimized())
 
     def receive(self, msg):
@@ -492,6 +691,11 @@ class UpdateDialog(QDialog):
                 elif self.supported and self.owner.settings.automatic_updates:
                     self.auto.start(3000)
             self.schedule_next()
+        elif kind == 'versions' and self.loading_versions:
+            self.loading_versions = False
+            self.choose_version.setEnabled(True)
+            if self.browsing:
+                self.picker.populate(msg)
         elif kind == 'progress' and self.state in ('checking', 'progress'):
             received, total = msg['received'], msg['total']
             if not (type(received) is int and type(total) is int and 0 < received <= total):
@@ -502,21 +706,32 @@ class UpdateDialog(QDialog):
                              f'{percent}%  ·  {received / 1048576:.1f} of {total / 1048576:.1f} MiB')
         elif kind == 'ready' and self.state in ('checking', 'progress'):
             early = msg.get('prerelease', False)
-            if (type(early) is not bool or (early and not self.owner.settings.include_prereleases)
-                    or not re.fullmatch('[0-9a-f]{64}', msg['id'])
-                    or not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+(?:-?(?:alpha|beta|rc)\.?[0-9]+)?', msg['version'])):
+            if (not valid_offer(msg, self.owner.settings.include_prereleases)
+                    or msg.get('selected', False) is not (self.selection is not None)
+                    or (self.selection and any(msg.get(k) != v for k, v in self.selection.items()))
+                    or (not self.selection and msg.get('downgrade'))):
                 raise ValueError
             self.pending = msg['id']
-            revision = '' if msg['revision'] == 1 else f" r{msg['revision']}"
             label = 'Pre-release' if early else 'LinkWatch'
-            title = f"{label} {msg['version']}{revision} is ready"
-            self.show_status('ready', title,
-                             f'Version {VERSION} is installed.\nMonitoring will pause briefly during restart.',
-                             announce=True)
+            title = f"{label} {display_version(msg)} is ready"
+            detail = f'Version {VERSION} is installed.\nMonitoring will pause briefly during restart.'
+            if self.selection:
+                action = 'Downgrade' if msg['downgrade'] else 'Switch'
+                detail = f'{action} from {VERSION} to {display_version(msg)} on restart.'
+                if not early and SIDE_BETA:
+                    detail += ' Stable uses the regular profile. Close any running stable copy first.'
+                elif not early and self.owner.settings.include_prereleases:
+                    detail += '\nPre-releases will be turned off.'
+            self.show_status('ready', title, detail, announce=True)
         elif kind == 'current':
-            self.show_status('current', 'Up to date', f'LinkWatch {VERSION} is current.')
+            message = f'LinkWatch {VERSION} is current.'
+            if IS_BETA and not self.owner.settings.include_prereleases:
+                message += ' Use Choose version… to return to stable.'
+            self.show_status('current', 'Up to date', message)
             self.schedule_next()
         elif kind == 'error':
+            self.selection = None
+            self.pending = ''
             detail = ERRORS.get(msg.get('code'), 'The update could not be verified. Your copy is unchanged.')
             self.show_status('error', 'Update unavailable', detail)
             self.schedule_next()

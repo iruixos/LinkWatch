@@ -9,6 +9,21 @@ from unittest.mock import patch
 import installer
 
 class InstallTests(unittest.TestCase):
+    def test_beta_and_regular_installer_have_independent_paths(self):
+        from linkwatch.core import VERSION
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            with patch.dict(os.environ, {f'XDG_{k}_HOME': str(base / k) for k in ('DATA', 'STATE', 'CONFIG')}):
+                beta = '-beta.' in VERSION
+                profile = 'iruixos-linkwatch-beta' if beta else 'iruixos-linkwatch'
+                desktop = 'org.iruixos.linkwatch.beta.desktop' if beta else 'org.iruixos.linkwatch.desktop'
+                root, menu, startup = installer.locations()
+                self.assertEqual(root, base / 'DATA' / profile)
+                self.assertEqual(menu, base / 'DATA/applications' / desktop)
+                self.assertEqual(startup, base / 'CONFIG/autostart' / desktop)
+                self.assertEqual(installer.state_dir(), base / 'STATE' / profile)
+                self.assertEqual(installer.config_dir(), base / 'CONFIG' / profile)
+
     def test_helper_options_combine_with_autostart(self):
         self.assertIsNone(installer.install_options([]).traffic_helper)
         for startup in ('--autostart', '--no-autostart'):
@@ -81,7 +96,7 @@ class InstallTests(unittest.TestCase):
                 self.assertIn(f'Exec="{root}/linkwatch-launch" --login\n', startup.read_text())
                 self.assertNotIn('--login', menu.read_text())
                 self.assertTrue(installer.autostart_enabled())
-                state = base/'state/iruixos-linkwatch/events.sqlite3'
+                state = base/'state'/installer.PROFILE/'events.sqlite3'
                 state.parent.mkdir(parents=True)
                 state.write_text('preserve')
                 previous = startup.read_text().replace(' --login\n', ' --minimized\n')

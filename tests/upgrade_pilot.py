@@ -25,6 +25,15 @@ prefix, patch = re.match(r'^(\d+\.\d+)\.(\d+)', VERSION).groups()
 FIRST = VERSION
 NEXT, FINAL, BROKEN = (f'{prefix}.{int(patch) + i}' for i in range(1, 4))
 PREVIEW = FINAL + '-rc.1'
+PREVIEW_TAG = 'early-access'
+if '-beta.' in VERSION:
+    # Exercise the actual beta identifier between the two prior stable
+    # fixtures and the final build. Keep the live AppImage's original path.
+    NEXT, FIRST = re.findall(r'^## (\d+\.\d+\.\d+)(?:\s|$)',
+                             (ROOT / 'CHANGELOG.md').read_text(), re.M)[:2]
+    PREVIEW, FINAL = VERSION, VERSION.split('-beta.')[0]
+    PREVIEW_TAG = 'beta-' + FINAL
+    BROKEN = f'{prefix}.{int(patch)+1}'
 
 # Exercise the normal HTTPS redirect and bounded response path, replacing only
 # the connection at its network boundary with a local HTTP response.
@@ -107,8 +116,23 @@ DRIVER = r'''
                 pilot_event(f'{state} {dialog.channel} {dialog.status}, {os.environ.get("APPIMAGE")} / {os.environ.get("APPDIR")}')
                 app.exit(54)
                 return
+            if mode == 'pick-stable' and state == 'current':
+                if not dialog.isVisible():
+                    dialog.present()
+                    dialog.choose_version.click()
+                    pilot_event('browsing signed versions')
+                assert dialog.browsing and not dialog.periodic.isActive()
+                if not dialog.loading_versions:
+                    item = dialog.picker.versions.currentData()
+                    assert item['latest'] and item['downgrade'] and not item['prerelease']
+                    assert dialog.include_prereleases.isChecked()
+                    pilot_event('selected stable ' + item['version'])
+                    dialog.picker.prepare.click()
+                PilotTimer.singleShot(80, pilot)
+                return
             if state in ('idle', 'checking', 'progress', 'installing'):
-                assert dialog.isVisible() == (state == 'installing')
+                assert dialog.isVisible() == (state == 'installing' or
+                                              (mode == 'pick-stable' and bool(getattr(dialog, 'selection', None))))
                 PilotTimer.singleShot(80, pilot)
                 return
             if mode == 'later' and state == 'current':
@@ -134,6 +158,8 @@ DRIVER = r'''
                 assert not dialog.isVisible()  # silent current build or background error
             if state == 'ready':
                 assert not dialog.periodic.isActive() and window.version_label.ready
+                if mode == 'pick-stable':
+                    assert 'downgrade' in dialog.install.text() and dialog.include_prereleases.isChecked()
                 dialog.grab().save(str(Path.home() / 'ready.png'))
                 if mode == 'later':
                     dialog.dismiss.click()
@@ -203,10 +229,10 @@ def publish(work, version, image):
                    check=True, stdout=subprocess.DEVNULL)
     folder = work / ('preview' if version == PREVIEW else 'release')
     folder.mkdir(exist_ok=True)
-    tag = 'release-' + version
+    tag = PREVIEW_TAG if '-beta.' in version else 'release-' + version
     require(json.loads((metadata / 'updates-v1.json').read_text())['tag'] == tag,
             'Unexpected default release label')
-    (folder / 'github-tag').write_text('early-access' if version == PREVIEW else tag)
+    (folder / 'github-tag').write_text(PREVIEW_TAG if version == PREVIEW else tag)
     shutil.copy2(image, folder / image.name)
     for name in ('updates-v1.json', 'updates-v1.json.sig'):
         shutil.copy2(metadata / name, folder / name)
@@ -267,7 +293,7 @@ def pilot(work, screenshot, edition):
     (work / 'releases.atom').write_text(
         '<feed xmlns="http://www.w3.org/2005/Atom">'
         '<entry><title>LinkWatch test build</title><link rel="alternate" '
-        'href="https://github.com/iruixos/LinkWatch/releases/tag/early-access"/></entry>'
+        f'href="https://github.com/iruixos/LinkWatch/releases/tag/{PREVIEW_TAG}"/></entry>'
         '<entry><title>LinkWatch release</title><link rel="alternate" '
         f'href="https://github.com/iruixos/LinkWatch/releases/tag/release-{NEXT}"/></entry></feed>')
 
@@ -312,14 +338,37 @@ def pilot(work, screenshot, edition):
     network, _ = run('current', [NEXT + ' current'])
     require('.AppImage' not in network and '.atom' not in network, 'Stable check requested a pre-release')
     checked = check_public_assets(PREVIEW, 'preview', preview)
-    require(checked.returncode == 0 and 'early-access' in checked.stdout, checked)
+    require(checked.returncode == 0 and PREVIEW_TAG in checked.stdout, checked)
     settings.write_text(json.dumps(dict(json.loads(settings.read_text()), include_prereleases=True)))
     network, _ = run('preview', [NEXT + ' ready Pre-release ' + PREVIEW, PREVIEW + ' updated'])
-    require('releases.atom' in network and '/download/early-access/' + preview.name in network
+    require('releases.atom' in network and f'/download/{PREVIEW_TAG}/' + preview.name in network
             and checksum(live) == checksum(preview), 'Opt-in did not use the Atom tag')
     settings.write_text(json.dumps(dict(json.loads(settings.read_text()), include_prereleases=False)))
-    network, _ = run('no-downgrade', [PREVIEW + ' current'])
+    network, before_return = run('no-downgrade', [PREVIEW + ' current'])
     require('.AppImage' not in network and '.atom' not in network, 'Opt-out caused a downgrade')
+    if '-beta.' in VERSION:
+        # Simulate quitting and replacing just the executable with a trusted
+        # stable copy. Leave the update record, login entry and profile intact.
+        replacement = work / 'return.AppImage'
+        shutil.copy2(new, replacement)
+        replacement.replace(live)
+        network, after_return = run('manual-return', [NEXT + ' current'])
+        require(checksum(live) == checksum(new) and after_return > before_return
+                and '.atom' not in network and '.AppImage' not in network
+                and not json.loads(settings.read_text())['include_prereleases'],
+                'Returning to stable lost history or re-enabled previews')
+        settings.write_text(json.dumps(dict(json.loads(settings.read_text()), include_prereleases=True)))
+        run('opt-in-again', [NEXT + ' ready', PREVIEW + ' updated'])
+        require(checksum(live) == checksum(preview), 'Could not opt back in after manual return')
+        network, returned = run('pick-stable', [PREVIEW + ' selected stable ' + NEXT, NEXT + ' updated'])
+        require(checksum(live) == checksum(new) and returned > after_return and '.AppImage' not in network
+                and not json.loads(settings.read_text())['include_prereleases'],
+                'The version picker failed to restore the verified stable copy or leave previews')
+        network, _ = run('stable-only', [NEXT + ' current'])
+        require('.atom' not in network and '.AppImage' not in network, 'Returned to previews unexpectedly')
+        settings.write_text(json.dumps(dict(json.loads(settings.read_text()), include_prereleases=True)))
+        run('return-to-preview', [NEXT + ' ready', PREVIEW + ' updated'])
+        settings.write_text(json.dumps(dict(json.loads(settings.read_text()), include_prereleases=False)))
     publish(work, FINAL, final)
     network, _ = run('stable', [PREVIEW + ' ready', FINAL + ' updated'])
     require(checksum(live) == checksum(final) and '.atom' not in network, 'Final release did not replace preview')

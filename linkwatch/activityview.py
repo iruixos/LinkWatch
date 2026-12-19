@@ -1,0 +1,556 @@
+"""The live Network activity tab. Socket data never enters the event model."""
+from __future__ import annotations
+
+from datetime import datetime
+from html import escape
+
+from PySide6.QtCore import QAbstractTableModel, QModelIndex, QEvent, Qt
+from PySide6.QtGui import QColor, QKeySequence, QShortcut
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QCheckBox,
+    QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
+    QPushButton, QSizePolicy, QTableView, QVBoxLayout)
+
+from .activity import plain
+from .activitycontroller import ActivityController, ReverseNames, ViewState
+
+
+def _label(text='', role='', *, selectable=False):
+    item = QLabel()
+    item.setTextFormat(Qt.TextFormat.PlainText)
+    item.setText(text)
+    if role:
+        item.setProperty('role', role)
+    if selectable:
+        item.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse |
+                                     Qt.TextInteractionFlag.TextSelectableByKeyboard)
+    return item
+
+
+def _time(timestamp, date=False):
+    if timestamp is None:
+        return '—'
+    return datetime.fromtimestamp(timestamp).strftime('%Y-%m-%d  %H:%M:%S' if date else '%H:%M:%S')
+
+
+def _tooltip(text):
+    return '<span>' + escape(text).replace('\n', '<br>') + '</span>'
+
+
+def _owner_text(row):
+    item = row.socket
+    if item.owners:
+        return '  ·  '.join(f'{o.name} (PID {o.pid})' for o in item.owners[:8]) + (
+            f'  ·  +{len(item.owners) - 8} more' if len(item.owners) > 8 else '')
+    return {'Restricted': 'Another user · process details are restricted',
+            'Exited or changed': 'Process exited or changed during the scan'}.get(
+                item.owner_status, 'No readable process matched this socket')
+
+
+def _cells(row, listening):
+    item = row.socket
+    state = ('Last observed' if row.missing_since is not None else
+             'Stale' if row.stale else item.state_name)
+    return (item.application, item.protocol + str(item.local.ip.version), str(item.local),
+            item.binding if listening else (str(item.peer) if item.peer else '—'),
+            state, (item.interface or '—') if listening else row.direction)
+
+
+class SocketModel(QAbstractTableModel):
+    headings = (('Application', 'Protocol', 'Local endpoint', 'Remote endpoint', 'State', 'Direction'),
+                ('Application', 'Protocol', 'Local endpoint', 'Bind scope', 'State', 'Interface'))
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.all_rows = ()
+        self.keys = []
+        self.records = {}
+        self.listening = False
+        self.protocol = self.family = self.query = ''
+        self.hide_loopback = False
+        self.column = 0
+        self.descending = False
+        self.colors = None
+
+    def rowCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self.keys)
+
+    def columnCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else 6
+
+    def headerData(self, section, orientation, role=Qt.ItemDataRole.DisplayRole):
+        if orientation == Qt.Orientation.Horizontal and role == Qt.ItemDataRole.DisplayRole:
+            return self.headings[self.listening][section]
+        return None
+
+    def row_at(self, index):
+        if index.isValid() and 0 <= index.row() < len(self.keys):
+            return self.records[self.keys[index.row()]]
+        return None
+
+    def data(self, index, role=Qt.ItemDataRole.DisplayRole):
+        row = self.row_at(index)
+        if row is None:
+            return None
+        col = index.column()
+        if role == Qt.ItemDataRole.DisplayRole:
+            return _cells(row, self.listening)[col]
+        if role == Qt.ItemDataRole.ToolTipRole:
+            return _tooltip(_owner_text(row) if col == 0 else _cells(row, self.listening)[col])
+        if role == Qt.ItemDataRole.ForegroundRole and self.colors:
+            if row.missing_since is not None or row.stale:
+                return QColor(self.colors.muted)
+            if col == 4 and row.socket.state_name in ('Listening', 'Established', 'Bound'):
+                return QColor(self.colors.good)
+            if col == 1:
+                return QColor(self.colors.accent)
+        return None
+
+    def _matches(self, row):
+        item = row.socket
+        if self.listening != item.listener:
+            return False
+        if self.protocol and item.protocol != self.protocol:
+            return False
+        if self.family and item.local.ip.version != self.family:
+            return False
+        if self.hide_loopback and (item.local.loopback or (item.peer and item.peer.loopback)):
+            return False
+        if self.query:
+            text = ' '.join(_cells(row, self.listening)) + ' ' + _owner_text(row)
+            return self.query in text.casefold()
+        return True
+
+    def _sort_key(self, row):
+        item = row.socket
+        if self.column == 0:
+            return item.application.casefold()
+        if self.column == 1:
+            return item.table
+        if self.column == 2:
+            return item.local.sort_key
+        if self.column == 3 and not self.listening:
+            return item.peer.sort_key if item.peer else (0,)
+        return _cells(row, self.listening)[self.column].casefold()
+
+    def sort(self, column, order=Qt.SortOrder.AscendingOrder):
+        if 0 <= column < 6:
+            self.column = column
+            self.descending = order == Qt.SortOrder.DescendingOrder
+            self.reconcile()
+
+    def reconcile(self):
+        # Diff row keys instead of recreating a QTableWidget every two seconds.
+        # Only reorder when necessary, remapping persistent selection indexes.
+        rows = [r for r in self.all_rows if self._matches(r)]
+        rows.sort(key=lambda r: (self._sort_key(r), r.key), reverse=self.descending)
+        records = {r.key: r for r in rows}
+        desired = list(records)
+        removed = []
+        for i, key in enumerate(self.keys):
+            if key not in records:
+                if removed and removed[-1][1] == i - 1:
+                    removed[-1][1] = i
+                else:
+                    removed.append([i, i])
+        if len(removed) > 64:
+            # Thousands of alternating single-row changes are more expensive
+            # than a single reset. The view restores the selected socket key.
+            self.beginResetModel()
+            self.keys, self.records = desired, records
+            self.endResetModel()
+            return
+        parent = QModelIndex()
+        for start, end in reversed(removed):
+            self.beginRemoveRows(parent, start, end)
+            del self.keys[start:end+1]
+            self.endRemoveRows()
+        added = [k for k in desired if k not in self.records]
+        previous, self.records = self.records, records
+        if added:
+            self.beginInsertRows(parent, len(self.keys), len(self.keys) + len(added) - 1)
+            self.keys.extend(added)
+            self.endInsertRows()
+        if self.keys != desired:
+            self.layoutAboutToBeChanged.emit()
+            before = self.persistentIndexList()
+            positions = {key: i for i, key in enumerate(desired)}
+            after = [self.index(positions[self.keys[x.row()]], x.column()) for x in before]
+            self.keys = desired
+            self.changePersistentIndexList(before, after)
+            self.layoutChanged.emit()
+        changed = [i for i, key in enumerate(self.keys) if key in previous and
+                   (previous[key].socket != records[key].socket or
+                    previous[key].stale != records[key].stale or
+                    previous[key].missing_since != records[key].missing_since or
+                    previous[key].evidence != records[key].evidence)]
+        if changed:
+            self.dataChanged.emit(self.index(changed[0], 0), self.index(changed[-1], 5))
+
+
+class SocketDetails(QDialog):
+    """Freeze one observation so a selection change cannot retarget a lookup."""
+    def __init__(self, row, resolver, parent):
+        super().__init__(parent)
+        self.setWindowTitle('LinkWatch · Socket details')
+        self.setWindowModality(Qt.WindowModality.WindowModal)
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        self.setObjectName('socketDetails')
+        self.resolver = resolver
+        self.resolver.finished.connect(self.lookup_done)
+        item = row.socket
+        box = QVBoxLayout(self)
+        box.setContentsMargins(20, 18, 20, 16)
+        box.setSpacing(10)
+        title = _label(item.application, 'section')
+        title.setWordWrap(True)
+        box.addWidget(title)
+        grid = QGridLayout()
+        grid.setColumnStretch(1, 1)
+        grid.setHorizontalSpacing(18)
+        grid.setVerticalSpacing(6)
+        box.addLayout(grid)
+
+        def detail(caption, value, *, single_line=False):
+            n = grid.rowCount()
+            grid.addWidget(_label(caption, 'muted'), n, 0, Qt.AlignmentFlag.AlignTop)
+            if single_line:
+                # A full reverse name can be 253 characters with no spaces.
+                # Keep the original copyable even when it exceeds the dialog.
+                label = QLineEdit(value)
+                label.setAccessibleName(caption)
+                label.setReadOnly(True)
+                label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+                label.setCursorPosition(0)
+            else:
+                label = _label(value, selectable=True)
+                label.setWordWrap(True)
+            grid.addWidget(label, n, 1)
+            return label
+
+        detail('Owner', _owner_text(row))
+        detail('Socket', f'{item.protocol}  ·  IPv{item.local.ip.version}  ·  {item.state_name}')
+        detail('Local endpoint', str(item.local))
+        if item.listener:
+            detail('Bind scope', item.binding)
+        else:
+            detail('Remote endpoint', str(item.peer) if item.peer else '—')
+            detail('Direction', row.direction + (f'  ·  observed {row.evidence}' if row.evidence else ''))
+        detail('Bound interface', item.interface or ('No explicit binding' if item.has_cookie else 'Unavailable'))
+        detail('First observed', _time(row.first, True))
+        detail('Last observed', _time(row.last, True))
+        if item.listener:
+            note = 'A local bind does not establish whether a firewall allows access.'
+        elif item.protocol == 'UDP':
+            note = 'A default UDP peer does not prove data was transferred.'
+        elif row.evidence:
+            note = 'Direction is inferred from a TCP handshake observed during this session.'
+        else:
+            note = 'LinkWatch did not see the handshake. Port numbers alone cannot establish direction.'
+        guidance = _label(note + ' Socket data covers all interfaces in this network namespace.', 'muted')
+        guidance.setWordWrap(True)
+        box.addWidget(guidance)
+        self.target = item.peer or item.local
+        lookup_allowed = not self.target.ip.is_unspecified
+        if lookup_allowed:
+            self.name = detail('Reverse name', 'Not requested', single_line=True)
+            info = _label('A lookup sends this IP to your system resolver. A name can change and does '
+                          'not identify a website you visited.', 'muted')
+            info.setWordWrap(True)
+            box.addWidget(info)
+        box.addStretch()
+        buttons = QHBoxLayout()
+        copy = QPushButton('Copy IP')
+        copy.setToolTip('Copy the remote IP, or the local IP for a listening port')
+        copy.clicked.connect(lambda: QApplication.clipboard().setText(self.target.address))
+        buttons.addWidget(copy)
+        if lookup_allowed:
+            self.lookup = QPushButton('Look up name')
+            self.lookup.clicked.connect(self.request_name)
+            buttons.addWidget(self.lookup)
+        buttons.addStretch()
+        close = QPushButton('Close')
+        close.setDefault(True)
+        close.clicked.connect(self.accept)
+        buttons.addWidget(close)
+        box.addLayout(buttons)
+        self.finished.connect(self.resolver.cancel)
+        # Reserve the real wrapped height for shared process names.
+        self.ensurePolished()
+        width = max(530, self.minimumSizeHint().width())
+        self.resize(width, max(390, box.totalHeightForWidth(width)))
+
+    def request_name(self):
+        self.name.setText('Looking up…')
+        self.name.setToolTip('')
+        self.lookup.setEnabled(False)
+        self.resolver.lookup(self.target.address)
+
+    def lookup_done(self, text):
+        self.name.setText(text)
+        self.name.setCursorPosition(0)
+        self.name.setToolTip(_tooltip(text))
+        self.lookup.setEnabled(True)
+
+
+class ActivityPage(QFrame):
+    def __init__(self, boot, parent=None):
+        super().__init__(parent)
+        self.setObjectName('activityPane')
+        self.controller = ActivityController(boot, self)
+        self.resolver = ReverseNames(self)
+        self.dialog = None
+        self.state = ViewState()
+        self._batch = False
+        self._selected_key = None
+        self.model = SocketModel(self)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(10, 6, 10, 6)
+        layout.setSpacing(5)
+
+        scope = QHBoxLayout()
+        scope.setSpacing(12)
+        self.scope = _label('This network namespace · All interfaces', 'section')
+        scope.addWidget(self.scope)
+        self.interface = ''
+        self.adapter = _label('', 'muted')
+        self.adapter.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        scope.addWidget(self.adapter, 1)
+        self.status = _label('', 'muted')
+        scope.addWidget(self.status)
+        layout.addLayout(scope)
+
+        bar = QHBoxLayout()
+        bar.setSpacing(6)
+        self.views = QButtonGroup(self)
+        for i, caption in enumerate(('Connections', 'Listening ports')):
+            button = QPushButton(caption)
+            button.setCheckable(True)
+            button.setChecked(i == 0)
+            self.views.addButton(button, i)
+            bar.addWidget(button)
+        self.views.idClicked.connect(self._switch)
+        self.search = QLineEdit()
+        self.search.setPlaceholderText('Filter app, PID, IP or port…')
+        self.search.setAccessibleName('Filter sockets by application, process ID, address or port')
+        self.search.setMaxLength(128)
+        self.search.setClearButtonEnabled(True)
+        self.search.setMinimumWidth(85)
+        bar.addWidget(self.search, 1)
+        self.protocol = QComboBox()
+        self.protocol.setAccessibleName('Protocol')
+        self.protocol.addItems(['All protocols', 'TCP', 'UDP'])
+        self.family = QComboBox()
+        self.family.setAccessibleName('Address family')
+        self.family.addItems(['Any IP', 'IPv4', 'IPv6'])
+        self.hide_loopback = QCheckBox('Hide loopback')
+        self.pause = QPushButton('Pause')
+        self.pause.setCheckable(True)
+        self.pause.setToolTip('Freeze this view and stop socket collection')
+        for item in (self.protocol, self.family, self.hide_loopback, self.pause):
+            bar.addWidget(item)
+        self.pause.toggled.connect(self.controller.set_paused)
+        self.search.textChanged.connect(self._filter)
+        self.protocol.currentIndexChanged.connect(self._filter)
+        self.family.currentIndexChanged.connect(self._filter)
+        self.hide_loopback.toggled.connect(self._filter)
+        layout.addLayout(bar)
+
+        self.table = QTableView()
+        self.table.setAccessibleName('Live connections')
+        self.table.setModel(self.model)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setAlternatingRowColors(True)
+        self.table.setShowGrid(False)
+        self.table.setWordWrap(False)
+        self.table.setMinimumHeight(107)
+        self.table.verticalHeader().hide()
+        self.table.verticalHeader().setDefaultSectionSize(25)
+        self.table.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.table.horizontalHeader().setMinimumSectionSize(54)
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        self.table.horizontalHeader().setStretchLastSection(True)
+        self.table.horizontalHeader().setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        self.table.sortByColumn(0, Qt.SortOrder.AscendingOrder)
+        self.table.setSortingEnabled(True)
+        self.table.activated.connect(self.inspect)
+        self.table.selectionModel().selectionChanged.connect(self._selection)
+        self.empty = _label('', 'muted')
+        self.empty.setParent(self.table.viewport())
+        self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.empty.setWordWrap(True)
+        self.empty.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.table.viewport().installEventFilter(self)
+        layout.addWidget(self.table, 1)
+        footer = QHBoxLayout()
+        self.brief = _label('', 'muted')
+        self.brief.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        footer.addWidget(self.brief, 1)
+        self.copy = QPushButton('Copy address')
+        self.copy.setToolTip('Copy the endpoint including its port (Ctrl+C)')
+        self.copy.clicked.connect(self.copy_address)
+        self.details = QPushButton('Details…')
+        self.details.setToolTip('Inspect this observation or look up an IP address')
+        self.details.clicked.connect(self.inspect)
+        footer.addWidget(self.copy)
+        footer.addWidget(self.details)
+        layout.addLayout(footer)
+        shortcut = QShortcut(QKeySequence.StandardKey.Copy, self.table)
+        shortcut.setContext(Qt.ShortcutContext.WidgetShortcut)
+        shortcut.activated.connect(self.copy_address)
+        self.controller.changed.connect(self.present)
+        self.controller.invalidated.connect(self._cancel)
+        self._filter()
+
+    def set_appearance(self, colors):
+        self.model.colors = colors
+        self.table.viewport().update()
+
+    def eventFilter(self, obj, event):
+        if obj is self.table.viewport() and event.type() == QEvent.Type.Resize:
+            self.empty.setGeometry(obj.rect().adjusted(6, 0, -6, 0))
+            if event.size().width() != event.oldSize().width():
+                self._fit_columns(event.size().width())
+        return super().eventFilter(obj, event)
+
+    def _fit_columns(self, width):
+        # The final column expands. Users can widen address columns for IPv6.
+        fixed = (88, 113, 129)
+        flexible = max(410, width - sum(fixed))
+        app = int(.30 * flexible)
+        local = int(.35 * flexible)
+        for i, w in enumerate((app, fixed[0], local, flexible - app - local, fixed[1])):
+            self.table.setColumnWidth(i, w)
+
+    def set_adapter(self, interface):
+        self.interface = plain(interface, 32)
+        self.adapter.setToolTip(_tooltip(f'The traffic graph follows {self.interface}. '
+                                'Socket observations do not prove which interface carried traffic.'))
+        self.controller.reset()
+        self.search.clear()
+
+    def _cancel(self):
+        self.resolver.clear()
+        if self.dialog is not None:
+            self.dialog.close()
+
+    def set_active(self, active):
+        self.controller.set_visible(active)
+        if not active:
+            self.search.clear()
+            self.table.clearSelection()
+
+    def shutdown(self):
+        self.controller.shutdown()
+        self.search.clear()
+
+    def _switch(self, index):
+        if self.model.listening != bool(index):
+            self.model.listening = bool(index)
+            self.model.headerDataChanged.emit(Qt.Orientation.Horizontal, 0, 5)
+            self.table.setAccessibleName('Listening ports' if index else 'Live connections')
+            self._filter()
+
+    def present(self, state):
+        self.state = state
+        self.pause.setChecked(self.controller.paused)
+        self.pause.setText('Resume' if self.controller.paused else 'Pause')
+        self.pause.setToolTip('Start a fresh socket inventory' if self.controller.paused
+                              else 'Freeze this view and stop socket collection')
+        self.model.all_rows = state.rows
+        self._filter()
+
+    def _filter(self, *_):
+        self.model.query = self.search.text().strip().casefold()
+        self.model.protocol = self.protocol.currentText() if self.protocol.currentIndex() else ''
+        self.model.family = (0, 4, 6)[self.family.currentIndex()]
+        self.model.hide_loopback = self.hide_loopback.isChecked()
+        self._batch = True
+        try:
+            self.model.reconcile()
+            if self._selected_key in self.model.records:
+                idx = self.model.keys.index(self._selected_key)
+                if not self.table.selectionModel().isRowSelected(idx, QModelIndex()):
+                    self.table.selectRow(idx)
+            else:
+                self.table.clearSelection()
+        finally:
+            self._batch = False
+        n = self.model.rowCount()
+        state = self.state
+        self._summary()
+        tip = 'Last successful local read · ' + _time(state.success)
+        self.status.setToolTip(_tooltip(tip + ('\n' + state.explanation if state.explanation else '')))
+        self.status.setAccessibleDescription(state.explanation)
+        self.empty.setVisible(n == 0)
+        if not n:
+            self.empty.setText({'Unavailable': 'Socket inventory unavailable. Retrying automatically.',
+                                'Stale': 'No current observations. Retrying automatically.',
+                                'Checking…': 'Reading local sockets…',
+                                'Paused': 'Paused · No matching sockets'}.get(state.status, 'No matching sockets'))
+        self._selection()
+
+    def _summary(self):
+        # Give the socket scope priority and shorten the graph label for
+        # narrow windows or a wider monospace theme.
+        available = self.width() - self.scope.sizeHint().width() - 48
+        status = f'{self.model.rowCount():,} shown  ·  {self.state.status}'
+        timestamp = _time(self.state.success) if self.state.success is not None else ''
+        text = status + ('  ·  Last read ' + timestamp if timestamp else '')
+        graph = 'Adapter graph · ' + self.interface
+        metrics = self.adapter.fontMetrics()
+        if metrics.horizontalAdvance(text) + metrics.horizontalAdvance(graph) > available:
+            text = status + (' · ' + timestamp if timestamp else '')
+            graph = 'Graph · ' + self.interface
+        self.status.setText(text)
+        space = max(0, available - metrics.horizontalAdvance(text))
+        self.adapter.setText(metrics.elidedText(graph, Qt.TextElideMode.ElideRight, space))
+
+    def selected(self):
+        selected = self.table.selectionModel().selectedRows()
+        return self.model.row_at(selected[0]) if selected else None
+
+    def _selection(self, *_):
+        if self._batch:
+            return
+        row = self.selected()
+        self._selected_key = row.key if row else None
+        self.copy.setEnabled(row is not None)
+        self.details.setEnabled(row is not None)
+        if row:
+            text = (f'{_owner_text(row)}  ·  First {_time(row.first)}  ·  Last observed {_time(row.last)}'
+                    + ('  ·  Shared' if row.socket.owner_status == 'Shared' else ''))
+        elif self.state.status in ('Unavailable', 'Stale', 'Paused'):
+            text = self.state.explanation.splitlines()[-1] if self.state.explanation else self.state.status
+        elif self.state.status == 'Partial visibility' and self.state.explanation:
+            text = self.state.explanation.splitlines()[0] + '  ·  Hover over the status for details.'
+        elif self.model.listening:
+            text = 'A listening port or UDP bind does not prove reachability. Select a row for details.'
+        else:
+            text = 'Select a socket for owner details. Direction is unknown unless a handshake was observed.'
+        self.brief.setToolTip(_tooltip(text))
+        self.brief.setAccessibleName(text)
+        self.brief.setText(self.brief.fontMetrics().elidedText(text, Qt.TextElideMode.ElideRight,
+                                                             max(100, self.brief.width())))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._summary()
+        self._selection()
+
+    def copy_address(self):
+        row = self.selected()
+        if row:
+            QApplication.clipboard().setText(str(row.socket.peer or row.socket.local))
+
+    def inspect(self, *_):
+        row = self.selected()
+        if row is None or self.dialog is not None:
+            return
+        self.dialog = SocketDetails(row, self.resolver, self)
+        self.dialog.finished.connect(self._closed)
+        self.dialog.open()
+
+    def _closed(self, *_):
+        self.dialog = None

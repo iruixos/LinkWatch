@@ -24,7 +24,7 @@ except ModuleNotFoundError:
     PySide6 = None
 
 if PySide6:
-    from PySide6.QtCore import QEventLoop, QTimer
+    from PySide6.QtCore import QEvent, QEventLoop, QTimer
     from PySide6.QtWidgets import QApplication, QDialog
     from linkwatch import app
 
@@ -55,6 +55,7 @@ class RuntimeTests(unittest.TestCase):
         stack.enter_context(patch.object(app.JournalReader, '_spawn'))
         self.store = Store(self.directory / 'events.sqlite3')
         self.window = app.MainWindow(self.settings, self.store, BOOT, dict(self.adapters))
+        self.addCleanup(self.qt.sendPostedEvents, None, QEvent.Type.DeferredDelete)
         self.addCleanup(self.window.deleteLater)
         self.addCleanup(self.window.shutdown)
 
@@ -120,8 +121,8 @@ class RuntimeTests(unittest.TestCase):
         name = app.activation_server_name
         self.assertEqual(name(self.directory), name(self.directory / '.'))
         self.assertNotEqual(name(self.directory), name(self.directory.parent))
-        self.assertEqual(name(Path.home() / '.local/state/iruixos-linkwatch'),
-                         f'org.iruixos.linkwatch-{os.getuid()}')
+        self.assertEqual(name(Path.home() / '.local/state' / app.PROFILE),
+                         f'{app.APP_ID}-{os.getuid()}')
 
     def test_lldp_port_change_survives_restart_and_exports_once(self):
         w = self.window

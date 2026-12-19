@@ -1,6 +1,7 @@
 """AppImage entry point. The desktop never receives signing credentials or file operations."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -24,6 +25,28 @@ from installation import Installation, clean_env, command, digest, regular
 from releases import UpdateError, require
 
 
+def in_place_beta(image, env):
+    """Remember an opted-in upgrade without moving or copying the user's data.
+
+    The updater replaces the file at its original path. A separately saved or
+    renamed beta defaults to its own profile, even alongside a running stable.
+    """
+    state = Path(env.get('XDG_STATE_HOME', ''))
+    if not state.is_absolute():
+        state = Path.home() / '.local/state'
+    token = hashlib.sha256(os.fsencode(image)).hexdigest()
+    marker = state / 'iruixos-linkwatch' / 'beta-upgrades' / token
+    upgrading = (env.get('LINKWATCH_UPDATE_RESULT') == 'updated'
+                 and env.get('LINKWATCH_UPDATE_ACK') and env.get('LINKWATCH_SIDE_BETA') != '1')
+    try:
+        if upgrading:
+            marker.mkdir(mode=0o700, parents=True, exist_ok=True)
+        return marker.is_dir()
+    except OSError:
+        # Read-only state must not prevent a normal upgrade handoff.
+        return bool(upgrading)
+
+
 def acknowledge(info):
     raw = os.environ.pop('LINKWATCH_UPDATE_ACK', '')
     if not raw.isdecimal() or len(raw) > 8 or int(raw) < 3:
@@ -42,6 +65,8 @@ def acknowledge(info):
 def launch(install, visible, result):
     """Run the outer image and wait only for its new primary GUI, never a worker."""
     env = clean_env()
+    if install.side_beta:
+        env['LINKWATCH_SIDE_BETA'] = '1'
     env['LINKWATCH_RESTART'] = 'window' if visible else 'tray'
     env['LINKWATCH_UPDATE_RESULT'] = result
     read, write = os.pipe()
@@ -111,6 +136,11 @@ class Session:
     def progress(self, received, total):
         self.send('progress', received=received, total=total)
 
+    def describe(self, item, early):
+        return dict(version=item.version, revision=item.revision, id=item.digest,
+                    prerelease=early, latest=item.source_tag is None,
+                    downgrade=item.number < self.install.current)
+
     def serve(self):
         try:
             with os.fdopen(self.channel[0], 'rb') as stream:
@@ -132,7 +162,17 @@ class Session:
                         continue
                     try:
                         require(self.install, 'manual')
-                        if kind == 'check':
+                        if kind == 'versions':
+                            previews = msg.get('include_prereleases', False)
+                            require(type(previews) is bool)
+                            choices = self.install.list_versions(include_prereleases=previews)
+                            self.send('versions', items=[self.describe(c.release, c.prerelease) for c in choices])
+                        elif kind == 'select':
+                            require(isinstance(msg.get('id'), str), 'selection')
+                            release = self.install.select(msg['id'], self.progress)
+                            self.send('ready', selected=True,
+                                      **self.describe(release, self.install.selected.prerelease))
+                        elif kind == 'check':
                             previews = msg.get('include_prereleases', False)
                             require(type(previews) is bool)
                             self.send('checking')
@@ -142,10 +182,13 @@ class Session:
                                           prerelease=release.source_tag is not None, id=release.digest)
                             else:
                                 self.send('current')
-                        elif kind == 'install':
+                        elif kind in ('install', 'switch'):
                             item = self.install.release
                             require(item and msg.get('id') == item.digest and type(msg.get('visible')) is bool,
                                     'changed')
+                            # The normal update handshake cannot authorize a version switch.
+                            require((kind == 'switch') == (self.install.selected is not None), 'selection')
+                            require(kind == 'switch' or item.number > self.install.current, 'downgrade')
                             self.install.prepare()
                             self.visible = msg['visible']
                             self.confirmed = time.monotonic()
@@ -154,10 +197,10 @@ class Session:
                         else:
                             self.send('error', code='invalid')
                     except UpdateError as exc:
-                        self.send('error', code=str(exc))
+                        self.send('versions' if kind == 'versions' else 'error', code=str(exc))
                     except (ValueError, OSError, TypeError, RecursionError) as exc:
                         print(f'LinkWatch update error ({type(exc).__name__}).', file=sys.stderr)
-                        self.send('error', code='storage')
+                        self.send('versions' if kind == 'versions' else 'error', code='storage')
         except (ValueError, OSError, RecursionError):
             pass
         finally:
@@ -183,7 +226,14 @@ def main():
     receive, to_gui = os.pipe()
     session = Session((from_gui, to_gui), install, info)
     env = dict(os.environ, LINKWATCH_UPDATE_FD=f'{receive},{send}')
-    for name in ('LINKWATCH_UPDATE_ACK', 'LINKWATCH_UPDATE_RESULT'):
+    env.pop('LINKWATCH_IN_PLACE_BETA', None)
+    if '-beta.' in info['version'] and os.environ.get('APPIMAGE'):
+        regular_profile = in_place_beta(os.environ['APPIMAGE'], os.environ)
+        if regular_profile:
+            env['LINKWATCH_IN_PLACE_BETA'] = '1'
+        if install is not None:
+            install.side_beta = not regular_profile
+    for name in ('LINKWATCH_UPDATE_ACK', 'LINKWATCH_UPDATE_RESULT', 'LINKWATCH_SIDE_BETA'):
         env.pop(name, None)
     proc = subprocess.Popen([GUI, *sys.argv[1:]], env=env, pass_fds=(receive, send))
     os.close(receive)

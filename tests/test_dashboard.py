@@ -3,6 +3,7 @@ import os
 import re
 import tempfile
 import unittest
+from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
@@ -61,6 +62,9 @@ class DashboardTests(unittest.TestCase):
         self.window.hide()
         self.window.shutdown()
         self.window.deleteLater()
+        # processEvents() by itself leaves windows and modal dialogs in the
+        # application until a real event loop processes their deferred deletes.
+        self.qt.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         self.qt.processEvents()
 
     def test_ctrl_q_quits_from_a_dashboard_child_with_the_tray_available(self):
@@ -112,7 +116,7 @@ class DashboardTests(unittest.TestCase):
 
     def test_edit_startup_without_restarting_monitor(self):
         w = self.window
-        desktop = self.profile / 'autostart/org.iruixos.linkwatch.desktop'
+        desktop = self.profile / 'autostart' / f'{app.APP_ID}.desktop'
         desktop.parent.mkdir()
         desktop.write_text('[Desktop Entry]\nExec="/old/linkwatch-launch" --minimized\n')
         original = desktop.read_bytes()
@@ -225,6 +229,161 @@ class DashboardTests(unittest.TestCase):
             send.assert_called_with(type='check', include_prereleases=False)
             with self.assertRaises(ValueError):
                 dialog.receive(dict(self.ready_message(), prerelease=True))
+
+    def version_option(self, **fields):
+        return dict(dict(id='e'*64, version='1.0.10', revision=1, prerelease=False,
+                         latest=True, downgrade=True), **fields)
+
+    def test_version_picker_waits_for_consent_and_returns_to_stable(self):
+        dialog = self.start_updates()
+        dialog.present()
+        stable = self.version_option()
+        early = self.version_option(id='f'*64, version='1.1.0-beta.2', prerelease=True,
+                                    latest=False, downgrade=False)
+        with (patch.dict(os.environ, XDG_CONFIG_HOME=str(self.profile)), patch.object(dialog, 'send') as send,
+              patch.object(updates, 'SIDE_BETA', False), patch.object(self.window, 'quit_app') as quit_app):
+            dialog.include_prereleases.click()
+            dialog.choose_version.click()
+            self.assertTrue(dialog.browsing)
+            self.assertFalse(dialog.auto.isActive() or dialog.periodic.isActive())
+            dialog.periodic_check()
+            dialog.picker.prepare.click()
+            send.assert_called_once_with(type='versions', include_prereleases=True)
+            dialog.receive(dict(type='versions', items=[stable, early]))
+            picker = dialog.picker
+            self.assertEqual(picker.versions.currentData(), stable)
+            self.assertIn('Latest stable', picker.versions.currentText())
+            picker.versions.setCurrentIndex(1)
+            self.assertIn('Pre-release', picker.versions.currentText())
+            self.assertIn('may be less stable', picker.detail.text())
+            picker.versions.setCurrentIndex(0)
+            self.assertIn('turns off pre-releases', picker.detail.text())
+            self.assertEqual(send.call_count, 1)
+            picker.prepare.click()
+            send.assert_called_with(type='select', id=stable['id'])
+            self.assertFalse(dialog.browsing)
+            self.assertTrue(Settings.load().include_prereleases)
+            dialog.receive(dict(stable, type='ready', selected=True))
+            self.assertIn('downgrade', dialog.install.text())
+            self.assertIn('Pre-releases will be turned off', dialog.description.text())
+            QTest.keyClick(dialog, Qt.Key.Key_Return)
+            dialog.dismiss.click()
+            self.assertTrue(Settings.load().include_prereleases)
+            dialog.request_restart()
+            self.assertEqual(send.call_count, 2)
+            dialog.present()
+            with patch.object(Settings, 'save', side_effect=OSError):
+                dialog.install.click()
+                self.assertTrue(dialog.setting_error.isVisible())
+                self.assertEqual(dialog.state, 'ready')
+                self.assertEqual(send.call_count, 2)
+            dialog.install.click()
+            send.assert_called_with(type='switch', id=stable['id'], visible=True)
+            self.assertFalse(Settings.load().include_prereleases)
+            self.assertTrue(Settings.load().automatic_updates)
+            quit_app.assert_not_called()
+            dialog.receive(dict(type='quit', id=stable['id']))
+            quit_app.assert_called_once()
+
+    def test_picker_cancel_and_stale_list_preserve_ready_update(self):
+        dialog = self.start_updates()
+        dialog.present()
+        with patch.object(dialog, 'send') as send:
+            dialog.choose_version.click()
+            QTest.keyClick(dialog, Qt.Key.Key_Escape)
+            self.assertFalse(dialog.browsing)
+            self.assertTrue(dialog.auto.isActive())
+            dialog.receive(dict(type='versions', items=[self.version_option()]))
+            self.assertEqual(dialog.picker.versions.count(), 0)
+            dialog.check_updates.click()
+            original = self.ready_message()
+            dialog.receive(original)
+            dialog.choose_version.click()
+            dialog.request_restart()
+            send.assert_called_with(type='versions', include_prereleases=False)
+            dialog.receive(dict(type='versions', code='offline'))
+            self.assertFalse(dialog.picker.prepare.isEnabled())
+            self.assertIn('GitHub', dialog.picker.detail.text())
+            dialog.picker.back.click()
+            self.assertEqual(dialog.pending, original['id'])
+            self.assertEqual(dialog.state, 'ready')
+            self.assertTrue(self.window.version_label.ready)
+            dialog.choose_version.click()
+            dialog.receive(dict(type='versions', items=[]))
+            self.assertFalse(dialog.picker.prepare.isEnabled())
+            self.assertIn('Include pre-releases', dialog.picker.detail.text())
+
+    def test_manually_selected_preview_can_be_deferred_and_dismissed_by_opt_out(self):
+        dialog = self.start_updates()
+        dialog.present()
+        early = self.version_option(version='1.1.0-beta.2', prerelease=True, latest=False, downgrade=False)
+        with (patch.dict(os.environ, XDG_CONFIG_HOME=str(self.profile)), patch.object(dialog, 'send') as send):
+            dialog.include_prereleases.click()
+            dialog.choose_version.click()
+            dialog.receive(dict(type='versions', items=[early]))
+            dialog.picker.prepare.click()
+            dialog.receive(dict(type='progress', received=20, total=100))
+            dialog.receive(dict(early, type='ready', selected=True))
+            self.assertEqual(dialog.title.text(), 'Pre-release 1.1.0-beta.2 is ready')
+            dialog.dismiss.click()
+            self.assertTrue(self.window.version_label.ready)
+            dialog.present()
+            dialog.include_prereleases.click()
+            self.assertFalse(dialog.install.isVisible())
+            self.assertIsNone(dialog.selection)
+            self.assertFalse(Settings.load().include_prereleases)
+            dialog.request_restart()
+            send.assert_called_with(type='select', id=early['id'])
+
+    def test_picker_rejects_preview_after_opt_out_or_unexpected_target(self):
+        dialog = self.start_updates()
+        dialog.present()
+        with patch.object(dialog, 'send'):
+            dialog.choose_version.click()
+            with self.assertRaises(ValueError):
+                dialog.receive(dict(type='versions', items=[self.version_option(latest=False, prerelease=True)]))
+            dialog.picker.back.click()
+            dialog.choose_version.click()
+            item = self.version_option()
+            dialog.receive(dict(type='versions', items=[item]))
+            dialog.picker.prepare.click()
+            with self.assertRaises(ValueError):
+                dialog.receive(dict(item, type='ready', selected=True, id='f'*64))
+            with self.assertRaises(ValueError):
+                dialog.receive(dict(item, type='ready', selected=False))
+            self.assertFalse(dialog.install.isVisible())
+            self.assertFalse(dialog.pending)
+
+    def test_picker_actions_fit_small_dashboard_across_themes(self):
+        w = self.window
+        w.resize(850, 680)
+        dialog = self.start_updates()
+        dialog.present()
+        with patch.object(dialog, 'send'):
+            for theme in ('Dark', 'Vapourwave', 'Retro Terminal', 'Aero'):
+                w.apply_theme(theme, 'Pink')
+                dialog.receive(dict(type='error', code='missing'))
+                dialog.resize(dialog.minimumWidth(), 200)
+                self.qt.processEvents()
+                for button in (dialog.choose_version, dialog.open_release, dialog.check_updates, dialog.dismiss):
+                    self.assertGreaterEqual(button.width(), button.minimumSizeHint().width(), (theme, button.text()))
+                dialog.choose_version.click()
+                item = self.version_option()
+                dialog.receive(dict(type='versions', items=[item]))
+                self.qt.processEvents()
+                self.assertLess(dialog.height(), w.height())
+                self.assertLess(dialog.width(), w.width())
+                self.assertTrue(dialog.picker.prepare.isVisible())
+                self.assertFalse(dialog.install.isVisible())
+                detail = dialog.picker.detail
+                self.assertGreaterEqual(detail.height(), detail.heightForWidth(detail.width()), theme)
+                dialog.picker.prepare.click()
+                dialog.receive(dict(item, type='ready', selected=True))
+                self.qt.processEvents()
+                for label in (dialog.title, dialog.description):
+                    self.assertGreaterEqual(label.height(), label.heightForWidth(label.width()), theme)
+                for button in (dialog.choose_version, dialog.install, dialog.dismiss):
+                    self.assertGreaterEqual(button.width(), button.minimumSizeHint().width(), (theme, button.text()))
 
     def test_failed_preference_save_keeps_the_original_choice(self):
         dialog = self.start_updates()
@@ -677,26 +836,29 @@ class DashboardTests(unittest.TestCase):
                 w.settings = replace(w.settings, theme=theme)
                 w.apply_theme()
                 self.qt.processEvents()
+                # Let the new theme's font metrics reach the scroll area before
+                # measuring what opening the release notes changes.
+                self.qt.sendPostedEvents(None, QEvent.Type.LayoutRequest)
+                self.qt.processEvents()
                 dashboard.setValue(dashboard.maximum() // 2)
                 before = (w.size(), dashboard.maximum(), dashboard.value())
                 w.updates.receive({'type': 'hello', 'supported': True, 'result': 'updated'})
                 self.qt.processEvents()
-                success = w.updates.confirmation
-                self.assertLessEqual(success.frameGeometry().width(), w.width())
-                self.assertLessEqual(success.frameGeometry().height(), w.height())
-                self.assertTrue(success.rect().contains(success.dismiss.geometry()))
-                self.assertTrue(success.rect().contains(success.title.geometry()))
-                fixed = (success.title.geometry(), success.dismiss.geometry(), success.size())
-                bar = success.notes.verticalScrollBar()
-                self.assertTrue(bar.isVisible())
-                self.assertGreater(bar.maximum(), 0)
-                self.assertEqual(bar.value(), 0)
-                self.assertEqual(success.notes.horizontalScrollBar().maximum(), 0)
-                bar.setValue(bar.maximum())
-                self.qt.processEvents()
-                self.assertEqual(fixed, (success.title.geometry(), success.dismiss.geometry(), success.size()))
-                self.assertEqual(before, (w.size(), dashboard.maximum(), dashboard.value()))
-                success.close()
+                with closing(w.updates.confirmation) as success:
+                    self.assertLessEqual(success.frameGeometry().width(), w.width())
+                    self.assertLessEqual(success.frameGeometry().height(), w.height())
+                    self.assertTrue(success.rect().contains(success.dismiss.geometry()))
+                    self.assertTrue(success.rect().contains(success.title.geometry()))
+                    fixed = (success.title.geometry(), success.dismiss.geometry(), success.size())
+                    bar = success.notes.verticalScrollBar()
+                    self.assertTrue(bar.isVisible())
+                    self.assertGreater(bar.maximum(), 0)
+                    self.assertEqual(bar.value(), 0)
+                    self.assertEqual(success.notes.horizontalScrollBar().maximum(), 0)
+                    bar.setValue(bar.maximum())
+                    self.qt.processEvents()
+                    self.assertEqual(fixed, (success.title.geometry(), success.dismiss.geometry(), success.size()))
+                    self.assertEqual(before, (w.size(), dashboard.maximum(), dashboard.value()))
                 self.assertIsNone(w.updates.confirmation)
                 self.assertEqual(before, (w.size(), dashboard.maximum(), dashboard.value()))
 

@@ -1,28 +1,35 @@
-# iruixos LinkWatch 1.0.10
+# iruixos LinkWatch 1.1.0 Beta 1
 
-December 18, 2026
+December 18, 2026 · `1.1.0-beta.1` · Pre-release
 
-## Redesigned Preferences
+## See which applications are communicating
 
-Open **Preferences → Appearance** to preview a theme directly on the dashboard. **Save preferences** keeps your changes. **Cancel** or **Esc** restores your previous look. Monitoring continues while you try the themes.
+Open **Network activity** beside **Hardware diagnostics**. **Connections** shows TCP and UDP sockets, local and remote addresses and the application when Linux makes that information available. **Listening ports** shows TCP listeners and bound UDP sockets, including whether an address is local to this computer, a wildcard or a specific bind.
 
-The new sidebar groups settings into **Appearance**, **Adapter**, **Monitoring**, **Events**, **Startup** and **About**. When an adapter needs review, LinkWatch opens **Adapter** first. On smaller screens, each section scrolls independently so the action buttons stay in reach.
+- Search by application, PID, address or port. Narrow the list to TCP, UDP, IPv4 or IPv6 and hide loopback traffic.
+- Select a row and press **Enter** for details. **Ctrl+C** copies its endpoint. **Look up name** sends the selected IP to your system resolver only when requested.
+- **Pause** freezes the view. **Resume** starts a fresh sample. Recently disappeared sockets stay dimmed briefly so you can spot what changed.
 
-**Restore defaults** lets you reset general settings before saving. It keeps your adapter names, speed profiles, login registration and update settings.
+## What the beta measures
 
-## Four new dashboard headers
+The table covers all interfaces in LinkWatch’s network namespace. The graph above it still measures the adapter you selected. A local bind cannot establish whether a firewall allows access. TCP direction often remains unknown because the connection opened between samples or before you opened the tab.
 
-- **Dark** shows a network constellation in your Pink, Coral or Tangerine accent.
-- **Retro Terminal** pairs green signal traces with a terminal cursor.
-- **Aero** connects glass nodes across translucent ribbons.
-- **Vapourwave** brings a neon sunset to a wireframe landscape.
+LinkWatch samples approximately every two seconds while the tab is visible. Switching tabs, hiding the window or minimizing it stops collection and clears the socket list. There is no saved connection history or packet capture. This feature needs no additional helper or administrator access.
 
-The logo colours and lettering follow your theme. Your current theme and preferences carry over when you upgrade.
+## Try the beta
 
-## Upgrade
+**Alongside stable** · Download one AppImage, keep it at a separate path and make it executable. Choose **system Qt** for a CachyOS or Arch system with PySide6 installed, or **x86-64-v3** for a compatible CPU with glibc 2.44 or later and the bundled desktop runtime. The separate beta uses its own profile. Notifications and automatic update checks start off for a fresh side installation.
 
-**AppImage 1.0.6 through 1.0.9** — Click the version number, choose **Check for updates**, then **Restart & install** when the download is ready. LinkWatch reopens at the same path with your settings and event history intact.
+**Upgrade your existing AppImage** · In LinkWatch 1.0.10, click the version number, enable **Include pre-releases** and choose **Check for updates**. **Restart & install** replaces that copy in place and keeps its settings and event history. Turning off pre-releases afterwards prevents further early offers. It does not downgrade an already installed beta.
 
-**AppImage 1.0.5 or earlier** — Quit LinkWatch and replace your AppImage with the same edition from this release. Make the replacement executable before launching it.
+**Source installation** · Extract `iruixos-linkwatch-1.1.0-beta.1.zip` and run `./install.sh` as your desktop user. It installs **iruixos LinkWatch Beta** separately.
 
-**Source installation** — Quit LinkWatch, extract `iruixos-linkwatch-1.0.10.zip` and run `./install.sh` from the extracted folder.
+## Return to stable
+
+If you upgraded your usual AppImage, click the version number and open **Choose version…**. Select **1.0.10 · Latest stable** while that is the current stable release. Click **Prepare downgrade**, review the version numbers, then **Restart & downgrade**. LinkWatch verifies the file, reuses a matching local copy when possible, turns off pre-releases and restarts at the original path. Your settings and event history stay on this computer.
+
+The picker lists recent signed builds for your edition. Enable **Include pre-releases** to see early versions too. Older builds may lack fixes or discard settings they do not recognize. Returning to 1.0.10 also brings back its original Updates window. You can opt into the beta again there.
+
+If you kept the beta separate, simply quit it and reopen your stable AppImage. Each uses its own profile.
+
+If you report a problem, include the edition, distribution and display scale. Redact private addresses and application names from screenshots.

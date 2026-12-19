@@ -11,6 +11,7 @@ import tempfile
 import unittest
 
 from linkwatch.core import VERSION
+from linkwatch.startup import APP_ID
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -32,14 +33,18 @@ class SystemQtImageTests(unittest.TestCase):
             subprocess.run([image, '--appimage-extract'], cwd=directory, check=True,
                            stdout=subprocess.DEVNULL)
             appdir = directory / 'squashfs-root'
+            desktop = (appdir / f'{APP_ID}.desktop').read_text()
+            self.assertIn(f'X-AppImage-Version={VERSION}\n', desktop)
+            self.assertIn(f'Icon={APP_ID}\n', desktop)
             public = appdir / 'usr/updates/public.pem'
             self.assertEqual(public.read_bytes(), (ROOT / 'packaging/updater/public.pem').read_bytes())
             self.assertEqual((appdir / 'usr/share/linkwatch/CHANGELOG.md').read_bytes(),
                              (ROOT / 'CHANGELOG.md').read_bytes())
             der = subprocess.check_output(['openssl', 'pkey', '-pubin', '-in', public, '-outform', 'DER'])
             details = subprocess.check_output([image, '--appimage-extract-and-run', '--update-info'])
+            channel = 'stable' if VERSION.replace('.', '').isdigit() else 'preview'
             self.assertEqual(json.loads(details), dict(app='LinkWatch', version=VERSION, revision=1,
-                edition='x86_64-system-qt', channel='stable', key_sha256=hashlib.sha256(der).hexdigest()))
+                edition='x86_64-system-qt', channel=channel, key_sha256=hashlib.sha256(der).hexdigest()))
             self.assertEqual(details.strip(), (appdir / 'usr/updates/build.json').read_bytes())
             self.assertTrue((appdir / 'usr/updates/supervisor.py').is_file())
             for path in appdir.rglob('*'):

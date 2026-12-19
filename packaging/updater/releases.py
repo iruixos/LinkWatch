@@ -24,6 +24,7 @@ NAME = 'updates-v1.json'
 ATOM = '{http://www.w3.org/2005/Atom}'
 ATOM_LIMIT = 1024 * 1024
 MAX_ENTRIES = 5
+MAX_CHOICES = 10  # Only an explicit visit to the version picker reads this far.
 PART = r'(0|[1-9][0-9]{0,8})'
 VERSION = re.compile(rf'{PART}\.{PART}\.{PART}(?:-?(alpha|beta|rc)\.?([1-9][0-9]{{0,8}}))?')
 STAGES = ('alpha', 'beta', 'rc', None)
@@ -198,7 +199,7 @@ def metadata(leaf, limit, source_tag=None):
     return read_small(asset_url(leaf, source_tag), limit, missing)
 
 
-def atom_tags():
+def atom_tags(limit=MAX_ENTRIES):
     """Discover bounded, same-repository release links. Titles and notes are untrusted."""
     raw = read_small(ROOT + '.atom', ATOM_LIMIT, 'feed')
     try:
@@ -218,7 +219,7 @@ def atom_tags():
             tag = unquote(href[len(prefix):])
             if valid_tag(tag) and tag not in tags:
                 tags.append(tag)
-                if len(tags) == MAX_ENTRIES:
+                if len(tags) == limit:
                     return tags
                 break
     return tags
@@ -234,6 +235,66 @@ def stable_release(key, edition):
             if attempt or str(exc) not in ('offline', 'signature'):
                 raise
             time.sleep(1)
+
+
+@dataclass(frozen=True)
+class Choice:
+    release: Release
+    prerelease: bool
+
+
+def version_choices(key, edition, current, *, include_prereleases):
+    """Build an on-demand menu. Only verified metadata can name a version."""
+    stable = None
+    try:
+        stable, _, _ = stable_release(key, edition)
+    except UpdateError as exc:
+        if not include_prereleases or str(exc) not in ('missing', 'edition', 'expired', 'channel'):
+            raise
+    entries = {}
+    if stable:
+        entries[stable.number] = Choice(stable, False)
+    try:
+        tags = atom_tags(MAX_CHOICES)
+    except UpdateError:
+        # A beta user can still return to Latest if the feed is unavailable.
+        if not stable or stable.number == current:
+            raise
+        tags = []
+    for tag in tags:
+        try:
+            raw = metadata(NAME, LIMIT, tag)
+            sig = metadata(NAME + '.sig', 64, tag)
+            item = authenticate(raw, sig, key, edition, source_tag=tag,
+                                allow_preview=include_prereleases)
+        except UpdateError as exc:
+            if str(exc) in ('limited', 'offline', 'openssl'):
+                if not any(n != current for n in entries):
+                    raise
+                break
+            continue  # Skip missing, expired, malformed and unsigned entries.
+        # Atom has no pre-release flag. Treat numeric builds ahead of Latest
+        # just as cautiously as an explicitly signed preview.
+        early = channel_for(item.version) == 'preview' or not stable or item.number > stable.number
+        if early and not include_prereleases:
+            continue
+        previous = entries.setdefault(item.number, Choice(item, early))
+        require(previous.release.digest == item.digest, 'conflict')
+    # 1.0.4 and 1.0.5 cannot get back through GitHub's current release tags.
+    choices = [entries[n] for n in sorted(entries, reverse=True)
+               if n != current and n >= order('1.0.6', 1)]
+    choices.sort(key=lambda choice: choice.release.source_tag is not None)
+    return choices[:MAX_CHOICES]
+
+
+def selected_release(key, edition, choice):
+    """Reconfirm the exact offer even if Latest or a tag changed while browsing."""
+    tag = choice.release.source_tag
+    raw = metadata(NAME, LIMIT, tag)
+    sig = metadata(NAME + '.sig', 64, tag)
+    item = authenticate(raw, sig, key, edition, source_tag=tag, allow_preview=choice.prerelease)
+    require(item == choice.release, 'selection')
+    return item, raw, sig
 
 
 def latest(key, edition, *, include_prereleases=False, current=None):

@@ -27,7 +27,9 @@ class SourceReleaseTests(unittest.TestCase):
                     ('packaging/appimage/portable-runtime-x86_64', 0o755),
                     ('packaging/updater/public.pem', 0o644),
                     ('packaging/updater/supervisor.py', 0o644),
-                    ('linkwatch/updates.py', 0o644), ('sign_updates.py', 0o644),
+                    ('linkwatch/updates.py', 0o644), ('sign_updates.py', 0o644), ('.gitattributes', 0o644),
+                    ('linkwatch/activity.py', 0o644), ('linkwatch/activitycontroller.py', 0o644),
+                    ('linkwatch/activityview.py', 0o644), ('linkwatch/socketdiag.py', 0o644),
                 ):
                     entry = bundle.getinfo(f'{prefix}/{name}')
                     self.assertEqual((entry.external_attr >> 16) & 0o777, mode, name)
