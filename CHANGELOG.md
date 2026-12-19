@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.1.0-beta.2 · December 18, 2026
+
+Open **Network activity → Applications** for live TCP receive and acknowledged-send rates across all interfaces. Expand an application to see its processes and sockets. A dash means no measurement is available. UDP and QUIC rates are unavailable.
+
+**Usage** shows daily, weekly and monthly totals. The selected adapter, observed applications and loopback traffic are counted separately. Use the arrows to compare periods and check how much time was observed.
+
+**Preferences → Monitoring** lets you turn socket monitoring off, keep the default live views only or continue in the background. Choose a 1–30 second interval. Totals last for this session unless you enable saving for the adapter or applications. Saved usage covers up to 90 days and can be cleared independently of event history.
+
+**Choose version…** keeps checking older releases if one is unreachable. A warning explains when the list may be incomplete. Use **Retry** to check again without leaving the picker. LinkWatch reuses recently verified metadata for up to five minutes and checks your selection again before preparing the AppImage.
+
 ## 1.1.0-beta.1 · December 18, 2026
 
 Open **Network activity** to see live TCP and UDP connections and listening ports across all interfaces in this network namespace. The graph still follows the monitored adapter.

@@ -12,6 +12,7 @@ from PySide6.QtNetwork import QHostInfo
 
 from .activity import Inventory, RECENT_SECONDS, Row, Snapshot, plain
 from .socketdiag import collect, SCAN_SECONDS
+from .usage import Traffic, observe
 
 
 @dataclass(frozen=True, slots=True)
@@ -20,28 +21,38 @@ class ViewState:
     status: str = 'Checking…'
     explanation: str = ''
     success: float | None = None
+    traffic: Traffic = Traffic()
 
 
 class _Scan(threading.Thread):
     """The worker never touches Qt, a controller, a database or the dashboard."""
-    def __init__(self, reader, generation, boot):
+    def __init__(self, reader, generation, boot, previous, interval):
         super().__init__(name='linkwatch-sockets', daemon=True)
         self.reader = reader
         self.generation = generation
         self.boot = boot
         self.cancel = threading.Event()
         self.result: Snapshot | None = None
+        self.previous = previous
+        self.interval = interval
+        self.traffic = None
         self.started = time.monotonic()
 
     def run(self):
         try:
             result = self.reader(self.generation, self.boot, self.cancel)
+            if result is not None and not self.cancel.is_set():
+                self.traffic = observe(self.previous, result, self.interval)
             if not self.cancel.is_set():
                 self.result = result
         except Exception:
             # An OS/driver failure must not escape the callback, leak names
             # in an exception or bring down adapter monitoring.
             self.result = None
+        finally:
+            self.previous = None
+            if self.cancel.is_set():
+                self.result = self.traffic = None
 
 
 def _suspend_offset():
@@ -50,6 +61,7 @@ def _suspend_offset():
 
 class ActivityController(QObject):
     changed = Signal(object)
+    measured = Signal(object)
     invalidated = Signal()
     interval = 2.0
 
@@ -58,6 +70,9 @@ class ActivityController(QObject):
         self.boot = boot
         self.reader = reader
         self.inventory = Inventory()
+        self.mode = 'visible'
+        self.previous = None
+        self.traffic = Traffic()
         self.generation = 0
         self.visible = self.paused = self.closed = False
         self.job = None
@@ -71,10 +86,18 @@ class ActivityController(QObject):
 
     @property
     def running(self):
-        return self.visible and not self.paused and not self.closed
+        return (not self.paused and not self.closed and
+                (self.mode == 'background' or self.mode == 'visible' and self.visible))
+
+    def configure(self, mode, interval, *, reset=False):
+        if not self.closed and (reset or (mode, interval) != (self.mode, self.interval)):
+            self.mode, self.interval = mode, interval
+            self.paused = False
+            self.reset()
 
     def _publish(self, status, explanation=''):
-        self.state = ViewState(self.inventory.rows, status, explanation, self.inventory.last_success)
+        self.state = ViewState(self.inventory.rows, status, explanation,
+                               self.inventory.last_success, self.traffic)
         self.changed.emit(self.state)
 
     def _invalidate(self):
@@ -82,16 +105,21 @@ class ActivityController(QObject):
         self.timer.stop()
         if self.job is not None:
             self.job.cancel.set()
-            self.job.result = None
+            self.job.previous = self.job.result = self.job.traffic = None
         self.invalidated.emit()
         self.inventory.clear()
+        self.previous = None
+        self.traffic = Traffic()
         self.due = 0.
         self.failures = 0
         self._offset = _suspend_offset()
 
     def reset(self):
         self._invalidate()
-        self._publish('Paused' if self.paused else 'Checking…')
+        if self.mode == 'off':
+            self._publish('Off', 'Turn on network activity in Preferences → Monitoring.')
+        else:
+            self._publish('Paused' if self.paused else 'Checking…')
         if self.running:
             self.timer.start(0)
 
@@ -99,17 +127,29 @@ class ActivityController(QObject):
         if self.closed or visible == self.visible:
             return
         self.visible = visible
+        if self.mode == 'background':
+            # Keep the two-sample baseline but release the hidden socket
+            # model, selection, DNS results and any open detail view.
+            self.invalidated.emit()
+            self.inventory.clear()
+            self.traffic = Traffic()
+            self._publish('Paused' if self.paused else 'Checking…')
+            if visible and self.running and self.job is None:
+                self.due = 0.
+                self.timer.start(0)
+            return
         self.paused = False
         self.reset()
 
     def set_paused(self, paused):
-        if self.closed or not self.visible or paused == self.paused:
+        if self.closed or self.mode == 'off' or not self.visible or paused == self.paused:
             return
         self.paused = paused
         if paused:
             frozen = self.state
             self._invalidate()
-            self.state = ViewState(frozen.rows, 'Paused', 'Live collection is stopped.', frozen.success)
+            self.state = ViewState(frozen.rows, 'Paused', 'All socket collection is paused.',
+                                   frozen.success, frozen.traffic)
             self.changed.emit(self.state)
         else:
             self.reset()
@@ -124,10 +164,13 @@ class ActivityController(QObject):
             self.job.join(.15)
             self.job = None
 
-    def _accept(self, sample):
-        if sample.generation != self.generation or sample.boot != self.boot:
+    def _accept(self, sample, traffic=None):
+        if not self.running or sample.generation != self.generation or sample.boot != self.boot:
             return
-        self.inventory.update(sample)
+        if self.previous is not None and sample.mono <= self.previous.mono:
+            return
+        if self.visible:
+            self.inventory.update(sample)
         notes = []
         for table in sample.tables:
             label = f'{table.key[0]} IPv{table.key[1]}'
@@ -137,16 +180,30 @@ class ActivityController(QObject):
                 notes.append(f'{label} · procfs fallback, no binding or cookie')
         if not sample.owners_complete:
             notes.append('Some owners could not be read or belong to another user.')
+        if not sample.namespace:
+            notes.append('Network namespace unknown. TCP rates are unavailable.')
         if self.inventory.limited:
             notes.append('Row limit reached.')
         if not sample.available:
             self._failure(notes)
             return
         self.failures = 0
+        if traffic is None:
+            traffic = observe(self.previous, sample, self.interval)
+        self.previous = sample
+        for block in traffic.intervals:
+            self.measured.emit(block)
+        if not self.visible:
+            return
+        self.traffic = traffic
         self._publish('Partial visibility' if sample.partial or notes else 'Live', '\n'.join(notes))
 
     def _failure(self, notes=()):
         self.failures = min(4, self.failures + 1)
+        self.previous = None
+        self.traffic = Traffic()
+        if not self.visible:
+            return
         self.inventory.mark_stale()
         self._publish('Stale' if self.inventory.last_success is not None else 'Unavailable',
                       '\n'.join((*notes, 'Cannot read local sockets. Retrying automatically.')))
@@ -180,12 +237,12 @@ class ActivityController(QObject):
                 if job.result is None:
                     self._failure()
                 else:
-                    self._accept(job.result)
+                    self._accept(job.result, job.traffic)
                 self.due = max(now + .1, job.started + self.interval * (2 ** self.failures))
         if not self.running:
             return
         if now >= self.due:
-            job = _Scan(self.reader, self.generation, self.boot)
+            job = _Scan(self.reader, self.generation, self.boot, self.previous, self.interval)
             job.start()
             self.job = job
             self.timer.start(40)

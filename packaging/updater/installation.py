@@ -111,6 +111,7 @@ class Installation:
         self.folder_fd = None
         self.release = None
         self.choices = {}
+        self.version_cache = {}
         self.selected = None
         self.current = order(info['version'], info['revision'])
 
@@ -177,12 +178,13 @@ class Installation:
             return None
         return self.stage_verified(item, raw, sig, progress)
 
-    def list_versions(self, *, include_prereleases):
+    def list_versions(self, *, include_prereleases, refresh=False):
         """Browsing never invalidates a pending update or changes the installed file."""
         self.choices.clear()
         self.check_original()
         choices = version_choices(self.key, self.info['edition'], self.current,
-                                  include_prereleases=include_prereleases)
+                                  include_prereleases=include_prereleases, cache=self.version_cache,
+                                  refresh=refresh)
         self.choices = {choice.release.digest: choice for choice in choices}
         require(len(self.choices) == len(choices), 'conflict')
         return choices
@@ -194,6 +196,8 @@ class Installation:
         self.choices.clear()
         require(choice and choice.release.number != self.current, 'selection')
         self.check_original()
+        # A changed or withdrawn selection must disappear on the next browse.
+        self.version_cache.pop(choice.release.source_tag, None)
         item, raw, sig = selected_release(self.key, self.info['edition'], choice)
         return self.stage_verified(item, raw, sig, progress, choice=choice)
 

@@ -25,6 +25,8 @@ ATOM = '{http://www.w3.org/2005/Atom}'
 ATOM_LIMIT = 1024 * 1024
 MAX_ENTRIES = 5
 MAX_CHOICES = 10  # Only an explicit visit to the version picker reads this far.
+PICKER_CACHE_SECONDS = 300
+PICKER_SCAN_SECONDS = 45
 PART = r'(0|[1-9][0-9]{0,8})'
 VERSION = re.compile(rf'{PART}\.{PART}\.{PART}(?:-?(alpha|beta|rc)\.?([1-9][0-9]{{0,8}}))?')
 STAGES = ('alpha', 'beta', 'rc', None)
@@ -243,7 +245,41 @@ class Choice:
     prerelease: bool
 
 
-def version_choices(key, edition, current, *, include_prereleases):
+@dataclass(frozen=True)
+class CachedManifest:
+    fetched: float
+    raw: bytes
+    signature: bytes
+
+
+class VersionList(list[Choice]):
+    """A usable list can still be incomplete if discovery was interrupted."""
+
+    def __init__(self, items, warning):
+        super().__init__(items)
+        self.warning = warning
+
+
+def picker_read(deadline, read, *args):
+    """Retry a transient read once. Never retry a rate limit or an absent asset."""
+    for attempt in range(2):
+        require(time.monotonic() < deadline, 'offline')
+        try:
+            return read(*args)
+        except UpdateError as exc:
+            if attempt or str(exc) not in ('offline', 'feed'):
+                raise
+            time.sleep(0.5)
+
+
+def picker_tags():
+    # A published Latest with no usable release links is not a complete feed.
+    tags = atom_tags(MAX_CHOICES)
+    require(tags, 'feed')
+    return tags
+
+
+def version_choices(key, edition, current, *, include_prereleases, cache=None, refresh=False):
     """Build an on-demand menu. Only verified metadata can name a version."""
     stable = None
     try:
@@ -254,37 +290,75 @@ def version_choices(key, edition, current, *, include_prereleases):
     entries = {}
     if stable:
         entries[stable.number] = Choice(stable, False)
+    # Cache only signed tag documents for this running AppImage. Always read
+    # Latest live, recheck expiry and channel, and fetch again before staging.
+    if cache is None:
+        cache = {}
+    deadline = time.monotonic() + PICKER_SCAN_SECONDS
+    warning = ''
+    online = True
     try:
-        tags = atom_tags(MAX_CHOICES)
-    except UpdateError:
-        # A beta user can still return to Latest if the feed is unavailable.
-        if not stable or stable.number == current:
-            raise
-        tags = []
+        tags = picker_read(deadline, picker_tags)
+    except UpdateError as exc:
+        warning = 'limited' if str(exc) == 'limited' else 'feed'
+        online = False
+        tags = list(cache)
+    # A successful feed removes withdrawn tags. Never extend the lifetime of
+    # a cached pair just because the menu was opened again.
+    retained = {}
     for tag in tags:
+        saved = cache.get(tag)
+        if saved and time.monotonic() - saved.fetched >= PICKER_CACHE_SECONDS:
+            saved = None
+        pair = saved
+        if online and (refresh or not saved):
+            try:
+                raw = picker_read(deadline, metadata, NAME, LIMIT, tag)
+                sig = picker_read(deadline, metadata, NAME + '.sig', 64, tag)
+                pair = CachedManifest(time.monotonic(), raw, sig)
+            except UpdateError as exc:
+                code = str(exc)
+                if code == 'limited':
+                    warning, online = 'limited', False
+                elif code == 'offline':
+                    warning = 'offline'
+                else:
+                    # Older releases can predate the updater. A live rejection
+                    # must never fall back to an old copy of that document.
+                    if code != 'missing' or saved:
+                        warning = warning or 'verification'
+                    continue
+        if pair is None:
+            continue
         try:
-            raw = metadata(NAME, LIMIT, tag)
-            sig = metadata(NAME + '.sig', 64, tag)
-            item = authenticate(raw, sig, key, edition, source_tag=tag,
+            item = authenticate(pair.raw, pair.signature, key, edition, source_tag=tag,
                                 allow_preview=include_prereleases)
         except UpdateError as exc:
-            if str(exc) in ('limited', 'offline', 'openssl'):
-                if not any(n != current for n in entries):
-                    raise
+            if str(exc) == 'openssl':
+                warning = 'openssl'
                 break
-            continue  # Skip missing, expired, malformed and unsigned entries.
+            if str(exc) not in ('edition', 'channel', 'expired'):
+                warning = warning or 'verification'
+            continue
+        retained[tag] = pair
         # Atom has no pre-release flag. Treat numeric builds ahead of Latest
         # just as cautiously as an explicitly signed preview.
         early = channel_for(item.version) == 'preview' or not stable or item.number > stable.number
         if early and not include_prereleases:
             continue
         previous = entries.setdefault(item.number, Choice(item, early))
-        require(previous.release.digest == item.digest, 'conflict')
+        if previous.release.digest != item.digest:
+            cache.clear()
+            raise UpdateError('conflict')
+    cache.clear()
+    cache.update(retained)
     # 1.0.4 and 1.0.5 cannot get back through GitHub's current release tags.
     choices = [entries[n] for n in sorted(entries, reverse=True)
                if n != current and n >= order('1.0.6', 1)]
     choices.sort(key=lambda choice: choice.release.source_tag is not None)
-    return choices[:MAX_CHOICES]
+    if warning and not choices:
+        raise UpdateError(warning)
+    return VersionList(choices[:MAX_CHOICES], warning)
 
 
 def selected_release(key, edition, choice):

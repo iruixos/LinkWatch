@@ -62,7 +62,7 @@ class DiagTests(unittest.TestCase):
             self.assertEqual(addr, (0,0))
             self.assertEqual(len(request), 72)
             self.assertEqual(diag.HEADER.unpack_from(request), (72, 20, 0x301, 1, 5))
-            self.assertEqual(diag.REQUEST.unpack_from(request, 16), (socket.AF_INET, 6, 0, 0, 0xffffffff))
+            self.assertEqual(diag.REQUEST.unpack_from(request, 16), (socket.AF_INET, 6, 2, 0, 0xffffffff))
         return table
 
     def test_multipart_requires_clean_completion(self):
@@ -174,6 +174,53 @@ class DiagTests(unittest.TestCase):
         self.assertFalse(complete)
         self.assertEqual(item.owner_status,'Restricted')
         self.assertFalse(item.owners)
+
+    def test_executable_identity_without_storing_path_or_arguments(self):
+        directory = self.process(37, 'process', 245)
+        target = directory / 'exe'
+        target.symlink_to('/private/project/../app/browser (deleted)')
+        item, _ = self.attribute()
+        owner, = item.owners
+        self.assertEqual(owner.label, 'browser')
+        self.assertNotIn('/private', repr(owner))
+        self.assertTrue(owner.executable)
+        target.unlink()
+        target.symlink_to('/private/app/browser')
+        self.assertEqual(self.attribute()[0].owners[0].executable, owner.executable)
+        target.unlink()
+        target.symlink_to('/different/app/browser')
+        self.assertNotEqual(self.attribute()[0].owners[0].executable, owner.executable)
+
+    def test_an_unrelated_process_needs_no_executable_lookup(self):
+        directory = self.process(38, 'unrelated', 246, descriptors=())
+        (directory/'fd'/'3').symlink_to('socket:[8765]')
+        with patch.object(diag,'_executable') as lookup:
+            self.attribute()
+        lookup.assert_not_called()
+
+    def test_tcp_info_prefix_boundaries_byte_order_and_udp(self):
+        counters = struct.pack('=QQ', 2**42 + 3, 2**41 + 9)
+        prefix = b'\0' * 120 + counters
+        def attribute(payload, kind=2):
+            return struct.pack('=HH',len(payload)+4,kind) + payload + bytes(-len(payload)%4)
+        for length in (0, 8, 119, 120, 127, 128, 134, 135):
+            data = record() + attribute(prefix[:length]) + attribute(b'\xff'*8, 1)
+            self.assertIsNone(diag._diag_row(data, ('TCP',4), {}).tcp_bytes)
+        for tail in (b'', b'\0'*144):
+            data = record() + attribute(prefix + tail)
+            self.assertEqual(diag._diag_row(data, ('TCP',4), {}).tcp_bytes, (2**41+9, 2**42+3))
+            self.assertIsNone(diag._diag_row(data, ('UDP',4), {}).tcp_bytes)
+        data = record('2001:db8::1','2001:db8::2') + attribute(b'x', 8) + attribute(prefix)
+        self.assertEqual(diag._diag_row(data, ('TCP',6), {}).tcp_bytes, (2**41+9, 2**42+3))
+        self.assertIsNone(diag._proc_row(proc_line(), ('TCP',4)).tcp_bytes)
+
+    def test_unrelated_access_denial_does_not_disable_known_sockets(self):
+        owner = diag.Owner(os.getuid(),301,44,'alpha','digest','alpha')
+        for vanished, status in [(set(),'Known'), ({'socket:[991]'},'Unconfirmed')]:
+            with patch.object(diag,'_owners',return_value=({'socket:[991]':[owner]},vanished,False)):
+                item, complete = self.attribute()
+            self.assertFalse(complete)
+            self.assertEqual(item.owner_status,status)
 
     def test_exit_or_reuse_during_lookup(self):
         self.process(301,'alpha',44)

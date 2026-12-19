@@ -25,7 +25,7 @@ ERRORS = {
     'signature_missing': 'GitHub could not find updates-v1.json.sig on the latest release.',
     'tag': 'The signed release tag contains invalid characters.',
     'channel': 'The latest release is a pre-release. Check again when a stable build is available.',
-    'feed': 'Could not read the GitHub pre-release feed. Try again later.',
+    'feed': 'Could not read the GitHub release feed. Try again later.',
     'asset_missing': 'The signed update details are valid, but the AppImage is missing. Try again or open Releases.',
     'limited': 'GitHub is limiting requests. Try again later.',
     'edition': 'The release has no build for your edition.',
@@ -41,6 +41,14 @@ ERRORS = {
     'selection': 'The selected release changed. Choose a version again.',
     'conflict': 'Two signed files claim the same version. Your copy is unchanged.',
     'downgrade': 'An older or conflicting build was offered. Your copy is unchanged.',
+}
+
+PICKER_WARNINGS = {
+    'feed': 'The GitHub release feed was unavailable. Some versions may be missing.',
+    'offline': 'Some releases could not be refreshed. This list may be incomplete.',
+    'limited': 'GitHub is limiting requests. Some versions may be missing. Try again later.',
+    'openssl': 'Verification stopped because OpenSSL was unavailable. Some versions may be missing.',
+    'verification': 'Some releases could not be verified and were left out.',
 }
 
 
@@ -186,13 +194,25 @@ class VersionPicker(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(22, 22, 22, 18)
         layout.setSpacing(12)
+        heading = QHBoxLayout()
         title = QLabel('Choose a version')
         title.setObjectName('updateTitle')
-        layout.addWidget(title)
+        heading.addWidget(title)
+        self.count = QLabel()
+        self.count.setProperty('role', 'muted')
+        heading.addStretch()
+        heading.addWidget(self.count)
+        layout.addLayout(heading)
         self.subtitle = QLabel()
         self.subtitle.setObjectName('updateDescription')
         self.subtitle.setWordWrap(True)
         layout.addWidget(self.subtitle)
+        self.warning = QLabel()
+        self.warning.setObjectName('versionWarning')
+        self.warning.setTextFormat(Qt.TextFormat.PlainText)
+        self.warning.setWordWrap(True)
+        self.warning.hide()
+        layout.addWidget(self.warning)
         self.versions = QComboBox()
         self.versions.setAccessibleName('Verified LinkWatch versions')
         self.versions.setMaxVisibleItems(10)
@@ -205,19 +225,27 @@ class VersionPicker(QWidget):
         layout.addStretch()
         row = QHBoxLayout()
         self.back = QPushButton('Back')
+        self.refresh = QPushButton('Refresh')
+        self.refresh.setAutoDefault(False)
         self.prepare = QPushButton('Prepare version')
         self.prepare.setObjectName('installUpdate')
         self.back.setAutoDefault(False)
         self.prepare.setAutoDefault(False)
         row.addWidget(self.back)
+        row.addWidget(self.refresh)
         row.addStretch()
         row.addWidget(self.prepare)
         layout.addLayout(row)
 
-    def start(self, previews):
+    def start(self, previews, *, refresh=False):
         self.previews = previews
         channel = 'Stable and pre-release builds' if previews else 'Stable releases only'
         self.subtitle.setText(f'Installed {VERSION}  ·  {channel}')
+        self.count.clear()
+        self.warning.clear()
+        self.warning.hide()
+        self.refresh.setEnabled(False)
+        self.previous = self.versions.currentData() if refresh else None
         self.versions.clear()
         self.versions.setEnabled(False)
         self.versions.setPlaceholderText('Checking signed releases…')
@@ -227,25 +255,37 @@ class VersionPicker(QWidget):
 
     def populate(self, message):
         items = message.get('items', [])
-        if type(items) is not list or len(items) > 10:
+        warning = message.get('warning', '')
+        if (type(items) is not list or len(items) > 10 or not isinstance(warning, str)
+                or (warning and warning not in PICKER_WARNINGS)):
             raise ValueError
+        self.refresh.setText('Retry' if warning or message.get('code') else 'Refresh')
+        self.refresh.setEnabled(True)
         if not items:
             code = message.get('code')
-            self.versions.setPlaceholderText('No versions available')
+            self.versions.setPlaceholderText('Could not load versions' if code else 'No versions available')
             text = 'There are no other verified versions of this edition in recent releases.'
             if not self.previews:
                 text += ' Enable “Include pre-releases” in Updates to see early builds.'
             self.detail.setText(ERRORS.get(code, 'Could not verify the release list.') if code else text)
+            self.refresh.setFocus()
             return
+        if warning:
+            self.warning.setText(PICKER_WARNINGS[warning])
+            self.warning.show()
         with QSignalBlocker(self.versions):
-            for item in items:
+            selected = 0
+            for index, item in enumerate(items):
                 if (not valid_offer(item, self.previews)
                         or any(type(item.get(k)) is not bool for k in ('latest', 'prerelease', 'downgrade'))
                         or (item['latest'] and item['prerelease'])):
                     raise ValueError
                 label = 'Latest stable' if item['latest'] else ('Pre-release' if item['prerelease'] else 'Stable')
                 self.versions.addItem(f"{display_version(item)}  ·  {label}", item)
-            self.versions.setCurrentIndex(0)
+                if item == self.previous:
+                    selected = index
+            self.versions.setCurrentIndex(selected)
+        self.count.setText(f'{len(items)} verified')
         self.versions.setEnabled(True)
         self.prepare.setEnabled(True)
         self.versions.setFocus()
@@ -305,6 +345,7 @@ class UpdateDialog(QDialog):
         self.picker = VersionPicker()
         self.pages.addWidget(self.picker)
         self.picker.back.clicked.connect(self.leave_picker)
+        self.picker.refresh.clicked.connect(self.refresh_versions)
         self.picker.prepare.clicked.connect(self.prepare_selection)
         layout = QVBoxLayout(controls)
         layout.setContentsMargins(22, 22, 22, 18)
@@ -622,12 +663,20 @@ class UpdateDialog(QDialog):
         self.resume_startup = self.auto.isActive()
         self.auto.stop()
         self.periodic.stop()
+        self.pages.setCurrentWidget(self.picker)
+        self.load_versions(refresh=False)
+
+    def refresh_versions(self):
+        if (self.browsing and self.isVisible() and self.supported
+                and not self.loading_versions and not self.owner.allow_close):
+            self.load_versions(refresh=True)
+
+    def load_versions(self, *, refresh):
         self.loading_versions = True
         self.choose_version.setEnabled(False)
-        self.picker.start(self.owner.settings.include_prereleases)
-        self.pages.setCurrentWidget(self.picker)
+        self.picker.start(self.owner.settings.include_prereleases, refresh=refresh)
         self.picker.back.setFocus()
-        self.send(type='versions', include_prereleases=self.picker.previews)
+        self.send(type='versions', include_prereleases=self.picker.previews, refresh=refresh)
 
     def leave_picker(self):
         if not self.browsing:

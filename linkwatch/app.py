@@ -39,7 +39,7 @@ from .header_art import brand_icon
 from .updates import EXIT_UPDATE, UpdateDialog, parent_channel
 from .core import (APP, PROFILE, VERSION, Settings, Snapshot, Event, Store, LABELS,
     config_dir, state_dir, boot_id, snapshot, journal_event,
-    changes, rates, duration, local_time, export_csv, csv_text, sampled_uptime)
+    changes, counter_delta, byte_rates, duration, local_time, export_csv, csv_text, sampled_uptime)
 from .hardware import collect, hardware_changes, Hardware, WATCH, FLOW, PRESSURE, module_alarms
 from .neighbors import collect_neighbors
 from .discovery import (discover, inventory_signature, startup_selection, bind_adapter,
@@ -538,7 +538,12 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(history, 'Events')
         self.tabs.addTab(self.build_outages(), 'Outages && stability')
         self.tabs.addTab(self.build_hardware(), 'Hardware diagnostics')
-        self.activity = ActivityPage(self.boot)
+        self.activity = ActivityPage(self.boot, data_path=self.store.path.with_name('activity.sqlite3'))
+        self.activity.configure(self.settings)
+        self.activity.usage.preferences.connect(lambda: self.open_preferences(monitoring=True))
+        self.activity.clear_failed.connect(lambda: QMessageBox.warning(
+            self, APP, 'Could not clear saved usage. Check access to the data folder and try again. '
+            'Events and outage history are unchanged.'))
         self.tabs.addTab(self.activity, 'Network activity')
         self.fit_active_tab()
         self.tabs.currentChanged.connect(self.tab_changed)
@@ -860,7 +865,7 @@ class MainWindow(QMainWindow):
         self.event_revision = -1
 
     def start_monitor(self):
-        self.activity.set_adapter(self.settings.interface)
+        self.activity.set_adapter(self.settings.interface, self.settings.adapter_id)
         self.reset_neighbor_query()
         self.last_neighbor = self.store.last_neighbors(self.settings.interface, self.settings.adapter_id)
         self.previous = None
@@ -893,6 +898,7 @@ class MainWindow(QMainWindow):
             self.store.add(Event(self.settings.interface, self.boot, time.time(), 'sysfs', 'warning',
                                  'speed_low', f'Initial negotiated speed {self.current.speed:,} Mbps; expected at least {self.settings.expected_speed:,} Mbps.'))
         self.previous = self.current
+        self.activity.adapter_baseline = self.current
         self.store.sample(self.current, self.boot, None)
         self.store.prune_samples(time.time())
         self.prune_at = time.monotonic() + 3600
@@ -1036,7 +1042,9 @@ class MainWindow(QMainWindow):
             for event in changes(self.previous, new, self.settings, self.boot):
                 self.store.add(event)
                 self.notify(event)
-        sample = rates(self.previous, new, self.settings.interval)
+        delta = counter_delta(self.previous, new, self.settings.interval)
+        sample = byte_rates(delta, new.mono - self.previous.mono) if delta is not None else None
+        self.activity.record_adapter(self.previous, new, delta, self.settings.adapter_id, self.boot)
         split = self.traffic_classifier.sample(self.settings.interval)
         if sample is None:
             # Link transitions, counter resets and suspend also break the split timeline.
@@ -1240,7 +1248,7 @@ class MainWindow(QMainWindow):
         if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(state_dir()))):
             QMessageBox.information(self, APP, f'Data directory: {state_dir()}')
 
-    def open_preferences(self):
+    def open_preferences(self, *, monitoring=False):
         if self.preferences_open or self.updates.active_dialog.isVisible():
             return
         self.preferences_open = True
@@ -1250,15 +1258,18 @@ class MainWindow(QMainWindow):
         self.update_review()
         try:
             dialog = SettingsDialog(self.settings, self, dict(self.adapters), lambda: self.current)
+            if monitoring:
+                dialog.sections.setCurrentRow(dialog.monitoring_index)
             dialog.theme_preview.connect(self.apply_theme)
             try:
                 if dialog.exec() != QDialog.DialogCode.Accepted:
                     return
                 new = dialog.settings()
                 login_change = dialog.login_change()
+                clear_usage = dialog.clear_requested
             finally:
                 dialog.deleteLater()
-            self._save_editor_settings(new, login_change)
+            self._save_editor_settings(new, login_change, clear_usage)
         finally:
             self.preferences_open = False
             # Cancel, window close and failed writes all roll back the preview.
@@ -1267,7 +1278,7 @@ class MainWindow(QMainWindow):
                 self.refresh()
             self.update_review()
 
-    def _save_editor_settings(self, new, login_change):
+    def _save_editor_settings(self, new, login_change, clear_usage=False):
         # Keep edits with the device the user saw. Another NIC may now
         # occupy the same name and already have its own learned threshold.
         self.inventory_at = 0.0
@@ -1283,6 +1294,7 @@ class MainWindow(QMainWindow):
         except (OSError, ValueError) as exc:
             QMessageBox.warning(self, APP, f'Could not save preferences: {exc}')
             return
+        self.activity.configure(new, clear_usage)
         if new != self.settings:
             old = self.settings
             self.settings = new

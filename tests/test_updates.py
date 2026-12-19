@@ -217,9 +217,10 @@ class ReleaseTests(unittest.TestCase):
     def test_picker_feed_failure_allows_verified_latest_and_rejects_changed_selection(self):
         current = releases.order('2.1.0-beta.1', 1)
         with patch('releases.metadata', side_effect=self.pair('2.0.10')), \
-             patch('releases.atom_tags', side_effect=UpdateError('feed')):
+             patch('releases.atom_tags', side_effect=UpdateError('feed')), patch('time.sleep'):
             choices = releases.version_choices(self.key, self.edition, current, include_prereleases=True)
         self.assertEqual([c.release.version for c in choices], ['2.0.10'])
+        self.assertEqual(choices.warning, 'feed')
         with patch('releases.metadata', side_effect=self.pair('2.0.11')), \
              self.assertRaisesRegex(UpdateError, 'selection'):
             releases.selected_release(self.key, self.edition, choices[0])
@@ -233,8 +234,128 @@ class ReleaseTests(unittest.TestCase):
              patch('releases.atom_tags', return_value=['duplicate']), self.assertRaisesRegex(UpdateError, 'conflict'):
             releases.version_choices(self.key, self.edition, current, include_prereleases=True)
 
+    def test_picker_recovers_from_transient_feed_and_signature_download_failure(self):
+        raw, sig = self.pair('1.0.9')
+        files = [*self.pair('1.0.10'), raw, UpdateError('offline'), sig]
+        with (patch('releases.metadata', side_effect=files) as read,
+              patch('releases.atom_tags', side_effect=[[], ['older']]) as feed, patch('time.sleep')):
+            result = releases.version_choices(self.key, self.edition, releases.order('1.1.0-beta.1', 1),
+                                              include_prereleases=True)
+        self.assertEqual([c.release.version for c in result], ['1.0.10', '1.0.9'])
+        self.assertFalse(result.warning)
+        self.assertEqual(feed.call_count, 2)
+        self.assertEqual(read.call_args_list[-1], read.call_args_list[-2])
+
+    def test_picker_one_failed_tag_does_not_hide_later_releases(self):
+        current = releases.order('1.1.0-beta.1', 1)
+        files = [*self.pair('1.0.10'), UpdateError('offline'), UpdateError('offline'),
+                 *self.pair('1.0.8'), *self.pair('1.0.7'), UpdateError('missing')]
+        with (patch('releases.metadata', side_effect=files),
+              patch('releases.atom_tags', return_value=['timeout', 'other', 'older', 'unsigned']),
+              patch('time.sleep'), patch('releases.download') as download):
+            result = releases.version_choices(self.key, self.edition, current, include_prereleases=False)
+        self.assertEqual([c.release.version for c in result], ['1.0.10', '1.0.8', '1.0.7'])
+        self.assertEqual(result.warning, 'offline')
+        download.assert_not_called()
+
+    def test_picker_stops_new_requests_after_rate_limit_or_scan_budget(self):
+        stable = self.pair('1.0.10')
+        current = releases.order('1.1.0-beta.1', 1)
+        for reason in ('limited', 'offline'):
+            def slow_feed(limit):
+                if reason == 'offline':
+                    clock.return_value += releases.PICKER_SCAN_SECONDS
+                return ['first', 'second']
+
+            with (self.subTest(reason=reason),
+                  patch('releases.metadata', side_effect=[*stable, UpdateError(reason)]) as read,
+                  patch('releases.atom_tags', side_effect=slow_feed),
+                  patch('time.monotonic', return_value=100) as clock,
+                  patch('time.sleep') as sleep):
+                result = releases.version_choices(self.key, self.edition, current, include_prereleases=False)
+                self.assertEqual([c.release.version for c in result], ['1.0.10'])
+                self.assertEqual(result.warning, reason)
+                self.assertEqual(read.call_count, 2 if reason == 'offline' else 3)
+                sleep.assert_not_called()
+
+    def test_picker_limits_and_stale_cache_cannot_bypass_filters(self):
+        stable = self.pair('1.0.10')
+        cache = {}
+
+        def browse(previews, *files, refresh=False):
+            with patch('releases.metadata', side_effect=[*stable, *files]):
+                return releases.version_choices(self.key, self.edition, releases.order('1.1.0-beta.1', 1),
+                                                 include_prereleases=previews, cache=cache, refresh=refresh)
+        with (patch('releases.atom_tags', return_value=['new', 'old']) as feed,
+              patch('time.monotonic', return_value=100) as clock, patch('time.sleep') as sleep):
+            first = browse(True, *self.pair('1.1.0-beta.2'), *self.pair('1.0.9'))
+            self.assertEqual(len(first), 3)
+            # A normal reopen reads Latest and Atom but rechecks saved signed tag pairs locally.
+            self.assertEqual(browse(True), first)
+            limited = browse(True, UpdateError('limited'), refresh=True)
+            self.assertEqual(limited, first)
+            self.assertEqual(limited.warning, 'limited')
+            sleep.assert_not_called()
+            feed.side_effect = UpdateError('limited')
+            clock.return_value = 200
+            result = browse(False)
+            self.assertEqual([c.release.version for c in result], ['1.0.10', '1.0.9'])
+            self.assertEqual(result.warning, 'limited')
+            # Reopening never renews a cached manifest's original lifetime.
+            clock.return_value = 100 + releases.PICKER_CACHE_SECONDS
+            self.assertEqual([c.release.version for c in browse(False)], ['1.0.10'])
+            self.assertFalse(cache)
+
+    def test_picker_cache_rechecks_expiry_and_never_masks_bad_or_withdrawn_files(self):
+        current = releases.order('1.1.0-beta.1', 1)
+        stable = self.pair('1.0.10')
+        old = self.pair('1.0.9')
+        for failure in ('signature', 'missing', 'expired', 'withdrawn'):
+            with self.subTest(failure=failure), patch('releases.atom_tags', return_value=['old']) as feed:
+                cache = {}
+                with patch('releases.metadata', side_effect=[*stable, *old]):
+                    releases.version_choices(self.key, self.edition, current, include_prereleases=False, cache=cache)
+                now = int(time.time())
+                files = list(stable)
+                if failure == 'signature':
+                    files.extend([old[0], bytes(64)])
+                elif failure == 'missing':
+                    files.append(UpdateError('missing'))
+                elif failure == 'expired':
+                    now = self.doc['expires']
+                    with patch.dict(self.doc, expires=now + 30):
+                        files = list(self.pair('1.0.10'))
+                else:
+                    feed.return_value = ['another']
+                    files.append(UpdateError('missing'))
+                with patch('releases.metadata', side_effect=files), patch('time.time', return_value=now):
+                    result = releases.version_choices(self.key, self.edition, current, include_prereleases=False,
+                                                      cache=cache, refresh=failure != 'expired')
+                self.assertEqual([c.release.version for c in result], ['1.0.10'])
+                self.assertNotIn('old', cache)
+                self.assertEqual(bool(result.warning), failure in ('signature', 'missing'))
+
+    @unittest.skipIf(os.getuid() == 0, 'Desktop users only')
+    def test_cached_choice_must_still_match_a_fresh_signed_download(self):
+        self.info.update(version='2.1.0-beta.1', channel='preview')
+        install = self.installation()
+        stable = self.pair('2.0.10')
+        with patch.dict(self.target, sha256='a' * 64):
+            old = self.pair('2.0.9')
+        with (patch('releases.atom_tags', return_value=['old']),
+              patch('releases.metadata', side_effect=[*stable, *old, *stable, *self.pair('2.0.8')]),
+              patch('installation.download') as download):
+            install.list_versions(include_prereleases=False)
+            item = install.list_versions(include_prereleases=False)[1].release
+            with self.assertRaisesRegex(UpdateError, 'selection'):
+                install.select(item.digest, lambda *_: None)
+            self.assertFalse(install.version_cache)
+            download.assert_not_called()
+            self.assertFalse(install.folder.exists())
+
     def test_beta_label_preview_gate_and_final_version(self):
-        version, tag = '1.1.0-beta.1', 'beta-1.1.0'
+        version, tag = '1.1.0-beta.2', 'beta-1.1.0-2'
+        self.assertEqual(sign_updates.release_label('1.1.0-beta.1', 1), 'beta-1.1.0-1')
         self.assertEqual(sign_updates.release_label(version, 1), tag)
         self.assertEqual(sign_updates.release_label('1.1.0', 1), 'release-1.1.0')
         self.assertEqual(sign_updates.release_label('1.1.0', 2), 'release-1.1.0-r2')
@@ -252,7 +373,7 @@ class ReleaseTests(unittest.TestCase):
              patch('releases.atom_tags', return_value=[tag]):
             item, _, _ = releases.latest(self.key, self.edition, include_prereleases=True)
             self.assertEqual(item.version, version)
-            self.assertIn('/download/beta-1.1.0/LinkWatch-1.1.0-beta.1-', item.url)
+            self.assertIn('/download/beta-1.1.0-2/LinkWatch-1.1.0-beta.2-', item.url)
 
     def test_beta_profile_follows_only_the_updated_image(self):
         env = {'XDG_STATE_HOME': str(self.folder / 'state')}
@@ -456,7 +577,8 @@ class ReleaseTests(unittest.TestCase):
         with self.fixture_feed(), patch('installation.download') as automatic:
             self.assertIsNone(install.check(lambda *_: None))
             automatic.assert_not_called()
-        with patch('releases.metadata', side_effect=[raw, sig]*4), patch('releases.atom_tags', return_value=[]):
+        with (patch('releases.metadata', side_effect=[raw, sig]*4),
+              patch('releases.atom_tags', return_value=[]), patch('time.sleep')):
             with self.assertRaisesRegex(UpdateError, 'selection'):
                 install.select(item.digest, lambda *_: None)
             self.assertEqual(install.list_versions(include_prereleases=False)[0].release, item)

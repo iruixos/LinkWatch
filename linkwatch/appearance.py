@@ -89,6 +89,7 @@ def stylesheet(theme: str, p: Palette) -> str:
         border-radius: 8px; font-size: 14px; padding: 3px; }}
     QTextBrowser#releaseNotes:focus {{ border-color: {p.accent}; }}
     QLabel#updateSettingError {{ color: {p.bad}; }}
+    QLabel#versionWarning {{ color: {p.warn}; }}
     QFrame#updateDivider {{ background: {p.border}; border: none; }}
     QDialog#updates QProgressBar {{ background: {p.card}; border: none; border-radius: 3px; }}
     QDialog#updates QProgressBar::chunk {{ background: {p.accent}; border-radius: 3px; }}
@@ -104,7 +105,7 @@ def stylesheet(theme: str, p: Palette) -> str:
     QPushButton:pressed {{ background: {p.border}; }}
     QPushButton:disabled, QCheckBox:disabled, QComboBox:disabled, QSpinBox:disabled {{ color: {p.muted}; }}
     QComboBox QAbstractItemView {{ background: {p.card}; color: {p.fg}; }}
-    QTableView {{ background: {p.bg}; alternate-background-color: {p.panel}; color: {p.fg};
+    QTableView, QTreeView {{ background: {p.bg}; alternate-background-color: {p.panel}; color: {p.fg};
         border: 1px solid {p.border}; border-radius: 8px; gridline-color: {p.border}; }}
     QFrame#activityPane QPushButton, QFrame#activityPane QComboBox, QFrame#activityPane QLineEdit {{
         font-size: 12px; padding: 4px 7px; }}
@@ -112,7 +113,9 @@ def stylesheet(theme: str, p: Palette) -> str:
     QFrame#activityPane QPushButton:checked {{
         color: {p.bg}; background: {p.accent}; border-color: {p.accent}; font-weight: 600; }}
     QFrame#activityPane QHeaderView::section {{ padding: 5px 4px; font-size: 12px; }}
-    QFrame#activityPane QTableView {{ selection-background-color: {p.selected}; selection-color: {p.bg}; }}
+    QFrame#activityPane QTableView, QFrame#activityPane QTreeView {{
+        selection-background-color: {p.selected}; selection-color: {p.bg}; }}
+    QFrame#activityPane QTreeView::item {{ min-height: 25px; }}
     QHeaderView::section {{ background: {p.card}; color: {p.muted}; border: 0;
         border-bottom: 1px solid {p.border}; padding: 8px 7px; font-weight: 600; }}
     QPlainTextEdit {{ background: {p.bg}; border: 1px solid {p.border}; border-radius: 7px;

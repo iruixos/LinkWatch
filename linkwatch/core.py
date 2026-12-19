@@ -24,7 +24,7 @@ from .appearance import ACCENTS, THEME_NAMES
 if TYPE_CHECKING:
     from .neighbors import NeighborSnapshot
 
-VERSION = '1.1.0-beta.1'
+VERSION = '1.1.0-beta.2'
 IS_BETA = '-beta.' in VERSION
 APP = 'iruixos LinkWatch Beta' if IS_BETA else 'iruixos LinkWatch'
 # A separate beta download has its own settings, event database and login
@@ -116,8 +116,18 @@ class Settings:
     automatic_updates: bool = True
     include_prereleases: bool = False
     update_interval_hours: int = 6
+    activity_mode: str = 'visible'
+    activity_interval: int = 2
+    save_adapter_usage: bool = False
+    save_app_usage: bool = False
 
     def __post_init__(self):
+        if self.activity_mode not in ('off', 'visible', 'background'):
+            raise ValueError('Unknown network activity mode.')
+        if type(self.activity_interval) is not int or not 1 <= self.activity_interval <= 30:
+            raise ValueError('Network activity interval must be 1–30 seconds.')
+        if type(self.save_adapter_usage) is not bool or type(self.save_app_usage) is not bool:
+            raise ValueError('Invalid usage preference.')
         if type(self.automatic_updates) is not bool or type(self.include_prereleases) is not bool:
             raise ValueError('Invalid update preference.')
         if type(self.update_interval_hours) is not int or self.update_interval_hours not in UPDATE_INTERVALS:
@@ -192,7 +202,11 @@ class Settings:
                    startup_mode=data.get('startup_mode', defaults.startup_mode),
                    automatic_updates=data.get('automatic_updates', defaults.automatic_updates),
                    include_prereleases=data.get('include_prereleases', defaults.include_prereleases),
-                   update_interval_hours=data.get('update_interval_hours', defaults.update_interval_hours))
+                   update_interval_hours=data.get('update_interval_hours', defaults.update_interval_hours),
+                   activity_mode=data.get('activity_mode', defaults.activity_mode),
+                   activity_interval=data.get('activity_interval', defaults.activity_interval),
+                   save_adapter_usage=data.get('save_adapter_usage', defaults.save_adapter_usage),
+                   save_app_usage=data.get('save_app_usage', defaults.save_app_usage))
 
     def save(self, path: Path | None = None) -> None:
         path = path or config_dir() / 'settings.json'
@@ -400,7 +414,8 @@ def changes(old: Snapshot, new: Snapshot, settings: Settings, boot: str) -> list
     return events
 
 
-def rates(old: Snapshot | None, new: Snapshot, interval: int) -> tuple[float, float] | None:
+def counter_delta(old: Snapshot | None, new: Snapshot, interval: int) -> tuple[int, int] | None:
+    """The graph and Usage must reject exactly the same counter discontinuities."""
     if old is None or old.interface != new.interface or old.state != 'UP' or new.state != 'UP':
         return None
     elapsed = new.mono - old.mono
@@ -416,7 +431,16 @@ def rates(old: Snapshot | None, new: Snapshot, interval: int) -> tuple[float, fl
         return None
     if any(v < 0 for v in diffs):
         return None
-    return tuple(v * 8 / elapsed / 1e6 for v in diffs)
+    return diffs[0], diffs[1]
+
+
+def byte_rates(delta: tuple[int, int], elapsed: float) -> tuple[float, float]:
+    return delta[0] * 8 / elapsed / 1e6, delta[1] * 8 / elapsed / 1e6
+
+
+def rates(old: Snapshot | None, new: Snapshot, interval: int) -> tuple[float, float] | None:
+    delta = counter_delta(old, new, interval)
+    return byte_rates(delta, new.mono - old.mono) if delta is not None else None
 
 
 @dataclass(frozen=True)
@@ -451,6 +475,7 @@ def outage_stats(events: Iterable[tuple[str, float, float | None]]) -> OutageSta
 
 class Store:
     def __init__(self, path: Path):
+        self.path = path
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.db = sqlite3.connect(path, timeout=5)
         self.db.row_factory = sqlite3.Row

@@ -164,9 +164,11 @@ class Session:
                         require(self.install, 'manual')
                         if kind == 'versions':
                             previews = msg.get('include_prereleases', False)
-                            require(type(previews) is bool)
-                            choices = self.install.list_versions(include_prereleases=previews)
-                            self.send('versions', items=[self.describe(c.release, c.prerelease) for c in choices])
+                            refresh = msg.get('refresh', False)
+                            require(type(previews) is bool and type(refresh) is bool)
+                            choices = self.install.list_versions(include_prereleases=previews, refresh=refresh)
+                            self.send('versions', warning=choices.warning,
+                                      items=[self.describe(c.release, c.prerelease) for c in choices])
                         elif kind == 'select':
                             require(isinstance(msg.get('id'), str), 'selection')
                             release = self.install.select(msg['id'], self.progress)

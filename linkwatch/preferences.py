@@ -296,12 +296,47 @@ class SettingsDialog(QDialog):
         threshold.addWidget(self.use_speed, 0, Qt.AlignmentFlag.AlignLeft)
 
     def _monitoring_page(self):
-        page = self._page('Monitoring', 'Choose how often LinkWatch reads the adapter counters and hardware.')
+        self.monitoring_index = self.pages.count()
+        page = self._page('Monitoring', 'Choose what LinkWatch measures and which totals to keep.')
         self.interval = _interval(_card(page), 'Sampling interval', 1, 60, self.draft.interval,
                                   'Update the traffic graph and check link state and error counters every 1 to 60 seconds.')
         self.hw_interval = _interval(_card(page), 'Hardware polling interval', 10, 300, self.draft.hardware_interval,
                                      'Refresh driver and hardware diagnostics every 10 to 300 seconds.')
         page.addWidget(_text('LinkWatch follows kernel events continuously, even between samples.'))
+        activity = _card(page)
+        activity.addWidget(_text('Network activity', 'settingsCaption'))
+        self.activity_mode = Choice()
+        for label, key in (('Off', 'off'), ('Live views only', 'visible'), ('Include background', 'background')):
+            self.activity_mode.addItem(label, key)
+        self.activity_mode.setCurrentIndex(self.activity_mode.findData(self.draft.activity_mode))
+        _row(activity, 'Socket monitoring', self.activity_mode)
+        activity.addWidget(_text('Live views only checks sockets while Connections, Listening ports or '
+                                 'Applications is visible. Include background keeps checking in the tray.'))
+        self.activity_interval = _interval(activity, 'Socket interval', 1, 30, self.draft.activity_interval,
+                                           'Check every 1 to 30 seconds. Short connections can be missed.')
+        usage = _card(page)
+        usage.addWidget(_text('Usage', 'settingsCaption'))
+        self.save_adapter_usage = _check(usage, 'Save adapter totals', self.draft.save_adapter_usage,
+                                         'Count all traffic on the selected adapter, even with socket monitoring off.')
+        self.save_app_usage = _check(usage, 'Save application totals', self.draft.save_app_usage,
+                                     'Keep short executable names and observed TCP bytes. This leaves your '
+                                     'socket monitoring choice unchanged. No addresses or paths are saved.')
+        usage.addWidget(_text('Unsaved totals last for this session. Saving keeps up to 90 days on this '
+                              'computer. Turning saving off hides previous totals. Clear usage removes them.'))
+        self.clear_requested = False
+        self.clear_usage = _button('Clear usage…', 'clearUsage')
+        self.clear_usage.clicked.connect(self._confirm_clear)
+        usage.addWidget(self.clear_usage, 0, Qt.AlignmentFlag.AlignLeft)
+
+    def _confirm_clear(self):
+        if not self.clear_requested and QMessageBox.question(
+                self, 'Clear usage?', 'Clear saved and session usage for all adapters and applications '
+                'when you save preferences? Events and outage history will stay intact.',
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Cancel) != QMessageBox.StandardButton.Yes:
+            return
+        self.clear_requested = not self.clear_requested
+        self.clear_usage.setText('Undo clear on Save' if self.clear_requested else 'Clear usage…')
 
     def _events_page(self):
         self.events_index = self.pages.count()
@@ -414,6 +449,12 @@ class SettingsDialog(QDialog):
         self.traffic_view.setCurrentIndex(self.traffic_view.findData(defaults.traffic_view))
         self.interval.setValue(defaults.interval)
         self.hw_interval.setValue(defaults.hardware_interval)
+        self.activity_mode.setCurrentIndex(self.activity_mode.findData(defaults.activity_mode))
+        self.activity_interval.setValue(defaults.activity_interval)
+        self.save_adapter_usage.setChecked(defaults.save_adapter_usage)
+        self.save_app_usage.setChecked(defaults.save_app_usage)
+        self.clear_requested = False
+        self.clear_usage.setText('Clear usage…')
         self.notify.setChecked(defaults.notifications)
         self.drops.setChecked(defaults.log_drops)
         self.firewall.setChecked(defaults.exclude_firewall)
@@ -512,6 +553,9 @@ class SettingsDialog(QDialog):
     def settings(self):
         self.remember_draft()
         return replace(self.draft, interval=self.interval.value(), theme=self.theme.currentText(),
+                       activity_mode=self.activity_mode.currentData(), activity_interval=self.activity_interval.value(),
+                       save_adapter_usage=self.save_adapter_usage.isChecked(),
+                       save_app_usage=self.save_app_usage.isChecked(),
                        accent=self.accent.currentText(), traffic_view=self.traffic_view.currentData(),
                        startup_mode=self.startup_mode.currentData(),
                        notifications=self.notify.isChecked(), log_drops=self.drops.isChecked(),

@@ -1,4 +1,4 @@
-# Verifying LinkWatch 1.1.0-beta.1
+# Verifying LinkWatch 1.1.0-beta.2
 
 ## Automated checks
 
@@ -11,22 +11,29 @@ QT_QPA_PLATFORM=offscreen /usr/bin/python -m unittest discover -s tests -v
 (cd dist && sha256sum -c SHA256SUMS)
 ```
 
-The version command should print `1.1.0-beta.1`. The suite exercises the Qt dashboard, adapter discovery, journal parsing, outage timing, SQLite storage, CSV export, installer and traffic counters. LLDP fixtures include multiple neighbors, escaped fields, a port move, repeated observations and missing discovery data.
+The version command should print `1.1.0-beta.2`. The suite exercises the Qt dashboard, adapter discovery, journal parsing, outage timing, SQLite storage, CSV export, installer and traffic counters. LLDP fixtures include multiple neighbors, escaped fields, a port move, repeated observations and missing discovery data.
 
-## Network activity in the development build
+## Network activity
 
 Exercise the live tab without a network dependency. Tests use temporary procfs fixtures, synthetic netlink replies, mock lookups and a temporary dashboard profile.
 
 ```sh
-QT_QPA_PLATFORM=offscreen PYTHONPATH=tests python3 -B -m unittest -v test_activity test_socketdiag test_activity_ui
+QT_QPA_PLATFORM=offscreen PYTHONPATH=tests python3 -B -m unittest -v test_activity test_socketdiag test_activity_ui test_usage test_usage_ui
 ```
 
 1. Open **Network activity** as a desktop user. Compare a controlled loopback connection and listener with `ss -H -n -t -u -a -e -p`. Keep command output private. Check both IP families, TCP, UDP, shared owners and a restricted process. The selected adapter’s traffic graph and the all-interface socket list have different scopes.
-2. Filter by application and PID, sort numeric addresses, select a row and let other sockets appear and disappear. Verify selection, **Ctrl+C**, **Enter**, **Hide loopback** and the two views. A known TCP listener should appear only under **Listening ports**. Do not infer direction from a high port or external reachability from a wildcard bind.
+2. Filter by application and PID, sort numeric addresses, select a row and let other sockets appear and disappear. Verify selection, **Ctrl+C**, **Enter**, **Hide loopback** and both socket lists. A known TCP listener should appear only under **Listening ports**. Do not infer direction from a high port or external reachability from a wildcard bind.
 3. In **Details**, confirm there is no automatic name lookup. If desired, look up a loopback address and close the dialog while waiting. Check that a later answer cannot appear on a different socket. A read failure must preserve stale rows and the last successful time. Compare a failed read with a filter that matches nothing.
 4. **Pause** must freeze the table and stop reads. **Resume** must begin a new observation. Switch to Events, minimize or hide to tray and confirm the inventory, search and lookup cache clear. Try switching adapters, suspend and resume, Ctrl+Q and an update restart while a scan is pending. Check that the helper still drains normally and socket changes leave outage counts alone.
 5. Use 1160 × 830 and 850 × 680 at both 110% and 125% with each theme and all Dark accents. Check the Events layout and the 560 × 360 Preferences window. Compare idle CPU with the tab hidden and visible. Check LAN, Wi-Fi, VPN and a second active interface separately on suitable hardware.
-6. Confirm there is no activity database. Use synthetic, unique owner, name and IP values to check that normal diagnostics, CSV exports and the event store do not acquire socket data. Keep screenshots synthetic. Verify the four new modules also import in the extracted source archive and AppImages.
+6. With both saving switches off in a new profile, confirm there is no activity database. Use synthetic, unique owner, name and IP values to check that normal diagnostics, CSV exports and the event store do not acquire socket data. Keep screenshots synthetic. Verify all seven activity modules also import in the extracted source archive and AppImages.
+
+### Application rates and calendar usage
+
+1. Use two controlled TCP endpoints. Compare the receive and acknowledged-send differences over several samples with `ss -tin` or `TCP_INFO` on your own sockets. Verify the first sample is blank, a measured idle interval is zero and a UDP-only transfer has no application rate. Expand a group, sort numerically, filter and pause. Verify loopback stays separate.
+2. Read Usage without starting a live scan. Check Today, Monday-based weeks, calendar months, previous, next and Current. Compare a 2,000,000 RX / 500,000 TX byte change over two seconds with graph rates of 8 and 2 Mb/s. Verify raw byte totals, partial coverage, counter resets and adapter replacement. Use synthetic timestamps for date, DST, suspend and namespace changes.
+3. Change the socket interval and mode in Monitoring. Cancel first, then save. Off must leave the adapter running. Live views only stops in Usage or the tray. Include background continues in both. Pause must also stop background sampling. Check that drafts, a failed preference save and a cancelled clear leave data intact.
+4. In a temporary profile enable each save option separately. Inspect user-only permissions and confirm only the chosen source survives a restart. Check idempotence, midnight splits, pagination, retention, a locked or malformed ledger and clearing with work pending. A successful clear invalidates old replies and leaves the event store alone. Use synthetic values for privacy checks.
 
 ## Preferences and header themes
 
@@ -49,13 +56,15 @@ The [pilot](tests/upgrade_pilot.py) builds five disposable AppImages with a temp
 
 The simulated GitHub tag is independent of the signed label. Both the app and `sign_updates.py verify --github` must find a stable release under a different tag. Removing its AppImage must produce a specific error and leave the running file intact. Automatic stable checks must skip Atom.
 
-With **Include pre-releases** on, the beta pilot follows the Atom entry for `beta-1.1.0` to a signed `1.1.0-beta.1` build. Check that the app retains the existing profile at the original path. Turning off the option must avoid a downgrade. The pilot tests a manual stable replacement and an explicit return through the version picker. It checks that the signed previous AppImage is reused, the regular profile remains intact and the next check stays on stable. After opting in again, the matching final release must replace the candidate. The unit tests also cover malformed XML, unsafe links, modified signatures, numeric version ordering and clearing a pending early build when the user opts out.
+With **Include pre-releases** on, the beta pilot follows the Atom entry for `beta-1.1.0-2` to a signed `1.1.0-beta.2` build. Check that the app retains the existing profile at the original path. Turning off the option must avoid a downgrade. The pilot tests a manual stable replacement and an explicit return through the version picker. It interrupts the feed while browsing, checks the warning and **Retry** action, then restores the feed before choosing stable. It checks that the signed previous AppImage is reused, the regular profile remains intact and the next check stays on stable. After opting in again, the matching final release must replace the candidate. The unit tests also cover malformed XML, unsafe links, modified signatures, numeric version ordering and clearing a pending early build when the user opts out.
 
 The pilot checks silent background downloads, a modal restart prompt, opt-out, deferred installation, reuse of the staged file, one startup request pair, version detection, same-path relaunch, settings, SQLite history and the login entry. For each successful restart, it checks that the confirmation shows only the matching changelog entry. Its final signed build passes the version probe and then exits before GUI readiness. Confirm that the previous image restarts, displays the recovery dialog and skips the failed download on the next check.
 
-To test 1.0.10 → 1.1.0-beta.1, use a disposable writable 1.0.10 AppImage. Confirm **Include pre-releases** off offers only stable versions. Turn it on and confirm **Pre-release 1.1.0-beta.1** before **Restart & install**. Check the release notes, close the confirmation, quit and relaunch at the same path. The regular profile should remain in use. Separately launch a freshly downloaded beta at a different path and confirm an independent instance, login option, settings and event database. The standalone source installer must also leave a regular installation alone.
+To test Beta 1 → Beta 2, repeat the opt-in check on a disposable Beta 1 AppImage. Confirm `beta-1.1.0-2` is offered and both editions keep their own runtime. To test 1.0.10 → 1.1.0-beta.2, use a disposable writable 1.0.10 AppImage. Confirm **Include pre-releases** off offers only stable versions. Turn it on and confirm **Pre-release 1.1.0-beta.2** before **Restart & install**. Check the release notes, close the confirmation, quit and relaunch at the same path. The regular profile should remain in use. Separately launch a freshly downloaded beta at a different path and confirm an independent instance, login option, settings and event database. The standalone source installer must also leave a regular installation alone.
 
 In the beta, open **Choose version…**. Check **Back** and Escape, preview filtering, expired metadata, missing editions, changing Latest after selection, a damaged local copy and a failed settings save. No download should occur when browsing. Confirm the current and target versions before choosing **Restart & downgrade**. Reopen 1.0.10 at the same path, check the event count and confirm **Include pre-releases** is off. In all themes, test the error buttons and verify no action is clipped at 850 × 680.
+
+Reopen the picker and check that **Refresh** retains a selection that is still available. Simulate an unreachable tag between two valid entries and confirm later entries remain available. After a successful lookup, simulate an unavailable Atom feed and check **Retry**, the five-minute cache limit and the warning. A fresh signed selection must still match before LinkWatch can stage an AppImage. Confirm that leaving during a retry preserves a previously prepared update.
 
 The ready reminder introduced in **1.0.9** appears when a newer build is ready to install. The pilot starts up to date, hides the dashboard, changes the simulated Latest release and advances the six-hour timer in the temporary build. It expects one startup check, one scheduled check and a single download. Returning to the dashboard should show the ready prompt once. **Later** should leave the [version number pulsing](docs/update-reminder.gif). Click it to reopen the prompt.
 

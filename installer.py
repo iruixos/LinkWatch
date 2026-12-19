@@ -12,11 +12,13 @@ from linkwatch.traffic import HELPER
 
 PROGRAM_FILES = ('__init__.py', '__main__.py', 'core.py', 'startup.py', 'updates.py', 'app.py', 'brandcredit.py',
                  'activity.py', 'socketdiag.py', 'activitycontroller.py', 'activityview.py',
+                 'usage.py', 'activitystore.py', 'usageview.py',
                  'brandheader.py', 'header_art.py', 'appearance.py', 'preferences.py', 'preference_widgets.py',
                  'traffic.py', 'trafficgraph.py', 'discovery.py', 'hardware.py', 'neighbors.py', 'icon.svg',
                  'brand-cube.svg', 'brand-wordmark.svg', 'network-hardware.svg')
 SUPPORT_FILES = ('README.md', 'CHANGELOG.md', 'RELEASE_NOTES.md', 'TESTING.md', 'LICENSE',
                  'docs/dashboard.png', 'docs/readme-header.png', 'docs/preferences.png',
+                 'docs/applications.png', 'docs/usage.png',
                  'docs/theme-headers.png', 'docs/update-ready.png',
                  'docs/update-installed.png', 'docs/update-reminder.gif', 'UPDATES.md',
                  'uninstall.sh', 'installer.py',

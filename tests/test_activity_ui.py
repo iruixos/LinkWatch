@@ -238,6 +238,7 @@ class LiveTests(unittest.TestCase):
 
     def test_partial_and_last_success_are_visible_with_no_hidden_reordering(self):
         p = self.page
+        self.c.set_visible(True)
         a = example(1)
         b = example(2)
         self.c._accept(sample(a,b,generation=self.c.generation))

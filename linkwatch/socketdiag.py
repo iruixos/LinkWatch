@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 import errno
+import hashlib
 from ipaddress import ip_address
 import os
 from pathlib import Path
@@ -25,6 +26,9 @@ MULTI, INTERRUPTED = 0x2, 0x10
 DUMP_REQUEST = 0x301  # NLM_F_REQUEST | NLM_F_ROOT | NLM_F_MATCH
 FAMILY = {4: socket.AF_INET, 6: socket.AF_INET6}
 PROTOCOL = {'TCP': socket.IPPROTO_TCP, 'UDP': socket.IPPROTO_UDP}
+INET_DIAG_INFO = 2
+TCP_COUNTERS = struct.Struct('=QQ')
+ACK_OFFSET = 120  # offsetof(struct tcp_info, tcpi_bytes_acked) in linux/tcp.h
 FALLBACK = {errno.EACCES, errno.EPERM, errno.EAFNOSUPPORT, errno.EPROTONOSUPPORT,
             errno.EOPNOTSUPP, errno.ENOENT, errno.ENOSYS, errno.EINVAL}
 SCAN_SECONDS = 1.4
@@ -51,12 +55,19 @@ def _diag_row(data, key, interfaces):
     if len(data) < 72 or data[0] != FAMILY[key[1]]:
         raise InvalidDump
     pos = 72
+    counters = None
     while pos < len(data):
         if len(data) - pos < 4:
             raise InvalidDump
-        length, _kind = struct.unpack_from('=HH', data, pos)
+        length, kind = struct.unpack_from('=HH', data, pos)
         if length < 4 or pos + length > len(data):
             raise InvalidDump
+        # Older kernels can return only a prefix. Never read through padding
+        # into another attribute or interpret a UDP extension as tcp_info.
+        if (key[0] == 'TCP' and kind == INET_DIAG_INFO
+                and length >= 4 + ACK_OFFSET + TCP_COUNTERS.size):
+            acked, received = TCP_COUNTERS.unpack_from(data, pos + 4 + ACK_OFFSET)
+            counters = received, acked
         pos += (length + 3) & ~3
     if pos != len(data):
         raise InvalidDump
@@ -76,7 +87,8 @@ def _diag_row(data, key, interfaces):
     size = 4 if key[1] == 4 else 16
     local = _endpoint(data[8:8+size], port, interface)
     peer = _endpoint(data[24:24+size], remote, interface)
-    return _socket(key, local, peer, data[1], uid, inode, cookie=cookie, interface=interface)
+    return _socket(key, local, peer, data[1], uid, inode, cookie=cookie, interface=interface,
+                   tcp_bytes=counters)
 
 
 def _packet(packet, key, seq, port, interfaces):
@@ -130,7 +142,8 @@ def _dump(key, deadline, cancel, limit):
     with socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, getattr(socket, 'NETLINK_SOCK_DIAG', 4)) as sock:
         sock.bind((0, 0))
         port = sock.getsockname()[0]
-        request = REQUEST.pack(FAMILY[key[1]], PROTOCOL[key[0]], 0, 0, 0xffffffff)
+        extensions = 1 << (INET_DIAG_INFO - 1) if key[0] == 'TCP' else 0
+        request = REQUEST.pack(FAMILY[key[1]], PROTOCOL[key[0]], extensions, 0, 0xffffffff)
         header = HEADER.pack(HEADER.size + len(request), DIAG, DUMP_REQUEST, seq, port)
         sock.settimeout(min(.1, _time_left(deadline, cancel)))
         sock.sendto(header + request, (0, 0))
@@ -224,6 +237,20 @@ def _identity(directory, pid, uid):
     return Owner(uid, pid, int(fields[19]), name)
 
 
+def _executable(directory, owner):
+    # Only inspect the symlink for a process that holds a matching socket.
+    # No raw executable path leaves this function.
+    try:
+        target = os.readlink('exe', dir_fd=directory)
+    except OSError:
+        return owner
+    if not target.startswith('/') or target.startswith('/memfd:'):
+        return owner
+    path = os.path.normpath(target.removesuffix(' (deleted)'))
+    identity = hashlib.sha256(str(owner.uid).encode() + b'\0' + os.fsencode(path)).hexdigest()
+    return replace(owner, executable=identity, label=plain(os.path.basename(path)) or 'Unnamed executable')
+
+
 def _owners(root, uid, wanted, deadline, cancel):
     found, vanished = {}, set()
     complete, visited = True, 0
@@ -250,7 +277,7 @@ def _owners(root, uid, wanted, deadline, cancel):
                                 for item in handles:
                                     visited += 1
                                     if visited > MAX_FDS:
-                                        return found, vanished, False
+                                        return found, vanished.union(found), False
                                     if visited % 64 == 0:
                                         _time_left(deadline, cancel)
                                     try:
@@ -259,9 +286,12 @@ def _owners(root, uid, wanted, deadline, cancel):
                                         continue
                                     if target in wanted:
                                         matches[target] = item.name
-                            if matches and _identity(directory, pid, uid) != owner:
-                                vanished.update(matches)
-                                continue
+                            if matches:
+                                owner = _executable(directory, owner)
+                                after = _executable(directory, _identity(directory, pid, uid))
+                                if after != owner:
+                                    vanished.update(matches)
+                                    continue
                             for target, name in matches.items():
                                 if os.readlink(name, dir_fd=fds) == target:
                                     found.setdefault(target, []).append(owner)
@@ -272,14 +302,14 @@ def _owners(root, uid, wanted, deadline, cancel):
                     finally:
                         os.close(directory)
                 except TimeoutError:
-                    return found, vanished, False
+                    return found, vanished.union(found), False
                 except (ProcessLookupError, FileNotFoundError):
                     vanished.update(matches)
                 except (OSError, ValueError):
                     complete = False
                     vanished.update(matches)
     except OSError:
-        complete = False
+        return found, vanished.union(found), False
     return found, vanished, complete
 
 
@@ -296,7 +326,11 @@ def _attribute(tables, root, deadline, cancel):
         target = f'socket:[{s.inode}]'
         owners = tuple(sorted(found.get(target, ()), key=lambda o: o.pid))
         if owners:
-            return replace(s, owners=owners, owner_status='Shared' if len(owners) > 1 else 'Known')
+            # An unrelated inaccessible PID limits overall coverage. Only a
+            # truncated walk or uncertainty about this inode invalidates it.
+            status = ('Shared' if len(owners) > 1 else
+                      'Unconfirmed' if target in vanished else 'Known')
+            return replace(s, owners=owners, owner_status=status)
         return replace(s, owner_status='Exited or changed' if target in vanished else 'Unknown')
 
     result = tuple(replace(t, sockets=tuple(map(assign, t.sockets))) for t in tables)

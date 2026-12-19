@@ -1,35 +1,40 @@
-# iruixos LinkWatch 1.1.0 Beta 1
+![LinkWatch header](https://raw.githubusercontent.com/iruixos/LinkWatch/refs/heads/main/docs/readme-header.png)
 
-December 18, 2026 · `1.1.0-beta.1` · Pre-release
+# LinkWatch 1.1.0 Beta 2
 
-## See which applications are communicating
+December 18, 2026 · `1.1.0-beta.2` · Pre-release
 
-Open **Network activity** beside **Hardware diagnostics**. **Connections** shows TCP and UDP sockets, local and remote addresses and the application when Linux makes that information available. **Listening ports** shows TCP listeners and bound UDP sockets, including whether an address is local to this computer, a wildcard or a specific bind.
+## See which applications are using bandwidth
 
-- Search by application, PID, address or port. Narrow the list to TCP, UDP, IPv4 or IPv6 and hide loopback traffic.
-- Select a row and press **Enter** for details. **Ctrl+C** copies its endpoint. **Look up name** sends the selected IP to your system resolver only when requested.
-- **Pause** freezes the view. **Resume** starts a fresh sample. Recently disappeared sockets stay dimmed briefly so you can spot what changed.
+Open **Network activity → Applications** during a download. Sort by **TCP received** or **TCP sent (ACK)**, then expand an application to see its processes and individual sockets. You can filter the view, hide loopback traffic or pause sampling to inspect a busy connection.
 
-## What the beta measures
+The **Measured** column shows how many sockets contributed to each rate. A dash means there was no reliable reading. Short connections can fall between samples, and Linux may restrict access to some processes. UDP and QUIC rates are unavailable.
 
-The table covers all interfaces in LinkWatch’s network namespace. The graph above it still measures the adapter you selected. A local bind cannot establish whether a firewall allows access. TCP direction often remains unknown because the connection opened between samples or before you opened the tab.
+## Compare days, weeks and months
 
-LinkWatch samples approximately every two seconds while the tab is visible. Switching tabs, hiding the window or minimizing it stops collection and clears the socket list. There is no saved connection history or packet capture. This feature needs no additional helper or administrator access.
+Open **Usage** to see received, sent and combined bytes. Use the arrows to compare calendar periods. Weeks start on Monday.
 
-## Try the beta
+- **Adapter** includes all measured traffic on the selected device.
+- **Observed TCP** groups application traffic across all interfaces. Sends are counted when acknowledged.
+- **Loopback TCP** appears separately when measured. Both ends of a local transfer can appear here.
 
-**Alongside stable** · Download one AppImage, keep it at a separate path and make it executable. Choose **system Qt** for a CachyOS or Arch system with PySide6 installed, or **x86-64-v3** for a compatible CPU with glibc 2.44 or later and the bundled desktop runtime. The separate beta uses its own profile. Notifications and automatic update checks start off for a fresh side installation.
+Check **Time observed** for gaps. The adapter and application totals can differ because they cover different traffic.
 
-**Upgrade your existing AppImage** · In LinkWatch 1.0.10, click the version number, enable **Include pre-releases** and choose **Check for updates**. **Restart & install** replaces that copy in place and keeps its settings and event history. Turning off pre-releases afterwards prevents further early offers. It does not downgrade an already installed beta.
+## Choose what to monitor and keep
 
-**Source installation** · Extract `iruixos-linkwatch-1.1.0-beta.1.zip` and run `./install.sh` as your desktop user. It installs **iruixos LinkWatch Beta** separately.
+Under **Preferences → Monitoring**, choose **Off**, **Live views only** or **Include background**. The default checks sockets every two seconds while a live view is visible. Set a separate interval from 1 to 30 seconds.
 
-## Return to stable
+Usage lasts for the current session by default. Saving adapter and application totals is optional, with separate switches and up to 90 days of local storage. **Clear usage…** leaves events and outages intact. LinkWatch saves no connection history. These features need no new helper or administrator privileges.
 
-If you upgraded your usual AppImage, click the version number and open **Choose version…**. Select **1.0.10 · Latest stable** while that is the current stable release. Click **Prepare downgrade**, review the version numbers, then **Restart & downgrade**. LinkWatch verifies the file, reuses a matching local copy when possible, turns off pre-releases and restarts at the original path. Your settings and event history stay on this computer.
+## More reliable version selection
 
-The picker lists recent signed builds for your edition. Enable **Include pre-releases** to see early versions too. Older builds may lack fixes or discard settings they do not recognize. Returning to 1.0.10 also brings back its original Updates window. You can opt into the beta again there.
+**Choose version…** now continues past an unreachable release. If the list may be incomplete, LinkWatch explains why and offers **Retry**. Recently verified releases can stay available during a brief feed interruption. LinkWatch checks the selected release again before preparing it.
 
-If you kept the beta separate, simply quit it and reopen your stable AppImage. Each uses its own profile.
+## Try Beta 2
 
-If you report a problem, include the edition, distribution and display scale. Redact private addresses and application names from screenshots.
+- **From Beta 1 or 1.0.10** · Click the version number, enable **Include pre-releases**, then choose **Check for updates**. Confirm **1.1.0-beta.2** before **Restart & install**.
+- **Alongside stable** · Download an AppImage and keep it at a separate path. A separate beta uses its own profile. Quit Beta 1 first if another beta is running. Automatic checks and notifications start off for a new side installation.
+- **Choose an edition** · The system Qt AppImage uses your distribution’s Python 3.10+ and PySide6 6.4+ with Qt SVG. The bundled AppImage requires an x86-64-v3 CPU and glibc 2.44 or later.
+- **Return to stable** · If you upgraded in place, open **Choose version… → Latest stable → Prepare downgrade**. Review both versions, then choose **Restart & downgrade**. This turns off pre-releases. Turning off pre-releases by itself keeps the installed version in place.
+
+For a separate beta, quit it and reopen your regular stable copy. Older versions can forget newer preferences. Please redact private addresses and application names from screenshots when reporting a problem.

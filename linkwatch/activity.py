@@ -57,6 +57,8 @@ class Owner:
     pid: int
     start: int
     name: str
+    executable: str = ''  # Digest of UID + normalized path. Never a path.
+    label: str = ''
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,6 +73,7 @@ class Socket:
     interface: str = ''
     owners: tuple[Owner, ...] = ()
     owner_status: str = 'Unknown'
+    tcp_bytes: tuple[int, int] | None = None  # Received, acknowledged
 
     @property
     def table(self):

@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime
 from html import escape
 
-from PySide6.QtCore import QAbstractTableModel, QModelIndex, QEvent, Qt
+from PySide6.QtCore import QAbstractTableModel, QModelIndex, QEvent, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QCheckBox,
     QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
@@ -12,6 +12,10 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QC
 
 from .activity import plain
 from .activitycontroller import ActivityController, ReverseNames, ViewState
+from .activitystore import UsageWorker
+from .core import state_dir
+from .usage import Credit, Interval
+from .usageview import Applications, UsageView
 
 
 def _label(text='', role='', *, selectable=False):
@@ -293,10 +297,22 @@ class SocketDetails(QDialog):
 
 
 class ActivityPage(QFrame):
-    def __init__(self, boot, parent=None):
+    clear_failed = Signal()
+
+    def __init__(self, boot, parent=None, *, data_path=None):
         super().__init__(parent)
         self.setObjectName('activityPane')
         self.controller = ActivityController(boot, self)
+        self.worker = UsageWorker(data_path or state_dir() / 'activity.sqlite3')
+        self.clear_timer = QTimer(self)
+        self.clear_timer.setInterval(120)
+        self.clear_timer.timeout.connect(self._clear_result)
+        self.usage = UsageView(self.worker)
+        self.applications = Applications()
+        self.active = False
+        self.view = 0
+        self.adapter_baseline = None
+        self.controller.measured.connect(self._record)
         self.resolver = ReverseNames(self)
         self.dialog = None
         self.state = ViewState()
@@ -307,28 +323,30 @@ class ActivityPage(QFrame):
         layout.setContentsMargins(10, 6, 10, 6)
         layout.setSpacing(5)
 
-        scope = QHBoxLayout()
-        scope.setSpacing(12)
-        self.scope = _label('This network namespace · All interfaces', 'section')
-        scope.addWidget(self.scope)
-        self.interface = ''
-        self.adapter = _label('', 'muted')
-        self.adapter.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        scope.addWidget(self.adapter, 1)
-        self.status = _label('', 'muted')
-        scope.addWidget(self.status)
-        layout.addLayout(scope)
-
-        bar = QHBoxLayout()
-        bar.setSpacing(6)
+        nav = QHBoxLayout()
+        nav.setSpacing(6)
         self.views = QButtonGroup(self)
-        for i, caption in enumerate(('Connections', 'Listening ports')):
+        for i, caption in enumerate(('Connections', 'Listening ports', 'Applications', 'Usage')):
             button = QPushButton(caption)
             button.setCheckable(True)
             button.setChecked(i == 0)
             self.views.addButton(button, i)
-            bar.addWidget(button)
+            nav.addWidget(button)
         self.views.idClicked.connect(self._switch)
+        nav.addSpacing(6)
+        self.interface = ''
+        self.adapter = _label('', 'muted')
+        self.adapter.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        nav.addWidget(self.adapter, 1)
+        self.status = _label('', 'muted')
+        nav.addWidget(self.status)
+        layout.addLayout(nav)
+
+        bar = QHBoxLayout()
+        bar.setSpacing(6)
+        self.scope = _label('This network namespace · All interfaces', 'section')
+        self.scope.setToolTip('This network namespace · All interfaces')
+        bar.addWidget(self.scope)
         self.search = QLineEdit()
         self.search.setPlaceholderText('Filter app, PID, IP or port…')
         self.search.setAccessibleName('Filter sockets by application, process ID, address or port')
@@ -383,6 +401,10 @@ class ActivityPage(QFrame):
         self.empty.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.table.viewport().installEventFilter(self)
         layout.addWidget(self.table, 1)
+        layout.addWidget(self.applications, 1)
+        layout.addWidget(self.usage, 1)
+        self.applications.hide()
+        self.usage.hide()
         footer = QHBoxLayout()
         self.brief = _label('', 'muted')
         self.brief.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
@@ -406,6 +428,11 @@ class ActivityPage(QFrame):
     def set_appearance(self, colors):
         self.model.colors = colors
         self.table.viewport().update()
+        self.applications.entries.colors = colors
+        self.applications.viewport().update()
+        self.usage.colors = colors
+        if self.usage.result:
+            self.usage.present(self.usage.result)
 
     def eventFilter(self, obj, event):
         if obj is self.table.viewport() and event.type() == QEvent.Type.Resize:
@@ -423,8 +450,48 @@ class ActivityPage(QFrame):
         for i, w in enumerate((app, fixed[0], local, flexible - app - local, fixed[1])):
             self.table.setColumnWidth(i, w)
 
-    def set_adapter(self, interface):
+    def configure(self, settings, clear=False):
+        save_adapter = settings.save_adapter_usage
+        save_apps = settings.save_app_usage
+        if clear or save_adapter != self.usage.save_adapter:
+            self.adapter_baseline = None
+        reset = clear or save_apps != self.usage.save_apps
+        if clear:
+            self.worker.clear()
+            self.clear_timer.start()
+        self.controller.configure(settings.activity_mode, settings.activity_interval, reset=reset)
+        self.usage.configure(settings.activity_mode, save_adapter, save_apps)
+        self._summary()
+
+    def _clear_result(self):
+        result = self.worker.take_clear_result()
+        if result is not None:
+            self.clear_timer.stop()
+            if not result:
+                self.clear_failed.emit()
+
+    def _record(self, block):
+        save = self.usage.save_adapter if block.scope == 'adapter' else self.usage.save_apps
+        self.worker.submit(block, save)
+        self.usage.dirty = True
+
+    def record_adapter(self, old, new, delta, identity, boot):
+        if (self.controller.closed or self.controller.boot != boot or new.interface != self.interface
+                or (identity or 'interface:' + new.interface) != self.usage.adapter):
+            return
+        # Identity by object ties the interval to this monitor generation.
+        # Restarts, rebinds, clear and opt-in all break the previous chain.
+        if self.adapter_baseline and new.mono <= self.adapter_baseline.mono:
+            return
+        if old is not None and self.adapter_baseline is old and delta is not None:
+            credit = Credit(self.usage.adapter, '', *delta)
+            self._record(Interval('adapter', old.wall, new.wall, new.mono - old.mono, (credit,)))
+        self.adapter_baseline = new
+
+    def set_adapter(self, interface, identity=''):
         self.interface = plain(interface, 32)
+        self.adapter_baseline = None
+        self.usage.set_adapter(self.interface, identity or 'interface:' + self.interface)
         self.adapter.setToolTip(_tooltip(f'The traffic graph follows {self.interface}. '
                                 'Socket observations do not prove which interface carried traffic.'))
         self.controller.reset()
@@ -436,29 +503,49 @@ class ActivityPage(QFrame):
             self.dialog.close()
 
     def set_active(self, active):
-        self.controller.set_visible(active)
+        self.active = active
+        self.controller.set_visible(active and self.view != 3)
+        self.usage.paused = self.controller.paused
+        self.usage.set_active(active and self.view == 3)
         if not active:
             self.search.clear()
             self.table.clearSelection()
 
     def shutdown(self):
+        self.clear_timer.stop()
+        self.usage.set_active(False)
         self.controller.shutdown()
+        self.worker.shutdown()
         self.search.clear()
 
     def _switch(self, index):
-        if self.model.listening != bool(index):
+        if index == self.view:
+            return
+        self.view = index
+        for item in (self.scope, self.search, self.protocol, self.family, self.hide_loopback,
+                     self.pause, self.brief):
+            item.setVisible(index != 3)
+        for item in (self.table, self.copy, self.details):
+            item.setVisible(index < 2)
+        self.applications.setVisible(index == 2)
+        self.usage.setVisible(index == 3)
+        if index != 2:
+            self.applications.replace_nodes([])
+        if index < 2 and self.model.listening != bool(index):
             self.model.listening = bool(index)
             self.model.headerDataChanged.emit(Qt.Orientation.Horizontal, 0, 5)
             self.table.setAccessibleName('Listening ports' if index else 'Live connections')
-            self._filter()
+        self.set_active(self.active or self.controller.visible)
+        self._filter()
 
     def present(self, state):
         self.state = state
+        self.usage.paused = self.controller.paused
         self.pause.setChecked(self.controller.paused)
         self.pause.setText('Resume' if self.controller.paused else 'Pause')
+        self.pause.setEnabled(self.controller.mode != 'off')
         self.pause.setToolTip('Start a fresh socket inventory' if self.controller.paused
-                              else 'Freeze this view and stop socket collection')
-        self.model.all_rows = state.rows
+                              else 'Freeze the view and pause all socket monitoring, including background checks')
         self._filter()
 
     def _filter(self, *_):
@@ -466,6 +553,15 @@ class ActivityPage(QFrame):
         self.model.protocol = self.protocol.currentText() if self.protocol.currentIndex() else ''
         self.model.family = (0, 4, 6)[self.family.currentIndex()]
         self.model.hide_loopback = self.hide_loopback.isChecked()
+        self.model.all_rows = self.state.rows if self.view < 2 else ()
+        if self.view == 2:
+            self.applications.entries.groups(self.state.traffic, self.model.query, self.model.protocol,
+                                             self.model.family, self.model.hide_loopback)
+            message = {'Off': 'Socket monitoring is off. Open Preferences → Monitoring to enable it.',
+                       'Checking…': 'Reading local sockets…',
+                       'Unavailable': 'Socket inventory unavailable. Retrying automatically.',
+                       'Stale': 'Waiting for a fresh TCP sample.'}
+            self.applications.empty.setText(message.get(self.state.status, 'No matching application sockets'))
         self._batch = True
         try:
             self.model.reconcile()
@@ -484,18 +580,27 @@ class ActivityPage(QFrame):
         self.status.setToolTip(_tooltip(tip + ('\n' + state.explanation if state.explanation else '')))
         self.status.setAccessibleDescription(state.explanation)
         self.empty.setVisible(n == 0)
-        if not n:
+        if not n and self.view < 2:
             self.empty.setText({'Unavailable': 'Socket inventory unavailable. Retrying automatically.',
+                                'Off': 'Socket monitoring is off. Open Preferences → Monitoring to enable it.',
                                 'Stale': 'No current observations. Retrying automatically.',
                                 'Checking…': 'Reading local sockets…',
                                 'Paused': 'Paused · No matching sockets'}.get(state.status, 'No matching sockets'))
         self._selection()
 
     def _summary(self):
-        # Give the socket scope priority and shorten the graph label for
-        # narrow windows or a wider monospace theme.
-        available = self.width() - self.scope.sizeHint().width() - 48
-        status = f'{self.model.rowCount():,} shown  ·  {self.state.status}'
+        self.scope.setText('All interfaces' if self.width() < 950
+                           else 'This network namespace · All interfaces')
+        if self.view == 3:
+            a = 'Saved' if self.usage.save_adapter else 'Session'
+            b = 'Saved' if self.usage.save_apps else 'Session'
+            self.status.setText(f'Adapter · {a}    Apps · {b}')
+            self.status.setToolTip('Session totals reset on exit. Saved totals cover up to 90 days.')
+            self.adapter.setText('')
+            return
+        available = self.width() - sum(b.sizeHint().width() for b in self.views.buttons()) - 68
+        count = len(self.applications.entries.roots) if self.view == 2 else self.model.rowCount()
+        status = f'{count:,} shown  ·  {self.state.status}'
         timestamp = _time(self.state.success) if self.state.success is not None else ''
         text = status + ('  ·  Last read ' + timestamp if timestamp else '')
         graph = 'Adapter graph · ' + self.interface
@@ -503,6 +608,9 @@ class ActivityPage(QFrame):
         if metrics.horizontalAdvance(text) + metrics.horizontalAdvance(graph) > available:
             text = status + (' · ' + timestamp if timestamp else '')
             graph = 'Graph · ' + self.interface
+        if metrics.horizontalAdvance(text) + metrics.horizontalAdvance(graph) > available:
+            text = self.state.status + (' · ' + timestamp if timestamp else '')
+            graph = self.interface
         self.status.setText(text)
         space = max(0, available - metrics.horizontalAdvance(text))
         self.adapter.setText(metrics.elidedText(graph, Qt.TextElideMode.ElideRight, space))
@@ -518,7 +626,12 @@ class ActivityPage(QFrame):
         self._selected_key = row.key if row else None
         self.copy.setEnabled(row is not None)
         self.details.setEnabled(row is not None)
-        if row:
+        if self.controller.paused:
+            text = 'All socket monitoring is paused, including background checks. Adapter sampling continues.'
+        elif self.view == 2:
+            text = ('Expand an app to see processes and sockets. Measured shows TCP coverage. '
+                    'UDP and QUIC rates are unavailable.')
+        elif row:
             text = (f'{_owner_text(row)}  ·  First {_time(row.first)}  ·  Last observed {_time(row.last)}'
                     + ('  ·  Shared' if row.socket.owner_status == 'Shared' else ''))
         elif self.state.status in ('Unavailable', 'Stale', 'Paused'):

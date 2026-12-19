@@ -27,9 +27,9 @@ PUBLIC = UPDATER / 'public.pem'
 
 
 def release_label(version, revision):
-    beta = re.fullmatch(r'(\d+\.\d+\.\d+)-?beta\.?\d+', version)
+    beta = re.fullmatch(r'(\d+\.\d+\.\d+)-?beta\.?(\d+)', version)
     if beta:
-        return f'beta-{beta[1]}'
+        return f'beta-{beta[1]}-{beta[2]}{suffix(revision)}'
     return f'release-{version}{suffix(revision)}'
 
 

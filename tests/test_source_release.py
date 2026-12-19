@@ -30,6 +30,9 @@ class SourceReleaseTests(unittest.TestCase):
                     ('linkwatch/updates.py', 0o644), ('sign_updates.py', 0o644), ('.gitattributes', 0o644),
                     ('linkwatch/activity.py', 0o644), ('linkwatch/activitycontroller.py', 0o644),
                     ('linkwatch/activityview.py', 0o644), ('linkwatch/socketdiag.py', 0o644),
+                    ('linkwatch/usage.py', 0o644), ('linkwatch/activitystore.py', 0o644),
+                    ('linkwatch/usageview.py', 0o644), ('tests/test_usage.py', 0o644),
+                    ('tests/test_usage_ui.py', 0o644),
                 ):
                     entry = bundle.getinfo(f'{prefix}/{name}')
                     self.assertEqual((entry.external_attr >> 16) & 0o777, mode, name)

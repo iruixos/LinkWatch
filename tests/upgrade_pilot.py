@@ -32,7 +32,7 @@ if '-beta.' in VERSION:
     NEXT, FIRST = re.findall(r'^## (\d+\.\d+\.\d+)(?:\s|$)',
                              (ROOT / 'CHANGELOG.md').read_text(), re.M)[:2]
     PREVIEW, FINAL = VERSION, VERSION.split('-beta.')[0]
-    PREVIEW_TAG = 'beta-' + FINAL
+    PREVIEW_TAG = 'beta-' + FINAL + '-' + VERSION.split('-beta.')[1]
     BROKEN = f'{prefix}.{int(patch)+1}'
 
 # Exercise the normal HTTPS redirect and bounded response path, replacing only
@@ -58,7 +58,8 @@ class FixtureConnection:
         content, location = None, None
         if self.host == 'github.com':
             if self.path == root + '.atom':
-                content = (Path.home() / 'releases.atom').read_bytes()
+                content = (b'<truncated' if (Path.home() / 'broken-feed').exists()
+                           else (Path.home() / 'releases.atom').read_bytes())
             elif self.path == root + '/latest/download/' + name:
                 location = 'https://github.com' + root + '/download/' + (stable / 'github-tag').read_text() + '/' + name
             else:
@@ -117,7 +118,9 @@ DRIVER = r'''
                 app.exit(54)
                 return
             if mode == 'pick-stable' and state == 'current':
+                broken_feed = Path.home() / 'broken-feed'
                 if not dialog.isVisible():
+                    broken_feed.touch()
                     dialog.present()
                     dialog.choose_version.click()
                     pilot_event('browsing signed versions')
@@ -126,8 +129,15 @@ DRIVER = r'''
                     item = dialog.picker.versions.currentData()
                     assert item['latest'] and item['downgrade'] and not item['prerelease']
                     assert dialog.include_prereleases.isChecked()
-                    pilot_event('selected stable ' + item['version'])
-                    dialog.picker.prepare.click()
+                    if broken_feed.exists():
+                        assert dialog.picker.warning.isVisible() and dialog.picker.refresh.text() == 'Retry'
+                        broken_feed.unlink()
+                        pilot_event('retrying incomplete list')
+                        dialog.picker.refresh.click()
+                    else:
+                        assert not dialog.picker.warning.isVisible()
+                        pilot_event('selected stable ' + item['version'])
+                        dialog.picker.prepare.click()
                 PilotTimer.singleShot(80, pilot)
                 return
             if state in ('idle', 'checking', 'progress', 'installing'):
@@ -360,7 +370,8 @@ def pilot(work, screenshot, edition):
         settings.write_text(json.dumps(dict(json.loads(settings.read_text()), include_prereleases=True)))
         run('opt-in-again', [NEXT + ' ready', PREVIEW + ' updated'])
         require(checksum(live) == checksum(preview), 'Could not opt back in after manual return')
-        network, returned = run('pick-stable', [PREVIEW + ' selected stable ' + NEXT, NEXT + ' updated'])
+        network, returned = run('pick-stable', [PREVIEW + ' retrying incomplete list',
+                                                PREVIEW + ' selected stable ' + NEXT, NEXT + ' updated'])
         require(checksum(live) == checksum(new) and returned > after_return and '.AppImage' not in network
                 and not json.loads(settings.read_text())['include_prereleases'],
                 'The version picker failed to restore the verified stable copy or leave previews')
