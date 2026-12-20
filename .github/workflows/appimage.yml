@@ -57,7 +57,17 @@ jobs:
             --extract-traffic-helper /home/smoke/traffic-helper
           test -x /home/smoke/traffic-helper/install-traffic-helper.sh
           cmp ../native/traffic-counter.c /home/smoke/traffic-helper/native/traffic-counter.c
-          cmp ../install-traffic-helper.sh /home/smoke/traffic-helper/install-traffic-helper.sh
+          helper=/home/smoke/traffic-helper
+          test -s "$helper/traffic-counter" && test ! -x "$helper/traffic-counter"
+          digest=$(sha256sum "$helper/traffic-counter" | cut -d ' ' -f 1)
+          sed "s/^binary_sha256=''$/binary_sha256='$digest'/" ../install-traffic-helper.sh \
+            | cmp - "$helper/install-traffic-helper.sh"
+          test -x squashfs-root/usr/lib/linkwatch/openssl
+          LD_LIBRARY_PATH="$PWD/squashfs-root/usr/lib/linkwatch/_internal" \
+            ./squashfs-root/usr/lib/linkwatch/openssl version
+          for lib in libfontconfig.so.1 libfreetype.so.6 libstdc++.so.6 libgcc_s.so.1; do
+            test ! -e "squashfs-root/usr/lib/linkwatch/_internal/$lib"
+          done
           runuser -u smoke -- env HOME=/home/smoke TMPDIR=/home/smoke/tmp \
             xvfb-run -a env QT_QPA_PLATFORM=xcb timeout 15s \
             /tmp/linkwatch-smoke.AppImage --appimage-extract-and-run || test "$?" -eq 124

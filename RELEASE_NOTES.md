@@ -1,25 +1,30 @@
-![LinkWatch Beta](https://raw.githubusercontent.com/iruixos/LinkWatch/beta-1.1.0-6/docs/readme-header-beta.png)
+![LinkWatch Beta](https://raw.githubusercontent.com/iruixos/LinkWatch/beta-1.1.0-7/docs/readme-header-beta.png)
 
-# LinkWatch 1.1.0 Beta 6
+# LinkWatch 1.1.0 Beta 7
 
-December 19, 2026 · `1.1.0-beta.6` · Pre-release
+December 19, 2026 · `1.1.0-beta.7` · Pre-release
 
-## Two new themes
+## Keep your dashboard maximised
 
-Open **Preferences → Appearance** to try all six themes while LinkWatch keeps monitoring.
+Opening **Preferences** now preserves the main window’s size and state. Preview a theme, save or cancel, and the dashboard stays where you left it. Restoring it from the tray and opening LinkWatch a second time also respect the window state.
 
-- **[Skyline](https://github.com/iruixos/LinkWatch/blob/beta-1.1.0-6/docs/skyline-dashboard.png)** brings a bright city panorama, white panels and a red active tab. The current link stripe follows the carrier state. Blue and red distinguish local and Internet traffic in the combined graph.
-- **[The Developer](https://github.com/iruixos/LinkWatch/blob/beta-1.1.0-6/docs/developer-dashboard.png)** has charcoal panels, square controls and a code-inspired header. Choose **Highlight colour** to try 12 presets or enter a custom hex colour. **Use default** brings back Amber Gold.
+## Try the portable AppImage
 
-Dark stays the default. The Developer and Dark remember their colours independently. **Cancel** restores your previous look. **Save preferences** keeps your choice without interrupting monitoring.
+**For a fresh installation**, download `LinkWatch-1.1.0-beta.7-x86_64.AppImage` and its matching `.sha256`. This edition bundles Python, Qt and the tools for signed updates. It runs on older x86-64 processors without AVX. The optional traffic counter comes prebuilt and still needs a separate installation.
 
-## Try Beta 6
+[Linux requirements and test coverage](https://github.com/iruixos/LinkWatch/blob/beta-1.1.0-7/README.md#linux-compatibility) cover Debian, Ubuntu, Fedora, Arch, CachyOS and the test setups used for Mint and Bazzite Desktop Mode.
 
-**From LinkWatch 1.0.10 or an earlier 1.1.0 beta**, click the version number, enable **Include pre-releases**, then choose **Check for updates**. Confirm **1.1.0-beta.6** before choosing **Restart & install**.
+**Already using LinkWatch 1.0.10 or an earlier beta?** Click the version number, enable **Include pre-releases**, choose **Check for updates** and confirm **1.1.0-beta.7**. Updates keep your system Qt or v3 edition and your current profile.
 
-**To try it alongside stable**, download one AppImage and save it at a separate path. Quit any running beta first. A new standalone beta profile starts with automatic checks and notifications off.
+## More useful adapter details
 
-- The **system Qt** AppImage uses your distribution's Python 3.10+ and PySide6 6.4+ with Qt SVG.
-- The **bundled** AppImage requires an x86-64-v3 CPU and glibc 2.44 or later.
+- **Hardware diagnostics** highlights counters provided by the active driver. If it cannot read those statistics, it shows available Linux counters.
+- Generic USB adapters can pick up clearer names from the local device database. The USB ID and bus speed are separate from the network link rate.
+- Wi-Fi detection uses Linux wireless information across drivers. Missing optional tools leave the other readings available.
+- If automatic selection starts before any adapter appears, LinkWatch waits for one. Reconnecting a USB adapter under a reused name starts a fresh counter baseline.
 
-**To return to stable early**, open **Choose version… → Latest stable → Prepare downgrade** and review both versions before restarting. For a separate beta, quit it and reopen your usual stable copy. Versions without these themes fall back to Dark. Saving preferences in an older build can reset the new theme and custom highlight.
+## Running alongside stable
+
+Save a separate beta download at a different path. New beta profiles start with notifications and automatic checks off. Quit an existing beta before switching editions.
+
+**Returning to stable** works through **Choose version…** on the system Qt and v3 editions. The first portable release is this beta, so 1.0.10 has no matching portable download. To leave a separate beta, quit it and reopen a compatible stable copy. Keep your stable AppImage if you need to switch back.

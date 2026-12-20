@@ -23,7 +23,7 @@ def autostart_enabled():
         section = entry['Desktop Entry']
         return (bool(section.get('Exec')) and not section.getboolean('Hidden', False)
                 and section.getboolean('X-GNOME-Autostart-enabled', True))
-    except (FileNotFoundError, KeyError, Error, ValueError):
+    except (OSError, KeyError, Error, ValueError):
         return False
 
 
@@ -44,7 +44,8 @@ def desktop_entry(root, autostart=False, *, appimage=None, checkout=False):
     if appimage is not None:
         command = desktop_arg(appimage)
         # Preserve the Type 2 runtime's extraction mode on desktops without FUSE.
-        if Path(os.environ.get('APPDIR', '')).name.startswith('appimage_extracted_'):
+        if (Path(os.environ.get('APPDIR', '')).name.startswith('appimage_extracted_')
+                or 'APPIMAGE_EXTRACT_AND_RUN' in os.environ):
             command += ' --appimage-extract-and-run'
         icon = APP_ID
     else:

@@ -63,6 +63,29 @@ class RuntimeTests(unittest.TestCase):
         self.store.add(Event('eth0', boot, wall, 'kernel', 'info', kind,
                              'kernel ' + kind, monotonic=mono))
 
+    def test_hardware_report_follows_driver_and_uses_available_counters(self):
+        window = self.window
+        window.current = replace(self.current, wireless=True, counters={'rx_errors': 4})
+        window.hardware = Hardware('eth0', stats={'tx_retries':31, 'queue 1: bytes':3200},
+            info={'driver':'mt7921u', 'version':'test', 'USB ID':'f0a1:dead'}, status={'stats':'Available'})
+        window.render_hardware()
+        window.update_status()
+        text = window.hardware_text.toPlainText()
+        self.assertIn('tx_retries: 31', text)
+        self.assertIn('queue 1: bytes: 3,200', text)
+        self.assertNotIn('tx_timeout_count', text)
+        self.assertNotIn('TRANSCEIVER', text)
+        self.assertIn('mt7921u', window.adapter_info.text())
+        self.assertIn('USB ID: f0a1:dead', window.adapter_info.text())
+        window.hardware = Hardware('eth0', status={'stats':'Operation not supported'})
+        window.render_hardware()
+        self.assertIn('LINUX INTERFACE COUNTERS', window.hardware_text.toPlainText())
+        self.assertIn('rx_errors: 4', window.hardware_text.toPlainText())
+        self.assertNotIn('tx_retries', window.hardware_text.toPlainText())
+        window.hardware = Hardware('other', status={'stats':'Operation not supported'})
+        window.render_hardware()
+        self.assertNotIn('rx_errors', window.hardware_text.toPlainText())
+
     def test_reconnect_replays_evidence_without_old_notifications(self):
         self.window.notify = Mock()
         with patch.object(app.time, 'monotonic', return_value=250):
@@ -123,6 +146,66 @@ class RuntimeTests(unittest.TestCase):
         self.assertNotEqual(name(self.directory), name(self.directory.parent))
         self.assertEqual(name(Path.home() / '.local/state' / app.PROFILE),
                          f'{app.APP_ID}-{os.getuid()}')
+
+    def test_login_before_devices_selects_once_and_respects_a_pin(self):
+        usb = Adapter('eth1', 'usb', 'Dock', True, False)
+        self.discover.return_value = {'eth1': usb}
+        self.snapshot.return_value = replace(self.current, interface='eth1', speed=2500)
+        for automatic in (True, False):
+            with self.subTest(automatic=automatic):
+                settings = replace(self.settings, auto_select=automatic)
+                w = app.MainWindow(settings, Store(self.directory / f'late-{automatic}.sqlite3'), BOOT, {})
+                try:
+                    self.assertEqual('Waiting' in w.friendly_name(), automatic)
+                    with patch.object(app, 'default_routes', return_value={'eth1'}):
+                        self.assertEqual(w.check_inventory(), automatic)
+                    self.assertEqual(w.settings.interface, 'eth1' if automatic else 'eth0')
+                    self.assertEqual(w.settings.adapter_id, 'usb' if automatic else 'original')
+                    self.assertEqual(w.settings.expected_speed, 2500 if automatic else 1000)
+                    self.assertFalse(w.waiting_for_adapter)
+                    # Unplugging the dock after startup cannot silently move the graph.
+                    w.inventory_at = 0
+                    with patch.object(app, 'discover', return_value=self.adapters):
+                        self.assertFalse(w.check_inventory())
+                    self.assertEqual(w.settings.interface, 'eth1' if automatic else 'eth0')
+                finally:
+                    w.shutdown()
+                    w.deleteLater()
+
+    def test_hotplug_before_next_inventory_resets_the_right_profile(self):
+        w = self.window
+        w.inventory_at = float('inf')
+        w.previous = w.current = replace(self.current, ifindex=7, counters={'rx_errors':0})
+        w.hardware = Hardware('eth0', info={'USB ID':'ab12:1234'}, status={'driver':'Available'})
+        self.snapshot.return_value = replace(self.current, speed=2500, ifindex=42, counters={'rx_errors':56})
+        self.discover.return_value = {'eth0':Adapter('eth0', 'dock', 'New USB Ethernet', True, False)}
+        w.poll()
+        self.assertEqual(w.settings.adapter_id, 'dock')
+        self.assertEqual(w.settings.speed_profiles['original'], (1000, False))
+        self.assertEqual(w.settings.expected_speed, 2500)
+        self.assertFalse(w.hardware.info)
+        self.assertFalse(any(e['kind']=='counter_error' for e in self.store.query('eth0', BOOT)))
+        # Re-registration of the same adapter also needs a clean baseline.
+        self.snapshot.return_value = replace(w.current, ifindex=43)
+        with patch.object(w, 'start_monitor', wraps=w.start_monitor) as restarted:
+            w.poll()
+        restarted.assert_called_once()
+        self.assertEqual(w.current.ifindex, 43)
+        self.assertEqual(w.settings.expected_speed, 2500)
+
+    def test_missing_adapter_clears_stale_driver_details(self):
+        w = self.window
+        w.hardware = Hardware('eth0', stats={'rx_crc_errors':7}, status={'stats':'Available'})
+        w.render_hardware()
+        self.assertIn('rx_crc_errors', w.hardware_text.toPlainText())
+        self.snapshot.return_value = Snapshot('eth0')
+        w.poll()
+        self.assertFalse(w.hardware_text.toPlainText())
+        self.assertIn('Waiting', w.hardware_status.text())
+        self.snapshot.return_value = self.current
+        w.poll()
+        self.assertFalse(w.hardware.stats)
+        self.assertEqual(w.settings.expected_speed, 1000)
 
     def test_lldp_port_change_survives_restart_and_exports_once(self):
         w = self.window

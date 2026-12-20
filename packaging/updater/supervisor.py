@@ -13,14 +13,17 @@ import sys
 import threading
 import time
 
-HERE = Path(__file__).resolve().parent
+FROZEN = getattr(sys, 'frozen', False)
+HERE = (Path(sys._MEIPASS).parents[2] / 'updates' if FROZEN else Path(__file__).resolve().parent)
 APPDIR = HERE.parents[1]
 GUI = APPDIR / 'run-linkwatch'
 KEY = HERE / 'public.pem'
 EXIT_UPDATE = 42
 
-# Run under Python -I so imports cannot come from the working directory.
-sys.path.insert(0, str(HERE))
+# The frozen import table already contains these modules. Other builds run
+# under Python -I and load only from the packaged updater directory.
+if not FROZEN:
+    sys.path.insert(0, str(HERE))
 from installation import Installation, clean_env, command, digest, regular
 from releases import PICKER_CACHE_SECONDS, UpdateError, publication_dates, require
 
@@ -249,6 +252,8 @@ def main():
     receive, to_gui = os.pipe()
     session = Session((from_gui, to_gui), install, info)
     env = dict(os.environ, LINKWATCH_UPDATE_FD=f'{receive},{send}')
+    if FROZEN:
+        env['PYINSTALLER_RESET_ENVIRONMENT'] = '1'
     env.pop('LINKWATCH_IN_PLACE_BETA', None)
     if '-beta.' in info['version'] and os.environ.get('APPIMAGE'):
         regular_profile = in_place_beta(os.environ['APPIMAGE'], os.environ)

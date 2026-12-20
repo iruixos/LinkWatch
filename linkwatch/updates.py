@@ -31,7 +31,8 @@ ERRORS = {
     'feed': 'Could not read the GitHub release feed. Try again later.',
     'asset_missing': 'The signed update details are valid, but the AppImage is missing. Try again or open Releases.',
     'limited': 'GitHub is limiting requests. Try again later.',
-    'edition': 'The release has no build for your edition.',
+    'edition': ('The latest stable release does not include your AppImage edition. '
+                'To return to stable, quit LinkWatch and open a compatible stable copy separately.'),
     'expired': 'The update information expired. Check the system clock or open Releases.',
     'openssl': 'Update verification needs OpenSSL 3 or newer.',
     'incompatible': 'The downloaded build could not start on this system.',
@@ -47,6 +48,7 @@ ERRORS = {
 }
 
 PICKER_WARNINGS = {
+    'edition': 'No matching stable AppImage is available. Only compatible pre-releases are shown.',
     'feed': 'The GitHub release feed was unavailable. Some versions may be missing.',
     'offline': 'Some releases could not be refreshed. This list may be incomplete.',
     'limited': 'GitHub is limiting requests. Some versions may be missing. Try again later.',
@@ -319,11 +321,13 @@ class VersionPicker(QWidget):
         if (type(items) is not list or len(items) > 10 or not isinstance(warning, str)
                 or (warning and warning not in PICKER_WARNINGS)):
             raise ValueError
-        self.refresh.setText('Retry' if warning or message.get('code') else 'Refresh')
+        problem = warning or message.get('code')
+        self.refresh.setText('Retry' if problem and problem != 'edition' else 'Refresh')
         self.refresh.setEnabled(True)
         if not items:
             code = message.get('code')
-            self.versions.setPlaceholderText('Could not load versions' if code else 'No versions available')
+            self.versions.setPlaceholderText('Could not load versions' if code and code != 'edition'
+                                             else 'No versions available')
             text = 'There are no other verified versions of this edition in recent releases.'
             if not self.previews:
                 text += ' Enable “Include pre-releases” in Updates to see early builds.'
@@ -602,7 +606,7 @@ class UpdateDialog(QDialog):
         message = ('Checks include pre-releases, which may be less stable.' if enabled
                    else 'Checks use stable releases only.')
         if IS_BETA and not enabled:
-            message = 'Checks now use stable releases only. Use Choose version… to leave this beta now.'
+            message = 'Checks now use stable releases only. Choose version… lists compatible stable builds when available.'
         self.show_status('idle', f'LinkWatch {VERSION}', message)
         self.schedule_next()
 

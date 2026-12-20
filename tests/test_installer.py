@@ -75,6 +75,7 @@ class InstallTests(unittest.TestCase):
                 installer.install('--autostart')
                 root, menu, startup = installer.locations()
                 self.assertTrue((root/'linkwatch-launch').is_file())
+                self.assertIn('exec /usr/bin/python3 -m linkwatch "$@"', (root/'linkwatch-launch').read_text())
                 self.assertTrue((root/'linkwatch/discovery.py').is_file())
                 self.assertTrue((root/'linkwatch/brandcredit.py').is_file())
                 helper_script = root / 'install-traffic-helper.sh'

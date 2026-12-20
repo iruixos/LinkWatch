@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.1.0-beta.7 · December 19, 2026
+
+**Your dashboard stays maximised.** Opening Preferences, returning from the tray and launching LinkWatch again all preserve the main window’s size and state.
+
+- The new **x86_64 AppImage** includes Python, Qt and the tools for signed updates. It supports older x86-64 processors and a wider range of Linux desktops.
+- Existing **x86_64-v3** and **system-qt** installations continue to receive updates for their own edition. Choose version explains when the latest stable release has no matching download.
+- Wi-Fi speed and hardware diagnostics now find more installations of `iw` and `ethtool` when the desktop leaves system tools out of its search path.
+- Hardware diagnostics highlights the counters your driver reports and shows Linux counters if driver statistics are unavailable. USB IDs and bus speeds are separate from the network link rate.
+- Generic USB adapters can show a more specific model from a local database. LinkWatch now recognises more Wi-Fi devices and keeps their existing speed profiles.
+- Automatic selection waits for the first adapter if none were present at launch. A device that reappears under a reused interface name starts with fresh counters.
+- The portable edition includes a prebuilt, optional traffic counter. Installation remains a separate choice.
+
 ## 1.1.0-beta.6 · December 19, 2026
 
 Open **Preferences → Appearance** to try two new themes.

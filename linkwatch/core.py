@@ -24,7 +24,7 @@ from .appearance import ACCENTS, DEFAULT_HIGHLIGHT, THEME_NAMES, valid_highlight
 if TYPE_CHECKING:
     from .neighbors import NeighborSnapshot
 
-VERSION = '1.1.0-beta.6'
+VERSION = '1.1.0-beta.7'
 IS_BETA = '-beta.' in VERSION
 APP = 'iruixos LinkWatch Beta' if IS_BETA else 'iruixos LinkWatch'
 # A separate beta download has its own settings, event database and login
@@ -48,6 +48,13 @@ TRAFFIC_COUNTERS = ('rx_bytes', 'tx_bytes', 'rx_packets', 'tx_packets')
 def xdg(env: str, default: str) -> Path:
     value = os.environ.get(env)
     return Path(value).expanduser() if value and Path(value).is_absolute() else Path.home() / default
+
+
+def diagnostic_env() -> dict[str, str]:
+    """Desktop sessions sometimes leave the distribution's sbin tools off PATH."""
+    paths = [p for p in os.get_exec_path() if os.path.isabs(p)]
+    paths.extend(directory for directory in ('/usr/sbin', '/sbin', '/usr/bin', '/bin') if directory not in paths)
+    return dict(os.environ, LC_ALL='C', PATH=os.pathsep.join(paths))
 
 
 def config_dir() -> Path:
@@ -87,8 +94,25 @@ def list_adapters(root: Path = SYS_NET) -> list[str]:
 
 def valid_iface(name: str) -> bool:
     # Linux interface names are <= 15 bytes and cannot contain a slash or colon.
-    return bool(name and name not in {'.', '..'} and len(name.encode()) <= 15
+    return bool(isinstance(name, str) and name and name not in {'.', '..'}
+                and not re.search(r'[\ud800-\udfff]', name) and len(name.encode()) <= 15
                 and not any(c.isspace() or c in '/:\x00' for c in name))
+
+
+def wireless_device(path: Path, driver: str | None = None) -> bool:
+    if (path / 'wireless').exists() or (path / 'phy80211').exists():
+        return True
+    if 'DEVTYPE=wlan' in (read_text(path / 'uevent') or '').splitlines():
+        return True
+    # A sparse sysfs view may expose only the bound driver. Match Wi-Fi
+    # driver families narrowly, never a vendor, link rate or interface name.
+    if driver is None:
+        link = path / 'device/driver'
+        driver = link.resolve().name if link.exists() else ''
+    return bool(re.fullmatch(
+        r'iwlwifi|iwlegacy|mt(?:76[0-9x]+|79[0-9]+)[eu]|rt2800usb|ath9k_htc|ath1[012]k_pci|'
+        r'rtl8xxxu|rtl8[78][0-9]+[a-z]+|rtw(?:88|89)?_?8[0-9]+[a-z]+|brcmfmac',
+        driver.lower()))
 
 
 @dataclass(frozen=True)
@@ -155,12 +179,16 @@ class Settings:
             raise ValueError('Unknown appearance theme.')
 
     @classmethod
+    def initial(cls) -> 'Settings':
+        adapters = list_adapters()
+        return cls(interface='enp6s0' if 'enp6s0' in adapters or not adapters else adapters[0],
+                   expected_speed=0, notifications=not SIDE_BETA, automatic_updates=not SIDE_BETA)
+
+    @classmethod
     def load(cls, path: Path | None = None) -> 'Settings':
         path = path or config_dir() / 'settings.json'
         if not path.exists():
-            adapters = list_adapters()
-            return cls(interface='enp6s0' if 'enp6s0' in adapters or not adapters else adapters[0],
-                       expected_speed=0, notifications=not SIDE_BETA, automatic_updates=not SIDE_BETA)
+            return cls.initial()
         data = json.loads(path.read_text())
         if not isinstance(data, dict):
             raise ValueError('Settings must be a JSON object.')
@@ -252,6 +280,12 @@ class Snapshot:
     wall: float = field(default_factory=time.time)
     mono: float = field(default_factory=time.monotonic)
     wireless: bool = False
+    ifindex: int | None = None
+
+    def replaced_by(self, other: 'Snapshot') -> bool:
+        """A name can be reused after hotplug, even between two UP samples."""
+        return (self.ifindex is not None and other.ifindex is not None
+                and self.ifindex != other.ifindex)
 
 
 def snapshot(name: str, root: Path = SYS_NET, modules: Path = SYS_MODULE) -> Snapshot:
@@ -260,6 +294,7 @@ def snapshot(name: str, root: Path = SYS_NET, modules: Path = SYS_MODULE) -> Sna
     p = root / name
     if not p.exists():
         return Snapshot(name)
+    index = number(p / 'ifindex')
     flags = number(p / 'flags', 16)
     carrier = number(p / 'carrier')
     state = ('ADMIN DOWN' if flags is not None and not (flags & 1) else
@@ -285,8 +320,11 @@ def snapshot(name: str, root: Path = SYS_NET, modules: Path = SYS_MODULE) -> Sna
         val = number(p / (key if key in CARRIER_COUNTERS else f'statistics/{key}'))
         if val is not None and val >= 0:
             counters[key] = val
-    return Snapshot(name, state, speed, read_text(p / 'duplex') if state == 'UP' else None,
-                    driver, version, pci, number(p / 'mtu'), counters, wireless=(p/'wireless').exists() or (p/'phy80211').exists())
+    result = Snapshot(name, state, speed, read_text(p / 'duplex') if state == 'UP' else None,
+                      driver, version, pci, number(p / 'mtu'), counters,
+                      wireless=wireless_device(p, driver or ''), ifindex=index)
+    # Discard mixed readings if an interface vanished during these file reads.
+    return result if number(p / 'ifindex') == index else Snapshot(name)
 
 
 @dataclass(frozen=True)
@@ -391,7 +429,7 @@ def journal_event(record: dict, iface: str, pci: str | None, current_boot: str, 
 
 def changes(old: Snapshot, new: Snapshot, settings: Settings, boot: str) -> list[Event]:
     """Sampled observations, deliberately not merged into kernel outage counts."""
-    if old.interface != new.interface:
+    if old.interface != new.interface or old.replaced_by(new):
         return []
     events: list[Event] = []
     def add(kind: str, severity: str, message: str) -> None:
@@ -432,7 +470,8 @@ def changes(old: Snapshot, new: Snapshot, settings: Settings, boot: str) -> list
 
 def counter_delta(old: Snapshot | None, new: Snapshot, interval: int) -> tuple[int, int] | None:
     """The graph and Usage must reject exactly the same counter discontinuities."""
-    if old is None or old.interface != new.interface or old.state != 'UP' or new.state != 'UP':
+    if (old is None or old.interface != new.interface or old.state != 'UP' or new.state != 'UP'
+            or old.replaced_by(new)):
         return None
     elapsed = new.mono - old.mono
     wall_elapsed = new.wall - old.wall

@@ -246,11 +246,16 @@ def make_fixture(work, version, edition):
     else:
         content = content.replace('        exit_code = app.exec()', DRIVER + '\n        exit_code = app.exec()')
     gui.write_text(content)
-    subprocess.run([sys.executable, '-B', project / 'packaging/appimage/build.py',
-                    *(['--system-qt'] if edition == 'x86_64-system-qt' else []),
-                    '--runtime', PACKER / 'portable-runtime-x86_64', '--output-dir', work],
-                   check=True, stdout=subprocess.DEVNULL)
     image = work / f'LinkWatch-{version}-{edition}.AppImage'
+    if edition == 'x86_64':
+        subprocess.run([sys.executable, '-B', project / 'packaging/appimage/portable.py'],
+                       cwd=project, check=True, stdout=subprocess.DEVNULL)
+        (project / 'dist' / image.name).rename(image)
+    else:
+        subprocess.run([sys.executable, '-B', project / 'packaging/appimage/build.py',
+                        *(['--system-qt'] if edition == 'x86_64-system-qt' else []),
+                        '--runtime', PACKER / 'portable-runtime-x86_64', '--output-dir', work],
+                       check=True, stdout=subprocess.DEVNULL)
     require(image.is_file(), f'Expected {edition} AppImage')
     return image
 
@@ -429,7 +434,10 @@ def pilot(work, screenshot, edition):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--screenshot', type=Path)
-    parser.add_argument('--bundled', action='store_true', help='Exercise a local v3 bundle on Arch')
+    editions = parser.add_mutually_exclusive_group()
+    editions.add_argument('--bundled', action='store_true', help='Exercise a local v3 bundle on Arch')
+    editions.add_argument('--portable', action='store_true', help='Exercise the portable Debian 12 build')
     args = parser.parse_args()
+    edition = 'x86_64' if args.portable else 'x86_64-v3' if args.bundled else 'x86_64-system-qt'
     with tempfile.TemporaryDirectory(prefix='LinkWatch pilot ') as tmp:
-        pilot(Path(tmp), args.screenshot, 'x86_64-v3' if args.bundled else 'x86_64-system-qt')
+        pilot(Path(tmp), args.screenshot, edition)

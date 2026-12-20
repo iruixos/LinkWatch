@@ -40,10 +40,10 @@ from .updates import EXIT_UPDATE, UpdateDialog, parent_channel
 from .core import (APP, PROFILE, VERSION, Settings, Snapshot, Event, Store, LABELS,
     config_dir, state_dir, boot_id, snapshot, journal_event,
     changes, counter_delta, byte_rates, duration, local_time, export_csv, csv_text, sampled_uptime)
-from .hardware import collect, hardware_changes, Hardware, WATCH, FLOW, PRESSURE, module_alarms
+from .hardware import collect, hardware_changes, Hardware, SUMMARY, module_alarms
 from .neighbors import collect_neighbors
-from .discovery import (discover, inventory_signature, startup_selection, bind_adapter,
-                        needs_review, learn_speed, wireless_rate, adapter_identity)
+from .discovery import (discover, inventory_signature, startup_selection, bind_adapter, choose_interface,
+                        default_routes, needs_review, learn_speed, wireless_rate, adapter_identity)
 
 LOG = logging.getLogger('linkwatch')
 
@@ -366,6 +366,7 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.settings = settings
         self.adapters = adapters if adapters is not None else discover()
+        self.waiting_for_adapter = settings.auto_select and not self.adapters
         self.inventory_at = 0.0
         self.review_announced = False
         self.preferences_open = False
@@ -676,6 +677,8 @@ class MainWindow(QMainWindow):
         self.tick_hardware()
 
     def tick_hardware(self):
+        if self.current.state == 'MISSING':
+            return
         now = time.monotonic()
         if self.hw_future is not None:
             if not self.hw_future.done(): return
@@ -713,19 +716,30 @@ class MainWindow(QMainWindow):
 
     def render_hardware(self):
         hw = self.hardware
+        if self.current.state == 'MISSING':
+            self.hardware_status.setText('Waiting for the monitored adapter…')
+            self.hardware_text.clear()
+            return
         self.hardware_status.setText('  ·  '.join(f'{k}: {v}' for k,v in hw.status.items()) or 'Waiting for hardware sample…')
-        lines = [f'Adapter: {hw.interface}  |  Last result: {local_time(hw.timestamp) if hw.status else "—"}', '', 'DRIVER & PCIe']
+        lines = [f'Adapter: {hw.interface}  |  Last result: {local_time(hw.timestamp) if hw.status else "—"}', '', 'DRIVER & BUS']
         lines.extend(f'{k}: {v}' for k,v in hw.info.items())
-        if not hw.info: lines.append('Not available (ethtool -i / PCI sysfs).')
-        lines.extend(['', 'MODULE / TRANSCEIVER'])
-        lines.extend(f'{k}: {v}' for k,v in hw.module.items())
-        if not hw.module: lines.append('Unavailable or unsupported; optical/DAC sensors vary. No privilege escalation.')
-        lines.extend(['', 'SELECTED HARDWARE COUNTERS (cumulative; deltas logged separately)',
-                      'Link interrupts and flow control are informational, not outage counts.'])
-        for k in ('lsc_int','rx_crc_errors','rx_errors','tx_errors') + WATCH + FLOW + PRESSURE:
-            lines.append(f'{k}: {hw.stats[k]:,}' if k in hw.stats else f'{k}: —')
-        lines.extend(['', 'ALL DRIVER COUNTERS'])
-        lines.extend(f'{k}: {v:,}' for k,v in sorted(hw.stats.items()))
+        if not hw.info:
+            lines.append('Waiting for driver information…' if not hw.status else 'Driver information unavailable.')
+        if not self.current.wireless or hw.module:
+            lines.extend(['', 'MODULE / TRANSCEIVER'])
+            lines.extend(f'{k}: {v}' for k,v in hw.module.items())
+            if not hw.module:
+                lines.append('Optical or cable sensor data unavailable.')
+        selected = [k for k in SUMMARY if k in hw.stats]
+        if selected:
+            lines.extend(['', 'SELECTED HARDWARE COUNTERS', 'These readings do not count as outages.'])
+            lines.extend(f'{k}: {hw.stats[k]:,}' for k in selected)
+        if hw.stats:
+            lines.extend(['', 'ALL DRIVER STATISTICS'])
+            lines.extend(f'{k}: {v:,}' for k,v in sorted(hw.stats.items()))
+        elif hw.status and self.current.interface == hw.interface and self.current.counters:
+            lines.extend(['', 'LINUX INTERFACE COUNTERS', 'Driver statistics unavailable. Showing the latest Linux sample.'])
+            lines.extend(f'{k}: {v:,}' for k, v in sorted(self.current.counters.items()))
         scroll = self.hardware_text.verticalScrollBar()
         pos = scroll.value()
         self.hardware_text.setPlainText('\n'.join(lines))
@@ -915,6 +929,14 @@ class MainWindow(QMainWindow):
             self._tray_color = None
             self.update_status()
 
+    def reset_hardware(self):
+        # Discard outstanding results for a device that has left this slot.
+        self.hw_generation += 1
+        self.hw_next = self.hw_meta_next = 0.0
+        self.hw_previous = None
+        self.hw_status_previous = None
+        self.hardware = Hardware(self.settings.interface)
+
     def start_monitor(self):
         self.activity.set_adapter(self.settings.interface, self.settings.adapter_id)
         self.reset_neighbor_query()
@@ -923,11 +945,7 @@ class MainWindow(QMainWindow):
         self.wifi_generation += 1
         self.wifi_cached = None
         self.wifi_at = 0.0
-        self.hw_generation += 1
-        self.hw_next = self.hw_meta_next = 0.0
-        self.hw_previous = None
-        self.hw_status_previous = None
-        self.hardware = Hardware(self.settings.interface)
+        self.reset_hardware()
         self.outage_revision = -1
         self.uptime_at = 0.0
         self.outage_rows = []
@@ -983,6 +1001,8 @@ class MainWindow(QMainWindow):
                 self.notify(event)
 
     def friendly_name(self):
+        if self.waiting_for_adapter and self.settings.auto_select:
+            return 'Waiting for a network adapter…'
         item = self.adapters.get(self.settings.interface)
         return item.display(self.settings.aliases) if item else f'{self.settings.interface} (not present)'
 
@@ -1042,6 +1062,19 @@ class MainWindow(QMainWindow):
         adapters = discover()
         old_inventory = inventory_signature(self.adapters)
         self.adapters = adapters
+        # Login can run before the first adapter exists. Finish that one
+        # startup selection without sleeping on the UI thread. Later hotplug
+        # events must never move monitoring away from an established device.
+        if self.waiting_for_adapter and adapters and not self.preferences_open:
+            self.waiting_for_adapter = False
+            if self.settings.auto_select:
+                samples = {name: snapshot(name) for name in adapters}
+                name = choose_interface(adapters, {}, samples, self.settings.interface, default_routes())
+                self.persist_settings(bind_adapter(self.settings, name, adapters))
+                self.journal.stop()
+                self._journal_warned = False
+                self.start_monitor()
+                return True
         identity = adapter_identity(self.settings, self.settings.interface, adapters)
         if identity != self.settings.adapter_id:
             self.persist_settings(bind_adapter(self.settings, self.settings.interface, adapters))
@@ -1084,6 +1117,25 @@ class MainWindow(QMainWindow):
         if self.check_inventory():
             return
         new = self.read_current()
+        presence_changed = False
+        if self.previous is not None:
+            replaced = self.previous.replaced_by(new)
+            returned = self.previous.state == 'MISSING' and new.state != 'MISSING'
+            if replaced or returned:
+                # Refresh the identity before learning a speed or attributing
+                # bytes to the previous occupant of a recycled interface name.
+                self.inventory_at = 0.0
+                if self.check_inventory():
+                    return
+                if replaced:
+                    # The same adapter has been re-registered by its driver.
+                    self.journal.stop()
+                    self.start_monitor()
+                    return
+                self.traffic_classifier.start(new.interface)
+            presence_changed = returned or (new.state == 'MISSING' and self.previous.state != 'MISSING')
+            if presence_changed:
+                self.reset_hardware()
         if not self.preferences_open:
             self.learn_current_speed(new)
         if self.previous is not None:
@@ -1107,6 +1159,8 @@ class MainWindow(QMainWindow):
             self.store.prune_samples(time.time())
             self.prune_at = time.monotonic() + 3600
         self.previous = self.current = new
+        if presence_changed:
+            self.render_hardware()
         self.update_status()
 
     def reset_neighbor_query(self):
@@ -1200,8 +1254,12 @@ class MainWindow(QMainWindow):
                    'speed': '#ffd800' if low else '#2eaef7', 'outages': '#1a1f7b', 'downtime': '#1ddcf6'}
         for key, stripe in stripes.items():
             self.metrics[key][0].parentWidget().set_stripe(stripe if self.colors.light else None)
-        self.adapter_info.setText(f'Driver: {s.driver or "unavailable"}  ·  Version: {s.driver_version or "unavailable"}\n'
-                                  f'PCI: {s.pci or "not available"}  ·  MTU: {s.mtu or "—"}  ·  {s.duplex or "—"} duplex')
+        info = self.hardware.info if self.hardware.interface == s.interface else {}
+        driver = s.driver or info.get('driver') or 'unavailable'
+        version = s.driver_version or info.get('version') or 'unavailable'
+        bus = f'USB ID: {info["USB ID"]}' if info.get('USB ID') else f'PCI: {s.pci or "not available"}'
+        self.adapter_info.setText(f'Driver: {driver}  ·  Version: {version}\n'
+                                  f'{bus}  ·  MTU: {s.mtu or "—"}  ·  {s.duplex or "—"} duplex')
         c = s.counters
         fmt = lambda k: f'{c[k]:,}' if k in c else '—'
         self.counter_info.setText(f'Carrier down count: {fmt("carrier_down_count")}  ·  CRC: {fmt("rx_crc_errors")}\n'
@@ -1350,6 +1408,8 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, APP, f'Could not save preferences: {exc}')
             return
         self.activity.configure(new, clear_usage)
+        if not new.auto_select or new.interface in self.adapters:
+            self.waiting_for_adapter = False
         if new != self.settings:
             old = self.settings
             self.settings = new
@@ -1385,7 +1445,12 @@ class MainWindow(QMainWindow):
             self.show_window()
 
     def show_window(self):
-        self.showNormal()
+        # Preferences and repeat launches also use this path. Unminimize
+        # without clearing the user's maximized or full-screen state.
+        if self.isMinimized():
+            self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)
+        if not self.isVisible():
+            self.show()
         self.raise_()
         self.activateWindow()
         self.refresh()
@@ -1507,9 +1572,9 @@ def main() -> int:
             LOG.warning('Could not create local activation socket: %s', server.errorString())
         try:
             settings = Settings.load()
-        except (ValueError, TypeError) as exc:
+        except (ValueError, TypeError, RecursionError) as exc:
             QMessageBox.warning(None, APP, f'Invalid settings; using defaults for this session.\n{exc}')
-            settings = Settings(expected_speed=0)
+            settings = Settings.initial()
             invalid_path = config_dir() / 'settings.json'
             if invalid_path.exists():
                 backup = invalid_path.with_name(f'settings.invalid-{time.time_ns()}.json')

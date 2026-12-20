@@ -79,6 +79,45 @@ class DashboardTests(unittest.TestCase):
             QTest.keyClick(self.window.prefs, Qt.Key.Key_Q, Qt.KeyboardModifier.ControlModifier)
             quit_application.assert_called_once_with()
 
+    def test_preferences_keep_the_dashboard_maximized(self):
+        w = self.window
+        w.showMaximized()
+        self.qt.processEvents()
+        self.assertTrue(w.isMaximized())
+        size = w.size()
+        opened = []
+
+        def cancel(dialog):
+            opened.append((w.isMaximized(), w.size()))
+            return QDialog.DialogCode.Rejected
+
+        with (patch.object(app, 'discover', return_value=self.adapters),
+              patch.object(w, 'tick_hardware'), patch.object(app.SettingsDialog, 'exec', cancel)):
+            w.prefs.click()
+            self.assertEqual(opened, [(True, size)])
+            self.assertTrue(w.isMaximized())
+            self.assertEqual(w.size(), size)
+
+    def test_activation_restores_the_previous_dashboard_state(self):
+        w = self.window
+        w.showMaximized()
+        self.qt.processEvents()
+        w.hide()
+        w.tray_clicked(app.QSystemTrayIcon.ActivationReason.Trigger)
+        self.assertTrue(w.isVisible())
+        self.assertTrue(w.isMaximized())
+
+        w.showMinimized()
+        w.show_window()
+        self.assertFalse(w.isMinimized())
+        self.assertTrue(w.isMaximized())
+
+        w.showNormal()
+        w.showMinimized()
+        w.show_window()
+        self.assertFalse(w.isMinimized())
+        self.assertFalse(w.isMaximized())
+
     def test_startup_modes_and_explicit_minimized_override(self):
         w = self.window
         with patch.object(app.QSystemTrayIcon, 'isSystemTrayAvailable', return_value=True):
@@ -361,6 +400,20 @@ class DashboardTests(unittest.TestCase):
             send.assert_called_with(type='select', id=beta['id'])
             dialog.receive(dict(beta, type='ready', selected=True))
             self.assertEqual(dialog.state, 'ready')
+
+    def test_no_matching_stable_copy_never_offers_a_downgrade(self):
+        dialog = self.start_updates()
+        dialog.present()
+        picker = dialog.picker
+        with patch.object(dialog, 'send') as send:
+            dialog.choose_version.click()
+            dialog.receive(dict(type='versions', code='edition'))
+            self.assertEqual(picker.refresh.text(), 'Refresh')
+            self.assertIn('stable', picker.detail.text())
+            self.assertIn('separately', picker.detail.text())
+            self.assertFalse(picker.prepare.isEnabled() or picker.versions.isEnabled())
+            picker.prepare.click()
+            send.assert_called_once_with(type='versions', include_prereleases=False, refresh=False)
 
     def test_picker_cancel_and_stale_list_preserve_ready_update(self):
         dialog = self.start_updates()

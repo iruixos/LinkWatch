@@ -1,17 +1,25 @@
-# Verifying LinkWatch 1.1.0-beta.6
+# Verifying LinkWatch 1.1.0-beta.7
 
 ## Automated checks
 
 From an extracted release or repository checkout, run the tests with Python and PySide6 installed. The native traffic-counter tests also use a C compiler.
 
 ```sh
-QT_QPA_PLATFORM=offscreen /usr/bin/python -m unittest discover -s tests -v
-/usr/bin/python -m linkwatch --version
-/usr/bin/python build_release.py
+QT_QPA_PLATFORM=offscreen /usr/bin/python3 -m unittest discover -s tests -v
+/usr/bin/python3 -m linkwatch --version
+/usr/bin/python3 build_release.py
 (cd dist && sha256sum -c SHA256SUMS)
 ```
 
-The version command should print `1.1.0-beta.6`. The suite exercises the Qt dashboard, adapter discovery, journal parsing, outage timing, SQLite storage, CSV export, installer and traffic counters. LLDP fixtures include multiple neighbors, escaped fields, a port move, repeated observations and missing discovery data.
+The version command should print `1.1.0-beta.7`. The suite exercises the Qt dashboard, adapter discovery, journal parsing, outage timing, SQLite storage, CSV export, installer and traffic counters. LLDP fixtures include multiple neighbors, escaped fields, a port move, repeated observations and missing discovery data.
+
+## Window state and adapters
+
+- On Wayland and X11, maximise the dashboard. Open **Preferences**, preview a theme, cancel and repeat with Save. Check that maximised state and dimensions survive a tray activation and a second launch. Repeat with a manually sized window and full screen, including 110% and 135% scaling.
+- Check startup with no adapters, a late dock and a pinned interface. Reusing a name with a different Linux interface index must reset traffic and hardware baselines before the next sample. Confirm that a returned adapter keeps its alias and speed profile.
+- Run `python3 -B -m unittest discover -s tests -p test_vendor_devices.py -v` for synthetic PCI, USB, Wi-Fi and Ethernet cases. Include missing tools, read restrictions, generic firmware names, renamed devices and missing counters. Keep simulated tests separate from physical hardware observations.
+- On a real adapter, compare **Hardware diagnostics** with readable Linux counters and any optional driver statistics. Check the Wi-Fi TX bitrate separately from a USB bus speed. A missing value must remain unavailable.
+- On each desktop target in [Linux compatibility](README.md#linux-compatibility), try a user-owned portable AppImage with FUSE and with `--appimage-extract-and-run`. Check the window, single-instance activation, Events, Usage, exit and the update lock. Test a missing journal and a network-disconnected check. Use disposable installations for the optional helper. Confirm the extracted binary starts without execute permission and a changed copy fails verification before replacing an installed helper.
 
 ## Check updater connections
 
@@ -65,19 +73,21 @@ python3 -B tests/upgrade_pilot.py
 python3 -B tests/upgrade_pilot.py --bundled
 ```
 
+For the portable edition, use the [Debian builder](.github/workflows/appimage.yml) with its pinned environment and a regular user. Run `/tmp/build-env/bin/python -B tests/upgrade_pilot.py --portable`. This builds the same scenarios with the frozen updater, bundled OpenSSL and a separate GUI. The simulated portable stable builds exercise transitions that will become available once a matching stable release is published.
+
 The [pilot](tests/upgrade_pilot.py) builds five disposable AppImages with a temporary key. It uses the real signer, Qt event loop, progress and restart controls, file exchange and startup acknowledgement. Its HTTPS connection is replaced **only in the temporary builds** with local responses that exercise redirects and asset requests. All profiles and login entries are temporary. It runs with `--appimage-extract-and-run` and offscreen Qt.
 
 The simulated GitHub tag is independent of the signed label. Both the app and `sign_updates.py verify --github` must find a stable release under a different tag. Removing its AppImage must produce a specific error and leave the running file intact. Automatic stable checks must skip Atom.
 
-With **Include pre-releases** on, the beta pilot follows the Atom entry for `beta-1.1.0-6` to a signed `1.1.0-beta.6` build. Check that the app retains the existing profile at the original path. Turning off the option must avoid a downgrade. The pilot tests a manual stable replacement and an explicit return through the version picker. It interrupts the feed while browsing, checks the warning and **Retry** action, then restores the feed before choosing stable. It checks that the signed previous AppImage is reused, the regular profile remains intact and the next check stays on stable. After opting in again, the matching final release must replace the candidate, turn off pre-releases and check only stable releases on the following launch. The unit tests also cover malformed XML, unsafe links, modified signatures, numeric version ordering and clearing a pending early build when the user opts out.
+With **Include pre-releases** on, the beta pilot follows the Atom entry for `beta-1.1.0-7` to a signed `1.1.0-beta.7` build. Check that the app retains the existing profile at the original path. Turning off the option must avoid a downgrade. The pilot tests a manual stable replacement and an explicit return through the version picker. It interrupts the feed while browsing, checks the warning and **Retry** action, then restores the feed before choosing stable. It checks that the signed previous AppImage is reused, the regular profile remains intact and the next check stays on stable. After opting in again, the matching final release must replace the candidate, turn off pre-releases and check only stable releases on the following launch. The unit tests also cover malformed XML, unsafe links, modified signatures, numeric version ordering and clearing a pending early build when the user opts out.
 
 The pilot disconnects its local transport, checks for a silent one-minute retry and restores the connection before advancing the timer. It checks the target version in the footer at 0% and 100%, the local publication date in the picker and the absence of date lookups on ordinary checks. The final stable upgrade skips the preview feed.
 
 The pilot checks silent background downloads, a modal restart prompt, opt-out, deferred installation, reuse of the staged file, one startup request pair, version detection, same-path relaunch, settings, SQLite history and the login entry. For each successful restart, it checks that the confirmation shows only the matching changelog entry. Its final signed build passes the version probe and then exits before GUI readiness. Confirm that the previous image restarts, displays the recovery dialog and skips the failed download on the next check.
 
-To test Beta 5 → Beta 6, repeat the opt-in check on a disposable Beta 5 AppImage. Confirm `beta-1.1.0-6` is offered and both editions keep their own runtime. To test 1.0.10 → 1.1.0-beta.6, use a disposable writable 1.0.10 AppImage. Confirm **Include pre-releases** off offers only stable versions. Turn it on and confirm **Pre-release 1.1.0-beta.6** before **Restart & install**. Check the release notes, close the confirmation, quit and relaunch at the same path. The regular profile should remain in use. Separately launch a freshly downloaded beta at a different path and confirm an independent instance, login option, settings and event database. The standalone source installer must also leave a regular installation alone.
+To test Beta 6 → Beta 7, repeat the opt-in check on a disposable Beta 6 AppImage. Confirm `beta-1.1.0-7` is offered and both editions keep their own runtime. To test 1.0.10 → 1.1.0-beta.7, use a disposable writable 1.0.10 AppImage. Confirm **Include pre-releases** off offers only stable versions. Turn it on and confirm **Pre-release 1.1.0-beta.7** before **Restart & install**. Check the release notes, close the confirmation, quit and relaunch at the same path. The regular profile should remain in use. Separately launch a freshly downloaded beta at a different path and confirm an independent instance, login option, settings and event database. The standalone source installer must also leave a regular installation alone.
 
-In the beta, open **Choose version…**. Check **Back** and Escape, preview filtering, expired metadata, missing editions, changing Latest after selection, a damaged local copy and a failed settings save. No download should occur when browsing. Confirm the current and target versions before choosing **Restart & downgrade**. Reopen 1.0.10 at the same path, check the event count and confirm **Include pre-releases** is off. In all themes, test the error buttons and verify no action is clipped at 850 × 680.
+On the portable beta, verify that 1.0.10 offers no cross-edition download. On the system Qt and v3 betas, open **Choose version…**. Check **Back** and Escape, preview filtering, expired metadata, missing editions, changing Latest after selection, a damaged local copy and a failed settings save. No download should occur when browsing. Confirm the current and target versions before choosing **Restart & downgrade**. Reopen 1.0.10 at the same path, check the event count and confirm **Include pre-releases** is off. In all themes, test the error buttons and verify no action is clipped at 850 × 680.
 
 With both channels available, check the shield and layers icons, non-selectable headings and local date tooltips. Check the light Aero dropdown as well as the dark themes. With the date API unavailable, the verified builds should still be selectable. Click the footer during a download and hide the modal again. Neither the dashboard scroll position nor the download should change.
 

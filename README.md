@@ -21,38 +21,44 @@
 
 LinkWatch is a Linux desktop monitor for investigating intermittent network links. It shows carrier state, negotiated speed, the connected switch and port when advertised, and a history of link losses and recoveries. Use it to answer questions such as *When did Ethernet go down?*, *How long did recovery take?* and *Which switch port did the adapter see afterward?*
 
-**1.1.0 Beta 6** adds two [themes](#header-themes). Try the light Skyline dashboard or choose a custom highlight for The Developer. [Release notes](RELEASE_NOTES.md)
+**1.1.0 Beta 7** keeps the dashboard maximised when you open Preferences, handles more Wi-Fi and USB adapters, and adds a portable build for a wider range of Linux desktops. [Release notes](RELEASE_NOTES.md)
 
 ## Run the AppImage
 
-Keep the beta at a separate path to run it alongside stable. The two beta editions share a beta profile, so quit the running beta before switching editions. Download the chosen file and its matching `.AppImage.sha256` from the release. [GitHub releases](https://github.com/iruixos/LinkWatch/releases)
-
-### System Qt edition for CachyOS and Arch
-
-`LinkWatch-1.1.0-beta.6-x86_64-system-qt.AppImage` uses your system’s `/usr/bin/python3` (Python 3.10+) and PySide6 6.4+ with Qt SVG. This is the option for x86-64-v3 laptops and other x86-64 machines whose distribution supplies the desktop runtime. On CachyOS or Arch, install the dependencies once. If the source installation already runs on this machine, you have them.
+For most Linux desktops, download **LinkWatch-1.1.0-beta.7-x86_64.AppImage** and its matching `.sha256` from [Beta 7](https://github.com/iruixos/LinkWatch/releases/tag/beta-1.1.0-7). This edition includes Python, Qt 6.8.3 and the tools for signed updates. Save it in a folder you own, separately from stable, and run it as your desktop user.
 
 ```sh
-sudo pacman -S --needed python pyside6 qt6-svg openssl
-sha256sum -c LinkWatch-1.1.0-beta.6-x86_64-system-qt.AppImage.sha256
-chmod +x LinkWatch-1.1.0-beta.6-x86_64-system-qt.AppImage
-./LinkWatch-1.1.0-beta.6-x86_64-system-qt.AppImage
+sha256sum -c LinkWatch-1.1.0-beta.7-x86_64.AppImage.sha256
+chmod +x LinkWatch-1.1.0-beta.7-x86_64.AppImage
+./LinkWatch-1.1.0-beta.7-x86_64.AppImage
 ```
 
-Run the AppImage as your desktop user. For application-menu integration, open the system Qt file in Gear Lever. For an existing Gear Lever installation, use its option to replace the previous AppImage.
+Run one beta edition at a time. Separate beta downloads share a beta profile. For a login shortcut, open **Preferences → Startup**. If you integrate a copy with Gear Lever, replace an existing entry only when you intend to update that installation.
 
-### Bundled edition for x86-64-v3
+### Linux compatibility
 
-`LinkWatch-1.1.0-beta.6-x86_64-v3.AppImage` bundles Python, PySide6 and Qt. It requires an **x86-64-v3 CPU and glibc 2.44 or later**. Run `getconf GNU_LIBC_VERSION` to check glibc. In the output of `/lib64/ld-linux-x86-64.so.2 --help`, look for `x86-64-v3 (supported, searched)`. A bare `x86-64-v3` line indicates that this CPU cannot run the bundled edition.
+The portable **x86_64** edition targets 64-bit Intel and AMD desktops with glibc 2.36 or newer, Fontconfig, standard C++ and OpenGL/EGL libraries, and an X11 or Wayland session. It does not require AVX. If FUSE is unavailable, append `--appimage-extract-and-run`. Use `--version` to print the build number or `--minimized` to start in the tray when available.
 
-```sh
-sha256sum -c LinkWatch-1.1.0-beta.6-x86_64-v3.AppImage.sha256
-chmod +x LinkWatch-1.1.0-beta.6-x86_64-v3.AppImage
-./LinkWatch-1.1.0-beta.6-x86_64-v3.AppImage
-```
+| Desktop target | Compatibility checks |
+| --- | --- |
+| Debian 13 and Ubuntu 24.04, 26.04 and 26.10 | Distribution libraries and kernels in isolated tests |
+| Fedora 44 and 45 | Distribution libraries, kernels and FUSE support |
+| Arch Linux and CachyOS | Rolling libraries, virtual displays and local desktop tests |
+| [Linux Mint 22.3](https://linuxmint.com/download_all.php) | Ubuntu 24.04 base with Mint release files and separate Cinnamon Muffin window tests |
+| [Bazzite 45 Desktop Mode](https://docs.bazzite.gg/Installing_and_Managing_Software/AppImage/) | Fedora 45 base with a separate Btrfs `/var/home` and a redirected `/usr/local` |
 
-For either edition, append `--version` to print the version or `--minimized` to start in the tray. If FUSE mounting is unavailable, append `--appimage-extract-and-run` to the launch command. Before removing an AppImage, turn off login startup in Preferences, quit LinkWatch and remove the file or its Gear Lever entry.
+The Mint and Bazzite checks model their desktop environments using the listed components. Full installations, GPU drivers, tray support and permissions can vary. There is no separate download per distribution.
 
-Both editions use the host’s `journalctl` for kernel logs, `nmcli` for switch discovery, `ethtool` for hardware diagnostics, and `iw` for Wi-Fi bitrate. For the optional Local and Internet graphs, the AppImage can extract its own helper. [Traffic setup](#traffic-and-preferences)
+### Existing editions
+
+LinkWatch updates within the installed edition. The two earlier editions remain available.
+
+| Filename suffix | Requirements |
+| --- | --- |
+| `-x86_64-system-qt.AppImage` | System `/usr/bin/python3` 3.10+ and PySide6 6.4+ with Qt Widgets, Network and SVG. On Arch and CachyOS, install `python pyside6 qt6-svg openssl`. |
+| `-x86_64-v3.AppImage` | Bundled Python and Qt for x86-64-v3 CPUs and glibc 2.44+. Check `getconf GNU_LIBC_VERSION` and look for `x86-64-v3 (supported, searched)` in `/lib64/ld-linux-x86-64.so.2 --help`. |
+
+All editions can use the host’s `journalctl`, `nmcli`, `ethtool` and `iw` when available. The [optional traffic helper](#traffic-and-preferences) adds Local and Internet breakdowns. Before removing a copy, disable its login startup in Preferences and quit LinkWatch.
 
 ## AppImage updates
 
@@ -68,11 +74,13 @@ If you still run 1.0.5 or earlier, download a new AppImage manually. Earlier upd
 
 For an AppImage upgraded in place, click the **version number** at the bottom of LinkWatch or select **Updates…** in the tray.
 
-1. Click **Choose version…**. The first choice is the latest stable release if it differs from your installed version. Enable **Include pre-releases** before opening the list to see preview builds too.
+1. Click **Choose version…**. The latest stable release appears first if it includes your edition and differs from your installed version. Enable **Include pre-releases** before opening the list to see preview builds too.
 2. Select a version for the installed edition. Choose **Prepare downgrade** for an older build or **Prepare update** for a newer one. LinkWatch checks the release again and verifies the saved AppImage or downloads a fresh copy.
 3. Check the source and destination versions. **Later** keeps your running version. **Restart & downgrade** or **Restart & install** approves the switch. Installing a stable build from the picker turns off pre-releases for this profile. Older builds may lack fixes and may forget settings introduced later.
 
-Returning from **1.1.0-beta.6** to **1.0.10** preserves the regular profile, login path and event history. Skyline and The Developer open as Dark in older versions. Saving preferences there can forget the newer theme and highlight. The older release has its original Updates window. Enable **Include pre-releases** there if you want to try the beta again. Automatic checks may offer a newer stable build, and always ask before restarting. To stay on a particular older build without further offers, disable automatic checks.
+**The portable x86_64 edition starts with Beta 7.** Stable 1.0.10 has no matching portable build. To leave the beta, quit and open a separate compatible stable copy if you have one. In-app switches between editions are unavailable.
+
+For the system Qt and v3 editions, returning from **1.1.0-beta.7** to **1.0.10** preserves the regular profile, login path and event history. Skyline and The Developer open as Dark in older versions. Saving preferences there can forget the newer theme and highlight. The older release has its original Updates window. Enable **Include pre-releases** there if you want to try the beta again. Automatic checks may offer a newer stable build, and always ask before restarting. To stay on a particular older build without further offers, disable automatic checks.
 
 For a **separate beta**, quit it and open your usual stable copy. Switching that separate AppImage to stable replaces only its executable and opens the regular profile. Close any running stable copy first. The beta profile stays separate.
 
@@ -109,26 +117,26 @@ After a successful restart, **LinkWatch updated** shows the installed version an
 
 Disable automatic checks if a separate manager handles updates for this copy.
 
-Automatic updates require a user-owned, executable AppImage in a writable folder you own, host Python 3.10+ at `/usr/bin/python3`, OpenSSL 3+ at `/usr/bin/openssl` and a filesystem supporting atomic file exchange. Use a local folder without group or public write access. LinkWatch keeps the download or previous image and update state in a private `.linkwatch-update-…` folder beside the AppImage. It never requests administrator access or replaces the optional traffic helper. Source installations and ineligible copies offer **Open releases** for manual upgrades.
+Automatic updates require an executable AppImage and a writable folder that you own, plus a filesystem supporting atomic file exchange. The portable edition includes the updater runtime. The system Qt and v3 editions also require host Python 3.10+ at `/usr/bin/python3` and OpenSSL 3+ at `/usr/bin/openssl`. Use a local folder without group or public write access. LinkWatch keeps the download or previous image and update state in a private `.linkwatch-update-…` folder beside the AppImage. It never requests administrator access or replaces the optional traffic helper. Source installations and ineligible copies offer **Open releases** for manual upgrades.
 
 LinkWatch requests the manifest and signature together. Opting into pre-releases allows checking up to five recent Atom entries, three at a time. Connections can be reused for that check and the chosen download. Only **Choose version…** requests publication dates from the public GitHub API. GitHub and its asset servers receive normal HTTPS request information, including your IP address. LinkWatch sends no adapter details, traffic samples, preferences or event history. Offline checks leave monitoring running. Open the updates dialog to see the latest result.
 
-## Install from source on CachyOS or Arch Linux
+## Install from source
 
-You need Bash, Python 3 and PySide6 (Qt 6). The supplied installer uses `/usr/bin/python`. The following command installs the desktop dependencies and the tool used here to extract the release.
+The supplied installer needs Bash, `/usr/bin/python3` 3.10+ and PySide6 6.4+ with Qt Widgets, Network and SVG. On Arch or CachyOS, install the following packages.
 
 ```sh
-sudo pacman -S --needed python pyside6 unzip
+sudo pacman -S --needed python pyside6 qt6-svg unzip
 ```
 
-Download **Source code (zip)** from the [Beta 6 release](https://github.com/iruixos/LinkWatch/releases/tag/beta-1.1.0-6), extract the archive and run `./install.sh` inside the extracted folder as your regular desktop user. The repository root contains the full source.
+Download **Source code (zip)** from the [Beta 7 release](https://github.com/iruixos/LinkWatch/releases/tag/beta-1.1.0-7), extract the archive and run `./install.sh` inside the extracted folder as your regular desktop user. The repository root contains the full source.
 
 If you have the separate maintainer archive and its matching `SHA256SUMS`, you can use these commands. The checksum applies only to that archive. GitHub generates its own source archives with different filenames and bytes.
 
 ```sh
 sha256sum -c SHA256SUMS
-unzip iruixos-linkwatch-1.1.0-beta.6.zip
-cd iruixos-linkwatch-1.1.0-beta.6
+unzip iruixos-linkwatch-1.1.0-beta.7.zip
+cd iruixos-linkwatch-1.1.0-beta.7
 ./install.sh
 ```
 
@@ -140,7 +148,7 @@ Open **iruixos LinkWatch Beta** from the application menu. The installer also pr
 ~/.local/share/iruixos-linkwatch-beta/linkwatch-launch
 ```
 
-To try LinkWatch directly from the extracted source, run `/usr/bin/python -m linkwatch`. Both launch methods accept `--minimized` and `--version`.
+To try LinkWatch directly from the extracted source, run `/usr/bin/python3 -m linkwatch`. Both launch methods accept `--minimized` and `--version`.
 
 ### Optional integrations
 
@@ -148,11 +156,19 @@ To try LinkWatch directly from the extracted source, run `/usr/bin/python -m lin
 | --- | --- |
 | Kernel outage history | A systemd kernel journal readable by your user and the `journalctl` command |
 | Switch and port discovery | NetworkManager, `nmcli`, receive-side LLDP on the selected wired connection, and a peer that advertises LLDP |
-| Ethernet hardware diagnostics | `ethtool` and driver support for the requested counters or module information |
+| Hardware diagnostics | `ethtool` and driver support for the requested counters or module information |
 | Wi-Fi link rate | `iw` and a driver that reports the TX bitrate |
 | Local and Internet traffic breakdown | Optional native counter helper, described below |
 
 On Arch-based systems, `ethtool` and `iw` can be installed with `sudo pacman -S --needed ethtool iw`. The `networkmanager` package provides `nmcli`. LinkWatch also works with basic Linux interface telemetry when NetworkManager is unavailable.
+
+### Ethernet, Wi-Fi and USB adapters
+
+LinkWatch uses the interfaces your Linux kernel exposes. Linux reports [standard interface statistics and optional driver statistics](https://docs.kernel.org/networking/statistics.html) separately. A missing driver counter stays unavailable. If driver statistics cannot be read, **Hardware diagnostics** shows the available Linux counters. A Wi-Fi retry, a dropped packet or a sampled carrier change never adds a kernel outage.
+
+LinkWatch checks the kernel’s wireless markers, local device information and known driver names. It can use a local USB database to refine a generic product description. A USB bus speed describes the connection to the computer. The dashboard’s **Negotiated speed** comes from the network link or Wi-Fi TX bitrate. An alias and speed settings follow the saved adapter identity. Moving an adapter to another port or replacing it can require a new review.
+
+Beta 7 was checked locally on Intel Wi-Fi and Realtek Ethernet. Automated tests simulate MediaTek, TP-Link, D-Link, NETGEAR, ASUS and other configurations. Different revisions of the same retail model may expose different information. LinkWatch does not install drivers or query an online hardware database.
 
 ## First use
 
@@ -162,7 +178,7 @@ On Arch-based systems, `ethtool` and `iw` can be installed with `sudo pacman -S 
 4. Open **Outages & stability** to select an outage and inspect its duration and nearby observations. Use **Hardware diagnostics** for driver statistics, PCIe details and available SFP readings.
 5. Close the dashboard to keep monitoring in the tray when the desktop provides one. To end the session, press **Ctrl+Q** in the dashboard or choose **Quit monitoring** in the tray menu. If no system tray is available, LinkWatch opens the dashboard even when launched minimized.
 
-Startup adapter selection samples existing traffic, preferring connected physical adapters. LinkWatch keeps the selected adapter throughout a session, including a disconnect. Each adapter can have a friendly name and speed profile. Wi-Fi’s automatic reference follows different rules from wired minimum-speed warnings because radio rates vary.
+Startup adapter selection samples existing traffic, preferring connected physical adapters. If automatic selection starts before any adapter exists, it waits for the first available adapter. Once selected, the adapter stays selected throughout the session, including a disconnect. Each adapter can have a friendly name and speed profile. Wi-Fi’s automatic reference follows different rules from wired minimum-speed warnings because radio rates vary.
 
 ## Network activity
 
@@ -276,7 +292,7 @@ A profile using `default` inherits NetworkManager’s configuration. If receptio
 | --- | --- |
 | **Events** | Search and filter retained records by boot, source and severity. Select a record for its message. **Export CSV** includes every matching event, even when only the newest 500 rows are visible. Timestamps include local offsets and UTC. |
 | **Outages & stability** | Match kernel down/up records for the same interface and boot. Completed downtime uses paired intervals. Select the date range to export an outage CSV, inspect samples around a loss, or compare recorded losses over time. |
-| **Hardware diagnostics** | Read driver and firmware information, PCIe link details and counters such as CRC errors. Module temperature, voltage, optical readings and alarm flags depend on what the installed module and driver expose. **Refresh hardware** requests another reading. |
+| **Hardware diagnostics** | Read driver and firmware information, available USB or PCIe details and counters such as CRC errors. Module temperature, voltage, optical readings and alarm flags depend on what the installed module and driver expose. **Refresh hardware** requests another reading. |
 | **Export diagnostic report** | Save a JSON snapshot for troubleshooting. Review it before sharing, as it can contain interface identifiers, peer information and raw messages. |
 
 A single physical outage can produce a kernel message, a sampled carrier change and several hardware interrupts. The outage counter follows the kernel’s link-down records. Kernel durations use boot-relative clocks when available. Sampled uptime is a separate estimate limited to covered intervals. For an intermittent fault, start with a kernel down/up pair, then compare its timestamps with the peer switch log. A cumulative error counter on its own cannot date a fault.
@@ -293,7 +309,7 @@ If your distribution restricts journal access, the system administrator can gran
 
 **All traffic** shows receive and transmit rates from Linux adapter byte counters. Choose the combined graph or separate tabs in **Preferences → Appearance → Live traffic view**. **Local only** and **Internet only** require a one-time helper installation per computer. If the graph shows dashes, read the status below it. When setup is needed, choose **Helper setup** for a command that matches your copy of LinkWatch.
 
-The helper installer needs a C compiler and `setcap`. On CachyOS or Arch you can install these with `sudo pacman -S --needed gcc libcap`.
+The portable AppImage includes a prebuilt counter. Its installer checks the extracted binary before enabling it. All helper installs need `setcap` and a filesystem that supports file capabilities. Source, system Qt and v3 installs also need a C compiler and Linux headers. On Arch or CachyOS you can install the build tools with `sudo pacman -S --needed gcc linux-api-headers libcap`.
 
 **Source install.** From the extracted source or repository root, run the following as your desktop user. Only the helper installation requests sudo.
 
@@ -301,15 +317,15 @@ The helper installer needs a C compiler and `setcap`. On CachyOS or Arch you can
 ./install.sh --with-traffic-helper
 ```
 
-**AppImage install.** An existing helper works across upgrades. For a first installation, extract the two setup files and their license to a new directory. Use the path to your AppImage, including its Gear Lever filename if you integrated it.
+**AppImage install.** An existing helper works across upgrades. For a first installation, extract the helper files and their license to a new directory. Use the path to your AppImage, including its Gear Lever filename if you integrated it.
 
 ```sh
-./LinkWatch-1.1.0-beta.6-x86_64-system-qt.AppImage --appimage-extract-and-run --extract-traffic-helper ./LinkWatch-helper && sudo ./LinkWatch-helper/install-traffic-helper.sh
+./LinkWatch-1.1.0-beta.7-x86_64.AppImage --appimage-extract-and-run --extract-traffic-helper ./LinkWatch-helper && sudo ./LinkWatch-helper/install-traffic-helper.sh
 ```
 
 LinkWatch retries automatically and starts drawing the split graphs after a complete sampling interval. Earlier gaps stay blank.
 
-The installer builds a small Linux counter with `CAP_NET_RAW` at `/usr/local/libexec/iruixos-linkwatch/traffic-counter`. The helper reads bounded network headers and returns aggregate byte counts for the monitored adapter. Classified rates are shown live. It creates no packet capture. The desktop application stays unprivileged.
+The installer places a small Linux counter with `CAP_NET_RAW` at `/usr/local/libexec/iruixos-linkwatch/traffic-counter`. The helper reads bounded network headers and returns aggregate byte counts for the monitored adapter. Classified rates are shown live. It creates no packet capture. The desktop application stays unprivileged.
 
 **Local only** includes on-link subnets and private, shared, link-local, multicast and broadcast addresses. **Internet only** covers the remaining IPv4 and IPv6 traffic. A VPN on a physical adapter is classified by the visible tunnel endpoint. The All traffic total can differ from the sum of the classified IP traffic because it also includes link-layer traffic.
 
@@ -339,24 +355,24 @@ sudo ./install-traffic-helper.sh --remove
 From the repository root, run the Qt tests in offscreen mode and build the distributable archive.
 
 ```sh
-QT_QPA_PLATFORM=offscreen /usr/bin/python -m unittest discover -s tests -v
-/usr/bin/python build_release.py
+QT_QPA_PLATFORM=offscreen /usr/bin/python3 -m unittest discover -s tests -v
+/usr/bin/python3 build_release.py
 ```
 
-The build writes `dist/iruixos-linkwatch-1.1.0-beta.6.zip` and `dist/SHA256SUMS`. The repository root contains the official source. Archived development builds and generated release artifacts are excluded from the release payload. [Verification guide](TESTING.md) · [Release notes](RELEASE_NOTES.md) · [Sign and publish an AppImage update](UPDATES.md)
+The build writes `dist/iruixos-linkwatch-1.1.0-beta.7.zip` and `dist/SHA256SUMS`. The repository root contains the official source. Archived development builds and generated release artifacts are excluded from the release payload. [Verification guide](TESTING.md) · [Release notes](RELEASE_NOTES.md) · [Sign and publish an AppImage update](UPDATES.md)
 
 Build AppImages using Python 3.11+ and OpenSSL 3+. Each image includes the public verification key. Run `--update-info` on the finished AppImage to inspect its edition, version, revision and key fingerprint.
 
-The bundled AppImage builder uses Arch or CachyOS packages for Python, PySide6, Qt SVG and the Qt Wayland plugins. It also uses `pacman`, GNU binutils, `qmake6` from `qt6-base` and `mksquashfs` from `squashfs-tools`. This beta uses the x86-64 Type 2 AppImage runtime at revision `fedfad5` with SHA-256 `617aa77314d57c8b8e4fae9c3f0b35af7b30d5529cb69e98f64f92510ed98a46`. Supply the runtime file to the packager, which builds the executable and its matching SHA-256 file in `dist/` as your desktop user. [Upstream Type 2 runtimes](https://github.com/AppImage/type2-runtime/releases)
+The v3 AppImage builder uses Arch or CachyOS packages for Python, PySide6, Qt SVG and the Qt Wayland plugins. It also uses `pacman`, GNU binutils, `qmake6` from `qt6-base` and `mksquashfs` from `squashfs-tools`. This beta uses the x86-64 Type 2 AppImage runtime at revision `fedfad5` with SHA-256 `617aa77314d57c8b8e4fae9c3f0b35af7b30d5529cb69e98f64f92510ed98a46`. Supply the runtime file to the packager, which builds the executable and its matching SHA-256 file in `dist/` as your desktop user. [Upstream Type 2 runtimes](https://github.com/AppImage/type2-runtime/releases)
 
 ```sh
-/usr/bin/python packaging/appimage/build.py --runtime /path/to/runtime-x86_64
+/usr/bin/python3 packaging/appimage/build.py --runtime /path/to/runtime-x86_64
 ```
 
 To build the system Qt edition from the same runtime, add `--system-qt`. The application loads its desktop libraries from the target machine.
 
 ```sh
-/usr/bin/python packaging/appimage/build.py --system-qt --runtime /path/to/runtime-x86_64
+/usr/bin/python3 packaging/appimage/build.py --system-qt --runtime /path/to/runtime-x86_64
 ```
 
-For a self-contained build on standard x86-64 Linux, run **Build portable x86-64 AppImage** in GitHub Actions. The workflow builds inside Debian 12, checks the required glibc symbols, exercises the packaged executable on an emulated CPU without AVX, and launches its dashboard under X11. A successful run provides a **LinkWatch-portable-x86_64** workflow artifact containing the AppImage and its checksum for publication. [Portable build workflow](.github/workflows/appimage.yml)
+For the portable build on standard x86-64 Linux, run **Build portable x86-64 AppImage** in GitHub Actions. The workflow builds inside Debian 12, checks the required glibc symbols, exercises the packaged executable on an emulated CPU without AVX, and launches its dashboard under X11. A successful run provides a **LinkWatch-portable-x86_64** workflow artifact containing the AppImage and its checksum for publication. [Portable build workflow](.github/workflows/appimage.yml)

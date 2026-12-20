@@ -72,6 +72,14 @@ class StartupTests(unittest.TestCase):
         with patch.dict(os.environ, APPIMAGE=str(self.root / 'missing.AppImage')):
             with self.assertRaises(ValueError):
                 startup.save_preferences(Settings(), Settings(startup_mode='tray'), True)
+
+    def test_restricted_autostart_and_fuse_free_desktop(self):
+        with patch.object(Path, 'open', side_effect=PermissionError):
+            self.assertFalse(startup.autostart_enabled())
+        with patch.dict(os.environ, APPDIR='', APPIMAGE_EXTRACT_AND_RUN='1'):
+            text = startup.desktop_entry(None, True, appimage=self.root / 'LinkWatch.AppImage')
+            self.assertIn('" --appimage-extract-and-run --login\n', text)
+            self.assertEqual(text.count('--appimage-extract-and-run'), 1)
         self.assertFalse(self.path.exists())
 
     def test_failed_updates_do_not_change_other_setting(self):

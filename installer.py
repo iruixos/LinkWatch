@@ -84,7 +84,7 @@ def install(autostart):
     menu_entry = desktop_entry(root)
     for path, mode in files.items():
         write_atomic(root / path, contents[path], mode)
-    launcher = '#!/bin/sh\ncd ' + shlex.quote(str(root)) + ' || exit 1\nexec /usr/bin/python -m linkwatch "$@"\n'
+    launcher = '#!/bin/sh\ncd ' + shlex.quote(str(root)) + ' || exit 1\nexec /usr/bin/python3 -m linkwatch "$@"\n'
     write_atomic(root / 'linkwatch-launch', launcher, 0o755)
     write_atomic(menu, menu_entry)
     if autostart == '--no-autostart':
@@ -97,7 +97,7 @@ def install(autostart):
         if autostart == '--autostart' or (startup.is_file() and startup.read_bytes() == legacy.encode()):
             write_atomic(startup, entry)
     print(f'Installed to: {root}\nApplication menu: {menu}\nLogin autostart: {"enabled" if autostart_enabled() else "disabled"}')
-    print(f'Launch from the KDE application menu, or run:\n  {shlex.quote(str(root / "linkwatch-launch"))}')
+    print(f'Launch from your application menu, or run:\n  {shlex.quote(str(root / "linkwatch-launch"))}')
     print('Existing settings and event history were preserved. Quit and relaunch any running LinkWatch instance.')
 
 

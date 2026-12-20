@@ -9,11 +9,11 @@ from hashlib import sha256
 from functools import lru_cache
 from pathlib import Path
 import json
-import os
 import re
 import subprocess
 import time
-from .core import SYS_NET, Settings, Snapshot, list_adapters, read_text, snapshot, valid_iface
+from .core import (SYS_NET, Settings, Snapshot, diagnostic_env, list_adapters, read_text, snapshot,
+                   valid_iface, wireless_device)
 
 UDEV = Path('/run/udev/data')
 
@@ -38,8 +38,49 @@ def clean(value: str | None) -> str:
     return ' '.join((value or '').replace('_', ' ').split())[:110]
 
 
-def wireless_device(p: Path) -> bool:
-    return (p / 'wireless').exists() or (p / 'phy80211').exists()
+def usb_parent(device: Path) -> Path | None:
+    """Find the USB device above its bound interface, including behind hubs."""
+    return next((d for d in (device, *device.parents)
+                 if (d / 'idVendor').is_file() and (d / 'idProduct').is_file()), None)
+
+
+def _wireless(path: Path, metadata: dict[str, str], driver: str) -> bool:
+    if wireless_device(path, driver) or metadata.get('DEVTYPE') == 'wlan':
+        return True
+    return any(metadata.get('ID_NET_NAME_' + field, '').startswith('wl')
+               for field in ('PATH', 'ONBOARD', 'SLOT', 'MAC'))
+
+
+def _generic_usb_model(name: str) -> bool:
+    # Many USB adapters describe only a standard or a link class in firmware.
+    return bool(re.fullmatch(
+        r'(?:usb(?: ?[23](?:\.0)?)? )?(?:802\.11[a-z/]* )?'
+        r'(?:(?:wireless(?: lan)?|wi-?fi|wlan|ethernet|10/100(?:/1000)? lan) ?)?'
+        r'(?:adapter|nic|device|dongle|network adapter)?', name, re.I))
+
+
+def _product_name(usb, device, metadata):
+    db_vendor, db_model = database_names('usb' if usb else 'pci',
+        read_text(usb / 'idVendor' if usb else device / 'vendor') or '',
+        read_text(usb / 'idProduct' if usb else device / 'device') or '')
+    vendor = clean((read_text(usb / 'manufacturer') if usb else None)
+                   or metadata.get('ID_VENDOR') or metadata.get('ID_USB_VENDOR'))
+    model = clean((read_text(usb / 'product') if usb else None)
+                  or metadata.get('ID_MODEL') or metadata.get('ID_USB_MODEL'))
+    known_vendor = clean(metadata.get('ID_VENDOR_FROM_DATABASE')) or db_vendor
+    known_model = clean(metadata.get('ID_MODEL_FROM_DATABASE')) or db_model
+    if usb:
+        if _generic_usb_model(model) and known_model and not _generic_usb_model(known_model):
+            # A generic chipset description can conceal a more precise USB ID.
+            model, vendor = known_model, known_vendor or vendor
+        vendor = vendor or known_vendor
+    else:
+        vendor, model = known_vendor or vendor, known_model or model
+    # Database descriptions sometimes include the brand with different punctuation.
+    short = re.sub(r'[^a-z0-9]', '', vendor.casefold())
+    if short and short in re.sub(r'[^a-z0-9]', '', model.casefold()):
+        return model
+    return ' '.join(x for x in (vendor, model) if x)
 
 
 @lru_cache(maxsize=128)
@@ -71,14 +112,12 @@ def identify(name: str, root: Path = SYS_NET, udev: Path = UDEV) -> Adapter:
     p = root / name
     index = read_text(p / 'ifindex')
     metadata = props(udev / f'n{index}') if index and index.isdigit() else {}
-    wireless = wireless_device(p) or metadata.get('ID_NET_DRIVER') in ('iwlwifi',) or metadata.get('ID_NET_NAME_PATH', '').startswith('wl')
     hardware = (p / 'device').exists()
-    kind = 'Wi-Fi' if wireless else 'Ethernet'
     if not hardware:
-        return Adapter(name, 'virtual:' + name, 'virtual interface', False, wireless)
+        return Adapter(name, 'virtual:' + name, 'virtual interface', False,
+                       _wireless(p, metadata, metadata.get('ID_NET_DRIVER', '')))
     device = (p / 'device').resolve()
-    parents = (device, *device.parents)
-    usb = next((d for d in parents if (d / 'idVendor').is_file() and (d / 'idProduct').is_file()), None)
+    usb = usb_parent(device)
     # Udev net and parent-device properties are cached locally. USB product
     # strings may be generic; use database names only when actually supplied.
     try:
@@ -90,15 +129,12 @@ def identify(name: str, root: Path = SYS_NET, udev: Path = UDEV) -> Adapter:
             metadata = {**props(udev / ('+pci:' + device.name)), **metadata}
     except (ValueError, OSError):
         pass
-    vendor = clean((read_text(usb / 'manufacturer') if usb else None) or metadata.get('ID_VENDOR_FROM_DATABASE') or metadata.get('ID_VENDOR'))
-    model = clean((read_text(usb / 'product') if usb else None) or metadata.get('ID_MODEL_FROM_DATABASE') or metadata.get('ID_MODEL'))
-    if usb and model.lower() in ('802.11ac wlan adapter', '802.11ax wlan adapter', 'wireless adapter', 'usb wireless adapter', 'wlan adapter', 'usb 10/100/1000 lan'):
-        model = clean(metadata.get('ID_MODEL_FROM_DATABASE')) or model
-    db_vendor, db_model = database_names('usb' if usb else 'pci', (read_text(usb/'idVendor') if usb else read_text(device/'vendor')) or '', (read_text(usb/'idProduct') if usb else read_text(device/'device')) or '')
-    vendor, model = vendor or db_vendor, model or db_model
-    product = ' '.join(x for x in (vendor if vendor.lower() not in model.lower() or not model else '', model) if x)
+    product = _product_name(usb, device, metadata)
     onboard = bool(metadata.get('ID_NET_NAME_ONBOARD') or metadata.get('ID_NET_LABEL_ONBOARD')) and not usb
-    driver = (device / 'driver').resolve().name if (device / 'driver').exists() else ''
+    driver = ((device / 'driver').resolve().name if (device / 'driver').exists()
+              else metadata.get('ID_NET_DRIVER', ''))
+    wireless = _wireless(p, metadata, driver)
+    kind = 'Wi-Fi' if wireless else 'Ethernet'
     if usb:
         friendly = product or f'USB {kind}' + (f' · {driver}' if driver else '')
     elif onboard:
@@ -150,7 +186,8 @@ def default_routes(ipv4: Path = Path('/proc/net/route'), ipv6: Path = Path('/pro
 
 
 def traffic_delta(old: Snapshot | None, new: Snapshot | None) -> float:
-    if not old or not new or old.state != 'UP' or new.state != 'UP' or new.mono <= old.mono:
+    if (not old or not new or old.state != 'UP' or new.state != 'UP' or new.mono <= old.mono
+            or old.replaced_by(new)):
         return 0
     try:
         values = [new.counters[k] - old.counters[k] for k in ('rx_bytes', 'tx_bytes')]
@@ -253,7 +290,7 @@ def wireless_rate(name: str) -> int | None:
         return None
     try:
         p = subprocess.run(['iw', 'dev', name, 'link'], capture_output=True, text=True, errors='replace',
-                           timeout=2, env={**os.environ, 'LC_ALL': 'C'})
+                           timeout=2, env=diagnostic_env())
         return parse_wireless_rate(p.stdout) if p.returncode == 0 else None
     except (OSError, subprocess.TimeoutExpired):
         return None

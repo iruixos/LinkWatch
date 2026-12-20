@@ -10,6 +10,7 @@ from pathlib import Path
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 
 from releases import (CheckConnections, UpdateError, authenticate, channel_for, download, latest, order, require,
@@ -69,6 +70,8 @@ def exchange(parent, name, folder):
 
 def clean_env():
     env = os.environ.copy()
+    if getattr(sys, 'frozen', False):
+        env['PYINSTALLER_RESET_ENVIRONMENT'] = '1'
     for name in ('APPDIR', 'APPIMAGE', 'ARGV0', 'OWD', 'APPIMAGE_EXTRACT_AND_RUN',
                  'APPIMAGE_MOUNT', 'TARGET_APPIMAGE', 'LINKWATCH_UPDATE_FD', 'LINKWATCH_UPDATE_ACK',
                  'LINKWATCH_RESTART', 'LINKWATCH_UPDATE_RESULT', 'LINKWATCH_SIDE_BETA', 'LINKWATCH_IN_PLACE_BETA'):

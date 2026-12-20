@@ -100,6 +100,46 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(item.url, 'https://github.com/iruixos/LinkWatch/releases/latest/download/'
                                    'LinkWatch-2.0.10-x86_64-system-qt.AppImage')
 
+    def test_portable_uses_private_verifier_without_changing_other_processes(self):
+        raw, signature = self.pair('1.1.0-beta.7')
+        private = self.folder / '_internal'
+        private.mkdir()
+        verifier = self.folder / 'openssl'
+        verifier.symlink_to(shutil.which('openssl'))
+        with (patch.object(sys, 'frozen', True, create=True),
+              patch.object(sys, '_MEIPASS', str(private), create=True),
+              patch.dict(os.environ, LD_LIBRARY_PATH='/example/original'),
+              patch('releases.subprocess.run', wraps=subprocess.run) as run):
+            releases.verify_signature(raw, signature, self.key)
+            self.assertEqual(run.call_args.args[0][0], verifier)
+            self.assertEqual(run.call_args.kwargs['env']['LD_LIBRARY_PATH'], str(private))
+            self.assertEqual(os.environ['LD_LIBRARY_PATH'], '/example/original')
+            with self.assertRaisesRegex(UpdateError, '^signature$'):
+                releases.verify_signature(raw + b' ', signature, self.key)
+            verifier.unlink()
+            with self.assertRaisesRegex(UpdateError, '^openssl$'):
+                releases.verify_signature(raw, signature, self.key)
+            self.assertEqual(installation.clean_env()['PYINSTALLER_RESET_ENVIRONMENT'], '1')
+
+    def test_portable_respects_host_ca_overrides_and_uses_distribution_bundle(self):
+        with (patch.object(sys, 'frozen', True, create=True),
+              patch.dict(os.environ, {}, clear=True),
+              patch('ssl.get_default_verify_paths') as defaults, patch.object(Path, 'is_file', return_value=True),
+              patch('ssl.create_default_context') as context):
+            defaults.return_value.cafile = None
+            releases.tls_context()
+            context.assert_called_once_with(cafile=Path('/etc/ssl/certs/ca-certificates.crt'))
+            for name in ('SSL_CERT_FILE', 'SSL_CERT_DIR'):
+                with patch.dict(os.environ, {name: '/custom'}):
+                    releases.tls_context()
+                    context.assert_called_with()
+            defaults.return_value.cafile = '/usr/lib/ssl/cert.pem'
+            releases.tls_context()
+            context.assert_called_with()
+        context = releases.tls_context()
+        self.assertTrue(context.check_hostname)
+        self.assertEqual(context.verify_mode, releases.ssl.CERT_REQUIRED)
+
     def test_no_tag_prefix_dependency_or_signed_url_override(self):
         for tag in ('v2.0.10', 'release-2.0.10', 'production', 'build.99', 'brand-xyz'):
             with self.subTest(tag=tag), patch.dict(self.doc, tag=tag):
@@ -296,6 +336,27 @@ class ReleaseTests(unittest.TestCase):
                                                         if previews else []) + [('1.0.9', False)])
                 download.assert_not_called()
 
+    def test_first_portable_build_never_offers_a_different_stable_edition(self):
+        stable = self.pair('1.0.10')
+        current = releases.order('1.1.0-beta.7', 1)
+        with patch.dict(self.target, edition='x86_64', name='LinkWatch-2.0.10-x86_64.AppImage'):
+            beta = self.pair('1.1.0-beta.7')
+            future = self.pair('1.1.0-beta.8')
+        for previews in (False, True):
+            with (patch('releases.metadata', side_effect=[*stable, *beta]),
+                  patch('releases.atom_tags', return_value=['current']),
+                  self.assertRaisesRegex(UpdateError, '^edition$')):
+                releases.version_choices(self.key, 'x86_64', current, include_prereleases=previews)
+        with (patch('releases.metadata', side_effect=[*stable, *beta, *future]),
+              patch('releases.atom_tags', return_value=['current', 'future'])):
+            choices = releases.version_choices(self.key, 'x86_64', current, include_prereleases=True)
+        self.assertEqual([(c.release.version, c.prerelease) for c in choices], [('1.1.0-beta.8', True)])
+        self.assertEqual(choices.warning, 'edition')
+        with (patch('releases.metadata', side_effect=self.metadata_for(stable, future=future)),
+              patch('releases.atom_tags', return_value=['future'])):
+            self.assertEqual(releases.latest(self.key, 'x86_64', current=current,
+                                             include_prereleases=True)[0].version, '1.1.0-beta.8')
+
     def test_switch_requires_the_matching_handshake_and_target(self):
         item, _, _ = self.release()
         install = MagicMock(current=releases.order('2.1.0-beta.1', 1), release=item,
@@ -459,13 +520,13 @@ class ReleaseTests(unittest.TestCase):
             self.assertFalse(install.folder.exists())
 
     def test_beta_label_preview_gate_and_final_version(self):
-        version, tag = '1.1.0-beta.6', 'beta-1.1.0-6'
+        version, tag = '1.1.0-beta.7', 'beta-1.1.0-7'
         self.assertEqual(sign_updates.release_label('1.1.0-beta.1', 1), 'beta-1.1.0-1')
         self.assertEqual(sign_updates.release_label(version, 1), tag)
         self.assertEqual(sign_updates.release_label('1.1.0', 1), 'release-1.1.0')
         self.assertEqual(sign_updates.release_label('1.1.0', 2), 'release-1.1.0-r2')
         self.assertLess(releases.order('1.0.10', 1), releases.order(version, 1))
-        self.assertLess(releases.order('1.1.0-beta.5', 1), releases.order(version, 1))
+        self.assertLess(releases.order('1.1.0-beta.6', 1), releases.order(version, 1))
         self.assertLess(releases.order(version, 1), releases.order('1.1.0', 1))
         with patch.dict(self.doc, tag=tag):
             preview = self.pair(version)

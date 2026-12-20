@@ -8,10 +8,12 @@ from datetime import datetime
 import hashlib
 import http.client
 import json
+import os
 from pathlib import Path
 import re
 import ssl
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -111,10 +113,16 @@ def verify_signature(raw, signature, key):
         proof = Path(tmp) / 'signature'
         message.write_bytes(raw)
         proof.write_bytes(signature)
+        executable = '/usr/bin/openssl'
+        env = None
+        if getattr(sys, 'frozen', False):
+            private = Path(sys._MEIPASS)
+            executable = private.parent / 'openssl'
+            env = dict(os.environ, LD_LIBRARY_PATH=str(private))
         try:
-            result = subprocess.run(['/usr/bin/openssl', 'pkeyutl', '-verify', '-pubin', '-inkey', key,
+            result = subprocess.run([executable, 'pkeyutl', '-verify', '-pubin', '-inkey', key,
                                      '-rawin', '-in', message, '-sigfile', proof],
-                                    capture_output=True, stdin=subprocess.DEVNULL, timeout=8)
+                                    capture_output=True, stdin=subprocess.DEVNULL, timeout=8, env=env)
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise UpdateError('openssl') from exc
         require(result.returncode == 0, 'signature')
@@ -155,11 +163,23 @@ def authenticate(raw, signature, key, edition, *, source_tag=None, allow_preview
     return chosen
 
 
+def tls_context():
+    # Debian's OpenSSL looks under /usr/lib/ssl. Fedora and Arch expose
+    # their managed trust bundle under /etc/ssl instead. Respect explicit
+    # certificate settings and never turn off hostname or chain checks.
+    if (getattr(sys, 'frozen', False) and 'SSL_CERT_FILE' not in os.environ
+            and 'SSL_CERT_DIR' not in os.environ and not ssl.get_default_verify_paths().cafile):
+        bundle = Path('/etc/ssl/certs/ca-certificates.crt')
+        if bundle.is_file():
+            return ssl.create_default_context(cafile=bundle)
+    return ssl.create_default_context()
+
+
 class CheckConnections:
     """Reuse HTTPS connections only within a single check and its download."""
 
     def __init__(self):
-        self.context = ssl.create_default_context()
+        self.context = tls_context()
         self.lock = threading.Lock()
         self.idle = {host: [] for host in HOSTS}
 
@@ -201,7 +221,7 @@ def response(url, maximum, *, exact=False, missing='missing', connections=None):
     dates = url == DATES_URL
     # The optional picker API never shares connections with release assets.
     pool = None if dates else connections
-    context = pool.context if pool else ssl.create_default_context()
+    context = pool.context if pool else tls_context()
     for _ in range(5):
         parsed = urlsplit(url)
         require(parsed.scheme == 'https' and (dates or parsed.netloc in HOSTS) and not parsed.fragment, 'redirect')
@@ -415,11 +435,13 @@ def picker_tags():
 def version_choices(key, edition, current, *, include_prereleases, cache=None, refresh=False):
     """Build an on-demand menu. Only verified metadata can name a version."""
     stable = None
+    missing_edition = False
     try:
         stable, _, _ = stable_release(key, edition)
     except UpdateError as exc:
         if not include_prereleases or str(exc) not in ('missing', 'edition', 'expired', 'channel'):
             raise
+        missing_edition = str(exc) == 'edition'
     entries = {}
     if stable:
         entries[stable.number] = Choice(stable, False)
@@ -489,6 +511,8 @@ def version_choices(key, edition, current, *, include_prereleases, cache=None, r
     choices = [entries[n] for n in sorted(entries, reverse=True)
                if n != current and n >= order('1.0.6', 1)]
     choices.sort(key=lambda choice: choice.release.source_tag is not None)
+    if missing_edition and not warning:
+        warning = 'edition'
     if warning and not choices:
         raise UpdateError(warning)
     return VersionList(choices[:MAX_CHOICES], warning)
