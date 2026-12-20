@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import (QColor, QIcon, QLinearGradient, QPainter, QPainterPath,
+from PySide6.QtGui import (QColor, QIcon, QImage, QLinearGradient, QPainter, QPainterPath,
                            QPen, QPixmap, QPolygonF, QRadialGradient)
 from PySide6.QtSvg import QSvgRenderer
 
@@ -26,6 +26,10 @@ def branded_svg(filename, colors):
     mapping = {old.encode(): new.encode() for old, new in zip(
         (*original.brand, original.bg, original.accent, original.good),
         (*colors.brand, colors.bg, colors.accent, colors.good))}
+    if colors.light and filename == 'icon.svg':
+        # Bright signal lamp, dark keyline, white face and a solid red bezel.
+        svg = svg.replace(b'stroke="#141116"', b'stroke="#060c1c"')
+        mapping.update({b'#141116': b'#ffffff', b'#ff99cb': b'#060c1c', b'#94dbac': b'#68d40d'})
     return re.sub(rb'#[0-9a-f]{6}', lambda match: mapping.get(match[0], match[0]), svg)
 
 
@@ -200,14 +204,126 @@ def _vapourwave(p, left, c):
         p.drawLine(QPointF(x + i * 25, horizon), QPointF(x + i * 58, 160))
 
 
+@lru_cache(maxsize=1)
+def _city():
+    return QImage(str(Path(__file__).with_name('skyline.png')))
+
+
+def _skyline(p, w, h, reserved, colors):
+    """Keep the skyline between the two white faces, clear of both lockups."""
+    p.fillRect(0, 0, w, h, Qt.GlobalColor.white)
+    city = _city()
+    angle = .58 * h
+    a, b = reserved + .035 * h, w - 1.41 * h
+    left = max(0., a - 1) if reserved else 0.
+    span = max(1., b + angle + 2 - left)
+    dest = QRectF(left, 0, span, h)
+    if not city.isNull():
+        # A wide window reveals more of the waterfront. On a narrow tile,
+        # keep the glass spire in view and preserve the horizon.
+        source_width = min(city.width(), max(360., span / h * 354.))
+        wide = min(1., max(0., (span / h - 6.6) / 4))
+        source = QRectF((city.width() - source_width) * .61, 258 + 32 * wide,
+                        source_width, 419 - 58 * wide)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        p.drawImage(dest, city, source)
+    sky = QLinearGradient(0, 0, 0, h * .58)
+    sky.setColorAt(0, QColor(0, 44, 189, 156))
+    sky.setColorAt(1, QColor(0, 73, 216, 0))
+    p.fillRect(dest, sky)
+    p.setPen(Qt.PenStyle.NoPen)
+
+    def face(x, limit, color):
+        p.setBrush(color)
+        p.drawPolygon(QPolygonF([QPointF(x, h), QPointF(x + angle, 0),
+                                  QPointF(limit + angle, 0), QPointF(limit, h)]))
+
+    if reserved:
+        face(-2 * h, a + .24 * h, QColor(209, 239, 255, 104))
+        face(-2 * h, a + .115 * h, QColor(215, 239, 255, 205))
+        face(-2 * h, a + .04 * h, QColor('#ffffff'))
+        face(a + .04 * h, a + .086 * h, QColor('#ff1701'))
+    face(b - .16 * h, w + 1, QColor(226, 243, 255, 116))
+    face(b - .065 * h, w + 1, QColor(232, 245, 255, 203))
+    face(b, w + 1, QColor('#ffffff'))
+    QSvgRenderer(branded_svg('icon.svg', colors)).render(p, QRectF(w - .86*h, .16*h, .68*h, .68*h))
+
+
+def _developer(p, w, h, reserved, c):
+    """Charcoal block grid, a tiny editor and a terminal prompt, drawn at any DPI."""
+    p.fillRect(0, 0, w, h, QColor(c.bg))
+    unit = h / 160
+    centre = w - (1.39 if reserved else .64) * h
+    left = (reserved - centre) / unit
+    outline, panel = QColor('#111317'), QColor(c.panel)
+    accent, control = QColor(c.selected), QColor(c.control)
+    p.save()
+    p.setClipRect(QRectF(reserved, 0, w - reserved, h))
+    p.translate(centre, h / 2)
+    p.scale(unit, unit)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+    for row in range(-4, 5):
+        for col in range(int(left / 20) - 1, 13):
+            k = abs((row + 29) * 97 + col * 7 + row * col * 13)
+            if abs(col) <= 4 or k % 17 < 3:
+                continue
+            block = QRectF(col * 20 - 8, row * 20 - 8, 16, 16)
+            p.fillRect(block.translated(2, 2), outline)
+            p.fillRect(block, panel)
+            p.fillRect(block, _ink(accent if k % 15 < 3 else control, 20 + 11 * (k % 7)))
+
+    # Scale the editor independently so it fits even on the thumbnail.
+    p.save()
+    p.translate(-219, 0)
+    p.scale(max(.32, min(1., (-left - 236) / 353)), 1)
+    editor = QRectF(-353, -57, 353, 112)
+    p.fillRect(editor.translated(6, 6), outline)
+    p.setPen(QPen(outline, 4))
+    p.setBrush(panel)
+    p.drawRect(editor)
+    p.fillRect(QRectF(-300, -39, 2, 76), QColor(c.border))
+    for i, indent in enumerate((0, 22, 44, 22, 0)):
+        y = -37 + i * 17
+        p.fillRect(QRectF(-329, y, 10, 6), control)
+        x = -278 + indent
+        for j in range(1 if i == 4 else 3):
+            length = 18 + (i * 13 + j * 38) % 75
+            ink = accent if j == i % 3 else QColor(c.accent) if j == 1 else control
+            p.fillRect(QRectF(x, y, length, 6), ink)
+            x += length + 9
+    p.restore()
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.setPen(QPen(accent, 6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.SquareCap, Qt.PenJoinStyle.MiterJoin))
+    p.drawPolyline([QPointF(-180, -18), QPointF(-160, 2), QPointF(-180, 22)])
+    p.drawLine(-149, 22, -120, 22)
+    p.fillRect(QRectF(-66, -66, 142, 142), outline)
+    p.setPen(QPen(accent, 3))
+    p.setBrush(panel)
+    p.drawRect(QRectF(-71, -71, 142, 142))
+    QSvgRenderer(branded_svg('icon.svg', c)).render(p, QRectF(-57, -57, 114, 114))
+    p.restore()
+    if reserved:
+        fade = QLinearGradient(reserved, 0, reserved + min(290, (w - reserved) * .38), 0)
+        fade.setColorAt(0, QColor(c.bg))
+        fade.setColorAt(1, _ink(c.bg, 0))
+        p.fillRect(QRectF(0, 0, w, h), fade)
+
+
 def banner_art(size, ratio, theme, colors, network, reserved=0):
     """Paint at the target pixel density. Keep the badge round as the window widens."""
     pix = QPixmap(size * ratio)
     pix.setDevicePixelRatio(ratio)
     pix.fill(Qt.GlobalColor.transparent)
+    if pix.isNull():
+        return pix
     p = QPainter(pix)
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
     width, height = size.width(), size.height()
+    if theme in ('Skyline', 'The Developer'):
+        draw = _skyline if theme == 'Skyline' else _developer
+        draw(p, width, height, reserved, colors)
+        p.end()
+        return pix
     scale = height / 160
     centre = width - 228 * scale
     left = min(-80., (reserved - centre) / scale)

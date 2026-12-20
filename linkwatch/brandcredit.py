@@ -139,7 +139,8 @@ class VersionButton(FooterButton):
             p.setBrush(QColor(self.colors.good))
             radius = 2.5 + strength
             p.drawEllipse(QPointF(9, bounds.center().y()), radius, radius)
-            color = color.lighter(100 + round(38 * strength))
+            factor = 100 + round(38 * strength)
+            color = color.darker(factor) if self.colors.light else color.lighter(factor)
         font = self.font()
         font.setUnderline(True)
         p.setFont(font)

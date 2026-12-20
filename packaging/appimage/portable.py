@@ -9,7 +9,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
-from build import HERE, ROOT, VERSION, copy, stage_shared_files, stage_updates
+from build import HERE, PROGRAM_FILES, ROOT, VERSION, copy, stage_shared_files, stage_updates
 from image import build_image, _glibc_requirement
 
 
@@ -46,8 +46,9 @@ def build():
             '--name', 'linkwatch', '--distpath', str(library), '--workpath', str(work / 'work'),
             '--specpath', str(work), '--paths', str(ROOT), '--noupx',
         ]
-        for artwork in sorted((ROOT / 'linkwatch').glob('*.svg')):
-            args.extend(['--add-data', f'{artwork}:linkwatch'])
+        for name in PROGRAM_FILES:
+            if name.endswith(('.svg', '.png')):
+                args.extend(['--add-data', f'{ROOT / "linkwatch" / name}:linkwatch'])
         subprocess.run([*args, str(HERE / 'portable_entry.py')], cwd=ROOT, check=True)
         (appdir / 'run-linkwatch').symlink_to('usr/lib/linkwatch/linkwatch')
         stage_shared_files(appdir)

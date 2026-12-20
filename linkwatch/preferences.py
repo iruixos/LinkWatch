@@ -12,11 +12,11 @@ from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QDialogBut
     QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy, QSpinBox,
     QStackedWidget, QVBoxLayout, QWidget)
 
-from .appearance import ACCENTS, appearance, preferences_style
+from .appearance import ACCENTS, HIGHLIGHTS, appearance, preferences_style
 from .core import APP, VERSION, Settings, snapshot, valid_iface
 from .discovery import bind_adapter, inventory_signature, needs_review
 from .header_art import brand_icon
-from .preference_widgets import Check, Choice, NumberField, ThemePicker, section_icon
+from .preference_widgets import Check, Choice, HighlightDialog, NumberField, ThemePicker, section_icon
 from .startup import autostart_enabled
 from .traffic import HELPER
 
@@ -140,6 +140,7 @@ class SettingsDialog(QDialog):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         compact = self.width() < 670
+        self.theme.set_columns(2 if compact else 3)
         for i in range(self.pages.count()):
             self.pages.widget(i).widget().layout().setContentsMargins(
                 13 if compact else 24, 20, 13 if compact else 24, 20)
@@ -214,6 +215,13 @@ class SettingsDialog(QDialog):
         self.accent.setCurrentText(self.draft.accent)
         self.form = _row(accent_box, 'Accent', self.accent)
         accent_box.addWidget(_text('Choose the highlight colour for the Dark theme.'))
+        developer = _card(page)
+        self.highlight_panel = developer.parentWidget()
+        self.highlight = _button('', 'chooseHighlight')
+        self.highlight.clicked.connect(self.choose_highlight)
+        _row(developer, 'Highlight colour', self.highlight)
+        self.developer_highlight = self.draft.developer_highlight
+        developer.addWidget(_text('Choose a preset or enter a custom hex colour for The Developer.'))
         traffic = _card(page)
         self.traffic_view = Choice()
         self.traffic_view.addItem('Overlay (combined graph)', 'overlay')
@@ -224,25 +232,50 @@ class SettingsDialog(QDialog):
         _row(traffic, 'Live traffic view', self.traffic_view)
         traffic.addWidget(_text('Compare traffic on one graph or use a separate tab for each view.'))
 
+    def choose_highlight(self):
+        original = self.developer_highlight
+        dialog = HighlightDialog(self, original)
+        dialog.preview.connect(self._preview_highlight)
+        try:
+            if dialog.exec() != QDialog.DialogCode.Accepted or not dialog.apply.isEnabled():
+                self._preview_highlight(original)
+        finally:
+            dialog.deleteLater()
+
+    def _preview_highlight(self, rgb):
+        if rgb != self.developer_highlight:
+            self.developer_highlight = rgb
+            self._preview()
+
     def _preview(self):
         theme = self.theme.currentText()
-        accent = self.accent.currentText()
+        developer = theme == 'The Developer'
+        accent = self.developer_highlight if developer else self.accent.currentText()
         dark = theme == 'Dark'
         self.accent_panel.setVisible(dark)
         self.accent.setEnabled(dark)
+        self.highlight_panel.setVisible(developer)
+        if developer:
+            name = next((name for name, rgb in HIGHLIGHTS.items() if rgb == accent), accent.upper())
+            swatch = QPixmap(32, 32)
+            swatch.fill(QColor(accent))
+            self.highlight.setIcon(QIcon(swatch))
+            self.highlight.setText(name + '…')
+            self.highlight.setAccessibleName(f'Highlight colour · {name}')
+            self.highlight.setToolTip(f'Change highlight colour · {accent.upper()}')
         colors = appearance(theme, accent)
         # Keep the selected section legible even with a bright accent.
         selection = QColor(colors.panel)
         highlight = QColor(colors.selected)
         selection.setRgb(*(round(base * .77 + ink * .23)
                            for base, ink in zip(selection.getRgb()[:3], highlight.getRgb()[:3])))
-        self.theme.set_appearance(colors, selection.name(), accent)
+        self.theme.set_appearance(colors, selection.name(), self.accent.currentText(), self.developer_highlight)
         icon = brand_icon(colors)
         self.mark.setPixmap(icon.pixmap(QSize(28, 28), self.devicePixelRatioF()))
         self.setWindowIcon(icon)
         for index in range(self.sections.count()):
             item = self.sections.item(index)
-            item.setIcon(section_icon(item.text(), colors.accent))
+            item.setIcon(section_icon(item.text(), colors.accent, selected_ink=colors.bg if developer else None))
         self.setStyleSheet(preferences_style(theme, colors, selection.name()))
         self.theme_preview.emit(theme, accent)
 
@@ -444,8 +477,10 @@ class SettingsDialog(QDialog):
         # Preserve per-device calibration, aliases, the login entry and the
         # separately managed update settings. No writes until Save.
         defaults = Settings()
+        self.developer_highlight = defaults.developer_highlight
         self.accent.setCurrentText(defaults.accent)
         self.theme.setCurrentText(defaults.theme)
+        self._preview()
         self.traffic_view.setCurrentIndex(self.traffic_view.findData(defaults.traffic_view))
         self.interval.setValue(defaults.interval)
         self.hw_interval.setValue(defaults.hardware_interval)
@@ -556,6 +591,7 @@ class SettingsDialog(QDialog):
                        activity_mode=self.activity_mode.currentData(), activity_interval=self.activity_interval.value(),
                        save_adapter_usage=self.save_adapter_usage.isChecked(),
                        save_app_usage=self.save_app_usage.isChecked(),
+                       developer_highlight=self.developer_highlight,
                        accent=self.accent.currentText(), traffic_view=self.traffic_view.currentData(),
                        startup_mode=self.startup_mode.currentData(),
                        notifications=self.notify.isChecked(), log_drops=self.drops.isChecked(),

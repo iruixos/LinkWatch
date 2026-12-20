@@ -19,12 +19,12 @@ from operator import itemgetter
 from pathlib import Path
 from typing import TYPE_CHECKING, Iterable
 
-from .appearance import ACCENTS, THEME_NAMES
+from .appearance import ACCENTS, DEFAULT_HIGHLIGHT, THEME_NAMES, valid_highlight
 
 if TYPE_CHECKING:
     from .neighbors import NeighborSnapshot
 
-VERSION = '1.1.0-beta.5'
+VERSION = '1.1.0-beta.6'
 IS_BETA = '-beta.' in VERSION
 APP = 'iruixos LinkWatch Beta' if IS_BETA else 'iruixos LinkWatch'
 # A separate beta download has its own settings, event database and login
@@ -120,6 +120,11 @@ class Settings:
     activity_interval: int = 2
     save_adapter_usage: bool = False
     save_app_usage: bool = False
+    developer_highlight: str = DEFAULT_HIGHLIGHT
+
+    @property
+    def theme_accent(self) -> str:
+        return self.developer_highlight if self.theme == 'The Developer' else self.accent
 
     def __post_init__(self):
         if self.activity_mode not in ('off', 'visible', 'background'):
@@ -138,6 +143,9 @@ class Settings:
             raise ValueError('Unknown live traffic view.')
         if not isinstance(self.accent, str) or self.accent not in ACCENTS:
             raise ValueError('Unknown Dark theme accent.')
+        if not valid_highlight(self.developer_highlight):
+            raise ValueError('The Developer highlight must be a six-digit hex colour.')
+        object.__setattr__(self, 'developer_highlight', self.developer_highlight.lower())
         # Up through 1.2 the theme field held a Dark accent, including in
         # positional constructors. Normalize both those callers and old JSON.
         if isinstance(self.theme, str) and self.theme in ACCENTS:
@@ -161,6 +169,8 @@ class Settings:
         speed = data.get('expected_speed', 0)
         interval = data.get('interval', defaults.interval)
         theme = data.get('theme', defaults.theme)
+        if theme == 'Dark' and data.get('theme_v2') in ('Skyline', 'The Developer'):
+            theme = data['theme_v2']
         notifications = data.get('notifications', defaults.notifications)
         log_drops = data.get('log_drops', defaults.log_drops)
         if not isinstance(name, str) or not valid_iface(name):
@@ -206,7 +216,8 @@ class Settings:
                    activity_mode=data.get('activity_mode', defaults.activity_mode),
                    activity_interval=data.get('activity_interval', defaults.activity_interval),
                    save_adapter_usage=data.get('save_adapter_usage', defaults.save_adapter_usage),
-                   save_app_usage=data.get('save_app_usage', defaults.save_app_usage))
+                   save_app_usage=data.get('save_app_usage', defaults.save_app_usage),
+                   developer_highlight=data.get('developer_highlight', defaults.developer_highlight))
 
     def save(self, path: Path | None = None) -> None:
         path = path or config_dir() / 'settings.json'
@@ -215,7 +226,12 @@ class Settings:
         temp = Path(name)
         try:
             with os.fdopen(fd, 'w', encoding='utf-8') as stream:
-                json.dump(self.__dict__, stream, indent=2)
+                # 1.0.10 and earlier betas reject the whole profile for an
+                # unknown theme. Give them a usable theme after a downgrade.
+                data = vars(self).copy()
+                if self.theme in ('Skyline', 'The Developer'):
+                    data.update(theme='Dark', theme_v2=self.theme)
+                json.dump(data, stream, indent=2)
                 stream.write('\n')
             temp.replace(path)
         finally:

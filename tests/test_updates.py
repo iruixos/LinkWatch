@@ -459,13 +459,13 @@ class ReleaseTests(unittest.TestCase):
             self.assertFalse(install.folder.exists())
 
     def test_beta_label_preview_gate_and_final_version(self):
-        version, tag = '1.1.0-beta.5', 'beta-1.1.0-5'
+        version, tag = '1.1.0-beta.6', 'beta-1.1.0-6'
         self.assertEqual(sign_updates.release_label('1.1.0-beta.1', 1), 'beta-1.1.0-1')
         self.assertEqual(sign_updates.release_label(version, 1), tag)
         self.assertEqual(sign_updates.release_label('1.1.0', 1), 'release-1.1.0')
         self.assertEqual(sign_updates.release_label('1.1.0', 2), 'release-1.1.0-r2')
         self.assertLess(releases.order('1.0.10', 1), releases.order(version, 1))
-        self.assertLess(releases.order('1.1.0-beta.4', 1), releases.order(version, 1))
+        self.assertLess(releases.order('1.1.0-beta.5', 1), releases.order(version, 1))
         self.assertLess(releases.order(version, 1), releases.order('1.1.0', 1))
         with patch.dict(self.doc, tag=tag):
             preview = self.pair(version)

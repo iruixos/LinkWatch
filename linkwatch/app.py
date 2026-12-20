@@ -72,17 +72,18 @@ def fatal_error_hook(app, log_file):
     return handle
 
 
-def icon_for(color: str) -> QIcon:
-    # Original network-port glyph with the theme's pink-to-orange border.
+def icon_for(color: str, colors=None) -> QIcon:
+    # Keep the port and status lamp legible against the face on either desktop.
     pix = QPixmap(64, 64)
     pix.fill(Qt.GlobalColor.transparent)
     p = QPainter(pix)
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    colors = colors or appearance('Dark', 'Pink')
     gradient = QLinearGradient(8, 8, 56, 56)
-    gradient.setColorAt(0, QColor('#f527a5'))
-    gradient.setColorAt(1, QColor('#ff923e'))
+    gradient.setColorAt(0, QColor(colors.brand[0]))
+    gradient.setColorAt(1, QColor(colors.brand[-1]))
     p.setPen(QPen(QBrush(gradient), 4))
-    p.setBrush(QColor('#141116'))
+    p.setBrush(QColor(colors.bg))
     p.drawRoundedRect(QRectF(5, 5, 54, 54), 13, 13)
     p.setPen(QPen(QColor(color), 3, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
     path = QPainterPath(QPointF(15, 20))
@@ -91,7 +92,7 @@ def icon_for(color: str) -> QIcon:
     p.drawPath(path)
     for x in (23, 29, 35, 41):
         p.drawLine(QPointF(x, 21), QPointF(x, 28))
-    p.setPen(QPen(QColor('#141116'), 2))
+    p.setPen(QPen(QColor(colors.bg), 2))
     p.setBrush(QColor(color))
     p.drawEllipse(QRectF(43, 43, 15, 15))
     p.end()
@@ -135,10 +136,51 @@ class DashboardPage(QWidget):
         return self.layout().minimumHeightForWidth(width)
 
 
-def frame(name: str = 'panel') -> QFrame:
-    item = QFrame()
-    item.setObjectName(name)
-    return item
+class DashboardCard(QFrame):
+    """Draw decorative edges inside existing padding so themes never move the controls."""
+    def __init__(self, name='panel'):
+        super().__init__()
+        self.setObjectName(name)
+        self.developer = False
+        self.stripe = None
+
+    def set_stripe(self, colour):
+        if self.stripe != colour:
+            self.stripe = colour
+            self.update()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if self.developer:
+            p = QPainter(self)
+            w, h = self.width(), self.height()
+            ink = QColor('#111317')
+            p.fillRect(0, 0, w, 2, ink)
+            p.fillRect(0, 0, 2, h, ink)
+            p.fillRect(w - 4, 0, 4, h, ink)
+            p.fillRect(0, h - 4, w, 4, ink)
+            p.end()
+            return
+        if not self.stripe:
+            return
+        right = self.width() - 1
+        bottom = self.height() - 1
+        end = max(label.x() + label.sizeHint().width() for label in self.findChildren(QLabel))
+        span = min(right - end - 8, bottom * .94, max(10, (self.width() - 178) * .90))
+        if span < 5:
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        ink = QColor(self.stripe)
+        for pos, opacity in ((1., 55), (.87, 122), (.76, 255)):
+            x = right - pos * span
+            face = QPainterPath(QPointF(x, bottom))
+            face.lineTo(x + span * .55, 1)
+            face.lineTo(right, 1)
+            face.lineTo(right, bottom)
+            ink.setAlpha(opacity)
+            p.fillPath(face, ink)
+        p.end()
 
 
 def speed_text(speed: int | None) -> str:
@@ -420,7 +462,7 @@ class MainWindow(QMainWindow):
             ('link', 'CURRENT LINK', 'Read from the interface'), ('speed', 'NEGOTIATED SPEED', 'Target speed'),
             ('outages', 'KERNEL LINK LOSSES', 'Current boot · journal only'),
             ('downtime', 'COMPLETED DOWNTIME', 'Current boot · journal only')]):
-            panel = frame('metric')
+            panel = DashboardCard('metric')
             box = QVBoxLayout(panel)
             box.setContentsMargins(13, 10, 13, 10)
             box.setSpacing(3)
@@ -436,7 +478,7 @@ class MainWindow(QMainWindow):
 
         mid = QHBoxLayout()
         mid.setSpacing(10)
-        info = frame()
+        info = DashboardCard()
         info_layout = QVBoxLayout(info)
         info_layout.setContentsMargins(12, 10, 12, 10)
         info_layout.setSpacing(6)
@@ -454,7 +496,7 @@ class MainWindow(QMainWindow):
         info_layout.addWidget(self.counter_info)
         info_layout.addStretch()
         mid.addWidget(info, 2)
-        traffic = frame()
+        traffic = DashboardCard()
         tv = QVBoxLayout(traffic)
         tv.setContentsMargins(12, 10, 12, 8)
         tv.setSpacing(3)
@@ -464,7 +506,7 @@ class MainWindow(QMainWindow):
         mid.addWidget(traffic, 3)
         outer.addLayout(mid)
 
-        status_panel = frame()
+        status_panel = DashboardCard()
         status_layout = QVBoxLayout(status_panel)
         status_layout.setContentsMargins(12, 8, 12, 8)
         status_layout.setSpacing(3)
@@ -477,7 +519,7 @@ class MainWindow(QMainWindow):
         status_layout.addWidget(self.status_detail)
         outer.addWidget(status_panel)
 
-        history = frame()
+        history = DashboardCard()
         history_box = QVBoxLayout(history)
         history_box.setContentsMargins(12, 10, 12, 10)
         history_box.setSpacing(8)
@@ -817,7 +859,7 @@ class MainWindow(QMainWindow):
         except (OSError,ValueError) as e: QMessageBox.warning(self,APP,str(e))
 
     def _setup_tray(self):
-        self.tray = QSystemTrayIcon(icon_for(self.colors.warn), self)
+        self.tray = QSystemTrayIcon(icon_for(self.colors.warn, self.tray_palette), self)
         self.menu = QMenu()
         self.menu.addAction('Open LinkWatch', self.show_window)
         self.menu.addAction('Preferences', self.open_preferences)
@@ -836,7 +878,8 @@ class MainWindow(QMainWindow):
     def apply_theme(self, theme=None, accent=None):
         # Preview a preference without changing the monitor's saved settings.
         theme = theme or self.settings.theme
-        self.colors = appearance(theme, accent or self.settings.accent)
+        saved = self.settings.developer_highlight if theme == 'The Developer' else self.settings.accent
+        self.colors = appearance(theme, accent or saved)
         app = QApplication.instance()
         colors = self.colors
         # Qt uses its native palette for check marks, arrows and popup selections.
@@ -853,6 +896,10 @@ class MainWindow(QMainWindow):
             native.setColor(key, QColor(value))
         app.setPalette(native)
         app.setStyleSheet(stylesheet(theme, colors))
+        for card in self.findChildren(DashboardCard):
+            card.developer = theme == 'The Developer'
+            card.update()
+        self.tray_palette = colors if theme in ('Skyline', 'The Developer') else None
         self.setWindowIcon(brand_icon(self.colors))
         self.version_label.set_appearance(self.colors)
         self.banner.set_appearance(theme, self.colors)
@@ -864,6 +911,9 @@ class MainWindow(QMainWindow):
         # Severity colours are stored in table items. Reapply them at the next
         # visible history refresh, even if there are no new events.
         self.event_revision = -1
+        if hasattr(self, 'tray'):
+            self._tray_color = None
+            self.update_status()
 
     def start_monitor(self):
         self.activity.set_adapter(self.settings.interface, self.settings.adapter_id)
@@ -1146,6 +1196,10 @@ class MainWindow(QMainWindow):
         self.metrics['speed'][0].setText(speed_text(s.speed))
         self.metrics['speed'][0].setStyleSheet(f'color: {self.colors.warn if low else self.colors.fg};')
         self.metrics['speed'][1].setText((f'Wi-Fi reference: {speed_text(expected)}' if s.wireless and self.settings.auto_speed else f'Target ≥ {speed_text(expected)}') if expected else ('Waiting to learn link speed' if self.settings.auto_speed else 'Speed threshold off'))
+        stripes = {'link': {'UP': '#68d40d', 'DOWN': '#ff1701'}.get(s.state, '#ffd800'),
+                   'speed': '#ffd800' if low else '#2eaef7', 'outages': '#1a1f7b', 'downtime': '#1ddcf6'}
+        for key, stripe in stripes.items():
+            self.metrics[key][0].parentWidget().set_stripe(stripe if self.colors.light else None)
         self.adapter_info.setText(f'Driver: {s.driver or "unavailable"}  ·  Version: {s.driver_version or "unavailable"}\n'
                                   f'PCI: {s.pci or "not available"}  ·  MTU: {s.mtu or "—"}  ·  {s.duplex or "—"} duplex')
         c = s.counters
@@ -1157,7 +1211,7 @@ class MainWindow(QMainWindow):
         self.journal_label.setText(f'{prefix}  ·  {self.journal_detail}')
         self.journal_label.setStyleSheet(f'color: {self.colors.good if self.journal_state == "live" else self.colors.warn}; font-weight: 600;')
         if getattr(self, '_tray_color', None) != tray_color:
-            self.tray.setIcon(icon_for(tray_color))
+            self.tray.setIcon(icon_for(tray_color, self.tray_palette))
             self._tray_color = tray_color
         count = self.stats.losses if self.stats is not None else '—'
         self.tray.setToolTip(f'{APP}\n{self.friendly_name()}: {s.state} · {speed_text(s.speed)}\n'
@@ -1274,7 +1328,7 @@ class MainWindow(QMainWindow):
         finally:
             self.preferences_open = False
             # Cancel, window close and failed writes all roll back the preview.
-            if self.colors != appearance(self.settings.theme, self.settings.accent):
+            if self.colors != appearance(self.settings.theme, self.settings.theme_accent):
                 self.apply_theme()
                 self.refresh()
             self.update_review()

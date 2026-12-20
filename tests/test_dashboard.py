@@ -14,7 +14,7 @@ try:
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QCheckBox, QDialog, QPushButton
     from linkwatch import app, updates
-    from linkwatch.appearance import ACCENTS
+    from linkwatch.appearance import ACCENTS, THEME_NAMES
     from linkwatch.brandcredit import BrandCredit
     from linkwatch.core import Event, Settings, Snapshot, Store
     from linkwatch.discovery import Adapter, inventory_signature
@@ -443,7 +443,7 @@ class DashboardTests(unittest.TestCase):
         dialog = self.start_updates()
         dialog.present()
         with patch.object(dialog, 'send'):
-            for theme in ('Dark', 'Vapourwave', 'Retro Terminal', 'Aero'):
+            for theme in THEME_NAMES:
                 w.apply_theme(theme, 'Pink')
                 dialog.receive(dict(type='error', code='missing'))
                 dialog.resize(dialog.minimumWidth(), 200)
@@ -816,7 +816,7 @@ class DashboardTests(unittest.TestCase):
             dialog.startup_check()
             dialog.receive(dict(self.ready_message(), type='progress', received=4, total=8))
             self.assertFalse(dialog.isVisible())
-            for theme in ('Dark', 'Retro Terminal', 'Aero', 'Vapourwave'):
+            for theme in THEME_NAMES:
                 w.settings = replace(w.settings, theme=theme)
                 w.apply_theme()
                 for width, height in ((1160, 830), (1160, 846), (850, 680)):
@@ -1086,7 +1086,7 @@ class DashboardTests(unittest.TestCase):
         w.resize(850, 680)
         dashboard = w.centralWidget().verticalScrollBar()
         notes = 'First change\n\n' + ('- A longer change\n' * 150) + '\n' + 'x' * 2048 + '\n\nLast change'
-        for theme in ('Dark', 'Retro Terminal', 'Aero', 'Vapourwave'):
+        for theme in THEME_NAMES:
             with self.subTest(theme=theme), patch.object(updates, 'installed_notes', return_value=('', notes)):
                 w.settings = replace(w.settings, theme=theme)
                 w.apply_theme()
@@ -1243,7 +1243,7 @@ class DashboardTests(unittest.TestCase):
             choose('Aero', QDialog.DialogCode.Rejected)
             self.assertEqual(w.settings.theme, 'Dark')
             self.assertFalse(saved_file.exists())
-            for name in ('Retro Terminal', 'Aero', 'Vapourwave', 'Dark'):
+            for name in (*THEME_NAMES[1:], 'Dark'):
                 choose(name, QDialog.DialogCode.Accepted)
                 self.assertEqual(w.settings.theme, name)
                 self.assertEqual(Settings.load(saved_file), w.settings)
@@ -1291,20 +1291,69 @@ class DashboardTests(unittest.TestCase):
             write.assert_called_once()
             warning.assert_called_once()
 
+    def test_skyline_city_link_state_and_theme_change(self):
+        w = self.window
+        w.apply_theme('Skyline')
+        for state, stripe in [('UP', '#68d40d'), ('DOWN', '#ff1701'), ('UNKNOWN', '#ffd800')]:
+            w.current = replace(w.current, state=state)
+            w.update_status()
+            self.assertEqual(w.metrics['link'][0].text(), state)
+            self.assertEqual(w.metrics['link'][0].parentWidget().stripe, stripe)
+        w.banner.grab()
+        frame = w.banner.scene.toImage()
+        self.assertEqual(frame.pixelColor(1, 1).name(), '#ffffff')
+        # The middle of the photograph has detailed buildings below the sky.
+        self.assertGreater(len({frame.pixelColor(x, frame.height()*3//4).name()
+                                for x in range(frame.width()//3, frame.width()*2//3)}), 25)
+        w.apply_theme('The Developer', '#000000')
+        for value, _ in w.metrics.values():
+            self.assertIsNone(value.parentWidget().stripe)
+        self.assertEqual(w.graph.plot.colors, app.appearance('The Developer', '#000000'))
+        w.apply_theme('The Developer', '#b1bfce')
+        self.assertEqual(len({w.graph.plot.series_color(i) for i in range(3)}), 3)
+
+    def test_custom_highlight_preview_reverts_on_cancel_and_write_failure(self):
+        w = self.window
+        w.settings = replace(w.settings, theme='The Developer', accent='Coral', developer_highlight='#3e81f6')
+        w.apply_theme()
+        original = w.settings
+        baseline = w.banner.grab().toImage()
+
+        def edit(dialog):
+            dialog._preview_highlight('#ff0000')
+            self.assertEqual(w.colors, app.appearance('The Developer', '#ff0000'))
+            self.assertEqual(w.settings, original)
+            self.assertNotEqual(w.banner.grab().toImage(), baseline)
+            return result
+
+        with (patch.object(app, 'discover', return_value=self.adapters), patch.object(w, 'tick_hardware'),
+              patch.object(app.SettingsDialog, 'exec', edit),
+              patch.object(app, 'save_preferences', side_effect=OSError('Unavailable')) as save,
+              patch.object(app.QMessageBox, 'warning') as warning):
+            for result in (QDialog.DialogCode.Rejected, QDialog.DialogCode.Accepted):
+                w.open_preferences()
+                self.assertEqual(w.settings, original)
+                self.assertEqual(w.banner.grab().toImage(), baseline)
+                self.assertEqual(w.graph.plot.colors, app.appearance('The Developer', '#3e81f6'))
+            save.assert_called_once()
+            warning.assert_called_once()
+
     def test_each_header_uses_the_selected_palette_and_keeps_its_layout(self):
         w = self.window
         banner = w.banner
         size = banner.size()
         artwork = []
         for theme, accent in (('Dark', 'Pink'), ('Dark', 'Coral'), ('Dark', 'Tangerine'),
-                              ('Retro Terminal', 'Pink'), ('Aero', 'Pink'), ('Vapourwave', 'Pink')):
+                              ('Retro Terminal', 'Pink'), ('Aero', 'Pink'), ('Vapourwave', 'Pink'),
+                              ('Skyline', 'Pink'), ('The Developer', '#ffc440'), ('The Developer', '#8a5cf6')):
             with self.subTest(theme=theme, accent=accent):
                 w.apply_theme(theme, accent)
                 self.qt.processEvents()
                 self.assertEqual(banner.size(), size)
                 self.assertTrue(banner.wordmark.isValid() and banner.mark.isValid())
                 frame = banner.grab().toImage()
-                for fraction, ink in zip((0, .5, 1), w.colors.brand):
+                stripe = ('#ff1701',) * 3 if theme == 'Skyline' else w.colors.brand
+                for fraction, ink in zip((0, .5, 1), stripe):
                     sample = frame.pixelColor(round((frame.width()-1)*fraction), frame.height()-2)
                     expected = app.QColor(ink)
                     for actual, target in zip(sample.getRgb(), expected.getRgb()):

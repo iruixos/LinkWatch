@@ -62,7 +62,7 @@ class _Plot(QWidget):
         self.setAccessibleName('Traffic over time')
 
     def series_color(self, group):
-        return (self.colors.muted, self.colors.accent, self.colors.tx)[group]
+        return (self.colors.traffic_total or self.colors.muted, self.colors.accent, self.colors.tx)[group]
 
     def paintEvent(self, _event):
         painter = QPainter(self)
@@ -123,7 +123,7 @@ class _Plot(QWidget):
                 width = 3.6 if group == 0 and overlay else 2.0
                 if direction:
                     if overlay:
-                        color = color.lighter(130)
+                        color = color.darker(125) if self.colors.light else color.lighter(130)
                     width = max(1.4, width - .5)
                 pen = QPen(color, width, style)
                 pen.setCapStyle(Qt.PenCapStyle.FlatCap)

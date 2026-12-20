@@ -5,10 +5,12 @@ from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import (QColor, QFont, QFontMetrics, QIcon,
                            QPainter, QPainterPath, QPen, QPixmap)
 from PySide6.QtSvg import QSvgRenderer
-from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QGridLayout, QRadioButton,
-                                QSizePolicy, QSpinBox, QStyle, QStyleOptionButton, QStyleOptionSpinBox)
+from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QFrame, QGridLayout,
+                                QHBoxLayout, QLabel, QLineEdit, QPushButton, QRadioButton, QScrollArea,
+                                QSizePolicy, QSpinBox, QStyle, QStyleOptionButton, QStyleOptionSpinBox,
+                                QVBoxLayout, QWidget)
 
-from .appearance import THEME_NAMES, appearance
+from .appearance import DEFAULT_HIGHLIGHT, HIGHLIGHTS, THEME_NAMES, appearance, valid_highlight
 from .header_art import banner_art
 
 _ASSETS = Path(__file__).parent
@@ -103,17 +105,13 @@ class Check(QCheckBox):
             p.end()
 
 
-class _ThemeTile(QRadioButton):
-    """A native radio button with a miniature of LinkWatch's network banner."""
+class _GridTile(QRadioButton):
+    """Preserve radio semantics and move by the visible number of columns."""
 
-    def __init__(self, name, artwork):
+    def __init__(self, name):
         super().__init__(name)
-        self.artwork = artwork
-        self.sample = None
         self.setAccessibleName(name)
-        self.setAccessibleDescription('Preview this theme. Use the arrow keys to change themes.')
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setFixedHeight(68)
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
 
     def hitButton(self, point):
@@ -124,7 +122,7 @@ class _ThemeTile(QRadioButton):
         index = group.id(self)
         targets = {Qt.Key.Key_Home: 0, Qt.Key.Key_End: len(group.buttons()) - 1,
                    Qt.Key.Key_Left: index - 1, Qt.Key.Key_Right: index + 1,
-                   Qt.Key.Key_Up: index - 2, Qt.Key.Key_Down: index + 2}
+                   Qt.Key.Key_Up: index - group.columns, Qt.Key.Key_Down: index + group.columns}
         if event.key() not in targets:
             super().keyPressEvent(event)
             return
@@ -133,19 +131,32 @@ class _ThemeTile(QRadioButton):
             target.setFocus(Qt.FocusReason.TabFocusReason)
             target.click()
 
+
+class _ThemeTile(_GridTile):
+    """A native radio button with a miniature of LinkWatch's network banner."""
+
+    def __init__(self, name, artwork):
+        super().__init__(name)
+        self.artwork = artwork
+        self.sample = None
+        self.setAccessibleDescription('Preview this theme. Use the arrow keys to change themes.')
+        self.setFixedHeight(68)
+
     def paintEvent(self, _event):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         colors = self.group().colors
         frame = QPainterPath()
-        frame.addRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 9, 9)
+        radius = {'Skyline': 2, 'The Developer': 0}.get(self.group().currentText(), 9)
+        frame.addRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), radius, radius)
         p.setClipPath(frame)
         p.fillRect(self.rect(), QColor(self.group().selection if self.isChecked() else colors.card))
         size = QSize(self.width(), self.height() - 26)
         ratio = self.devicePixelRatioF()
         if (self.sample is None or self.sample.size() != size * ratio
                 or self.sample.devicePixelRatio() != ratio):
-            palette = appearance(self.text(), self.group().accent)
+            accent = self.group().highlight if self.text() == 'The Developer' else self.group().accent
+            palette = appearance(self.text(), accent)
             self.sample = banner_art(size, ratio, self.text(), palette, self.artwork)
         p.drawPixmap(0, 0, self.sample)
         if self.isChecked():
@@ -182,15 +193,24 @@ class ThemePicker(QButtonGroup):
         self.setObjectName('themePicker')
         self.artwork = QSvgRenderer(str(_ASSETS / 'network-hardware.svg'), self)
         self.accent = 'Pink'
-        grid = QGridLayout()
-        grid.setSpacing(8)
-        layout.addLayout(grid)
+        self.highlight = DEFAULT_HIGHLIGHT
+        self.grid = QGridLayout()
+        self.grid.setSpacing(8)
+        layout.addLayout(self.grid)
         for index, name in enumerate(THEME_NAMES):
             tile = _ThemeTile(name, self.artwork)
             self.addButton(tile, index)
-            grid.addWidget(tile, index // 2, index % 2)
+        self.columns = 0
+        self.set_columns(3)
         self.setCurrentText(theme)
         self.buttonToggled.connect(self._toggled)
+
+    def set_columns(self, columns):
+        if self.columns != columns:
+            self.columns = columns
+            for index, tile in enumerate(self.buttons()):
+                self.grid.removeWidget(tile)
+                self.grid.addWidget(tile, *divmod(index, columns))
 
     def _toggled(self, button, checked):
         if checked:
@@ -202,11 +222,149 @@ class ThemePicker(QButtonGroup):
     def setCurrentText(self, name):
         self.button(THEME_NAMES.index(name)).setChecked(True)
 
-    def set_appearance(self, colors, selection, accent):
+    def set_appearance(self, colors, selection, accent, highlight):
         if self.accent != accent:
             self.accent = accent
             self.button(THEME_NAMES.index('Dark')).sample = None
+        if self.highlight != highlight:
+            self.highlight = highlight
+            self.button(THEME_NAMES.index('The Developer')).sample = None
         self.colors = colors
         self.selection = selection
         for tile in self.buttons():
             tile.update()
+
+
+class _Swatch(_GridTile):
+    def __init__(self, name, rgb):
+        super().__init__(name)
+        self.rgb = rgb
+        self.setToolTip(rgb.upper())
+        self.setAccessibleDescription(f'{rgb.upper()} · Use arrows to choose a highlight colour.')
+        self.setFixedHeight(64)
+
+    def paintEvent(self, _event):
+        colors = self.group().colors
+        p = QPainter(self)
+        rect = self.rect().adjusted(1, 1, -2, -2)
+        p.fillRect(rect.translated(3, 3), QColor('#111317'))
+        p.setBrush(QColor(colors.card if self.isChecked() or self.underMouse() else colors.panel))
+        p.setPen(QPen(QColor(colors.selected if self.isChecked() else
+                             colors.control if self.hasFocus() or self.underMouse() else '#111317'), 3))
+        p.drawRect(rect.adjusted(0, 0, -2, -2))
+        p.fillRect(10, 10, self.width() - 22, 20, QColor(self.rgb))
+        font = self.font()
+        font.setPixelSize(12)
+        font.setWeight(QFont.Weight.DemiBold)
+        font.setUnderline(self.hasFocus())
+        p.setFont(font)
+        p.setPen(QColor(colors.fg))
+        p.drawText(0, 31, self.width() - 2, 25, Qt.AlignmentFlag.AlignCenter, self.text())
+        if self.isChecked():
+            # Two-tone check remains visible on any of the twelve swatches.
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            p.setPen(QPen(QColor('#ffffff'), 1.3))
+            p.setBrush(QColor('#111317'))
+            p.drawEllipse(QPointF(20, 20), 8, 8)
+            p.setPen(QPen(QColor('#ffffff'), 1.8))
+            p.drawPolyline([QPointF(16, 20), QPointF(19, 23), QPointF(24, 17)])
+        p.end()
+
+
+class HighlightDialog(QDialog):
+    """Preview a Developer highlight without committing the preferences draft."""
+    preview = Signal(str)
+
+    def __init__(self, parent, original):
+        super().__init__(parent)
+        self.setWindowTitle('The Developer · Highlight colour')
+        self.setObjectName('highlightDialog')
+        self.resize(QSize(700, 448).boundedTo(parent.size() - QSize(32, 32)))
+        box = QVBoxLayout(self)
+        box.setContentsMargins(20, 16, 20, 16)
+        box.setSpacing(10)
+        heading = QLabel('Highlight colour')
+        heading.setObjectName('settingsHeading')
+        box.addWidget(heading)
+        area = QScrollArea()
+        area.setFrameShape(QFrame.Shape.NoFrame)
+        area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        area.setWidgetResizable(True)
+        area.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        box.addWidget(area, 1)
+        panel = QWidget()
+        content = QVBoxLayout(panel)
+        content.setContentsMargins(0, 2, 0, 2)
+        content.setSpacing(10)
+        grid = QGridLayout()
+        grid.setSpacing(7)
+        content.addLayout(grid)
+        self.presets = QButtonGroup(self)
+        self.presets.columns = 4
+        for index, (name, rgb) in enumerate(HIGHLIGHTS.items()):
+            choice = _Swatch(name, rgb)
+            grid.addWidget(choice, *divmod(index, self.presets.columns))
+            self.presets.addButton(choice, index)
+        line = QHBoxLayout()
+        title = QLabel('Custom hex')
+        self.field = QLineEdit()
+        self.field.setObjectName('highlightHex')
+        self.field.setAccessibleName('Custom highlight colour in hexadecimal')
+        self.field.setPlaceholderText(DEFAULT_HIGHLIGHT.upper())
+        self.field.setFixedWidth(122)
+        title.setBuddy(self.field)
+        line.addWidget(title)
+        line.addWidget(self.field)
+        self.sample = QLabel()
+        self.sample.setFixedSize(34, 29)
+        line.addWidget(self.sample)
+        line.addStretch()
+        self.reset = QPushButton('Use default')
+        self.reset.setAutoDefault(False)
+        line.addWidget(self.reset)
+        content.addLayout(line)
+        self.note = QLabel()
+        self.note.setObjectName('settingsNote')
+        self.note.setWordWrap(True)
+        content.addWidget(self.note)
+        content.addStretch()
+        area.setWidget(panel)
+        actions = QHBoxLayout()
+        actions.addStretch()
+        cancel = QPushButton('Cancel')
+        cancel.setAutoDefault(False)
+        actions.addWidget(cancel)
+        self.apply = QPushButton('Use colour')
+        self.apply.setObjectName('highlightApply')
+        self.apply.setDefault(True)
+        actions.addWidget(self.apply)
+        box.addLayout(actions)
+        self.field.textChanged.connect(self._validate)
+        self.presets.buttonClicked.connect(lambda tile: self.field.setText(tile.rgb.upper()))
+        self.reset.clicked.connect(lambda: self.field.setText(DEFAULT_HIGHLIGHT.upper()))
+        cancel.clicked.connect(self.reject)
+        self.apply.clicked.connect(self.accept)
+        self.field.setText(original.upper())
+        (self.presets.checkedButton() or self.field).setFocus()
+
+    def _validate(self, value):
+        rgb = '#' + value.strip().removeprefix('#').lower()
+        valid = valid_highlight(rgb)
+        self.apply.setEnabled(valid)
+        self.presets.setExclusive(False)
+        for tile in self.presets.buttons():
+            tile.setChecked(tile.rgb == rgb)
+        self.presets.setExclusive(True)
+        if not valid:
+            self.note.setText('Enter six hexadecimal digits, for example #3E81F6.')
+            self.sample.clear()
+            return
+        self.value = rgb
+        self.presets.colors = appearance('The Developer', rgb)
+        self.preview.emit(rgb)
+        for tile in self.presets.buttons():
+            tile.update()
+        sample = QPixmap(self.sample.size())
+        sample.fill(QColor(rgb))
+        self.sample.setPixmap(sample)
+        self.note.setText('Only The Developer uses this colour. Dark shades are lightened where needed for readability.')

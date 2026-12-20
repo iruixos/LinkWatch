@@ -40,6 +40,8 @@ class SystemQtImageTests(unittest.TestCase):
             self.assertEqual(public.read_bytes(), (ROOT / 'packaging/updater/public.pem').read_bytes())
             self.assertEqual((appdir / 'usr/share/linkwatch/CHANGELOG.md').read_bytes(),
                              (ROOT / 'CHANGELOG.md').read_bytes())
+            self.assertEqual((appdir / 'usr/share/linkwatch/linkwatch/skyline.png').read_bytes(),
+                             (ROOT / 'linkwatch/skyline.png').read_bytes())
             der = subprocess.check_output(['openssl', 'pkey', '-pubin', '-in', public, '-outform', 'DER'])
             details = subprocess.check_output([image, '--appimage-extract-and-run', '--update-info'])
             channel = 'stable' if VERSION.replace('.', '').isdigit() else 'preview'

@@ -325,7 +325,8 @@ class UsageGuiTests(unittest.TestCase):
     def test_all_appearances_normal_and_small(self):
         win = self.win
         for theme,accent in [('Dark','Pink'),('Dark','Coral'),('Dark','Tangerine'),
-                             ('Aero','Pink'),('Retro Terminal','Pink'),('Vapourwave','Pink')]:
+                             ('Aero','Pink'),('Retro Terminal','Pink'),('Vapourwave','Pink'),
+                             ('Skyline','Pink'),('The Developer','#ffc440')]:
             win.apply_theme(theme,accent)
             for size in [(1160,830),(850,680)]:
                 win.resize(*size)

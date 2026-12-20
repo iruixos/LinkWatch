@@ -34,6 +34,7 @@ class SourceReleaseTests(unittest.TestCase):
                     ('linkwatch/activityview.py', 0o644), ('linkwatch/socketdiag.py', 0o644),
                     ('linkwatch/usage.py', 0o644), ('linkwatch/activitystore.py', 0o644),
                     ('linkwatch/usageview.py', 0o644), ('tests/test_usage.py', 0o644),
+                    ('linkwatch/skyline.png', 0o644),
                     ('tests/test_usage_ui.py', 0o644),
                 ):
                     entry = bundle.getinfo(f'{prefix}/{name}')

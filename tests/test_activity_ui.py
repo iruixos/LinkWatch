@@ -406,7 +406,7 @@ class IntegrationTests(unittest.TestCase):
         w.resize(850,680)
         w.tabs.setCurrentWidget(p)
         self.c.timer.stop()
-        for theme in ('Dark','Aero','Retro Terminal','Vapourwave'):
+        for theme in ('Dark','Aero','Retro Terminal','Vapourwave','Skyline','The Developer'):
             w.apply_theme(theme,'Pink')
             owners = tuple(Owner(1000, 91000+i, 32, 'f'*15) for i in range(12))
             sock = replace(example(), owners=owners, owner_status='Shared')
@@ -429,7 +429,8 @@ class IntegrationTests(unittest.TestCase):
     def test_theme_and_size(self):
         w = self.win
         for theme,accent in [('Dark','Pink'),('Dark','Coral'),('Dark','Tangerine'),
-                             ('Aero','Pink'),('Retro Terminal','Pink'),('Vapourwave','Pink')]:
+                             ('Aero','Pink'),('Retro Terminal','Pink'),('Vapourwave','Pink'),
+                             ('Skyline','Pink'),('The Developer','#8a5cf6')]:
             w.apply_theme(theme,accent)
             for size in [(1160,830),(850,680)]:
                 w.resize(*size)

@@ -21,7 +21,7 @@
 
 LinkWatch is a Linux desktop monitor for investigating intermittent network links. It shows carrier state, negotiated speed, the connected switch and port when advertised, and a history of link losses and recoveries. Use it to answer questions such as *When did Ethernet go down?*, *How long did recovery take?* and *Which switch port did the adapter see afterward?*
 
-**1.1.0 Beta 5** · LinkWatch can reuse GitHub connections on Python 3.11 when it checks for updates. This release also fixes the portable AppImage build on Debian 12. [Release notes](RELEASE_NOTES.md)
+**1.1.0 Beta 6** adds two [themes](#header-themes). Try the light Skyline dashboard or choose a custom highlight for The Developer. [Release notes](RELEASE_NOTES.md)
 
 ## Run the AppImage
 
@@ -29,25 +29,25 @@ Keep the beta at a separate path to run it alongside stable. The two beta editio
 
 ### System Qt edition for CachyOS and Arch
 
-`LinkWatch-1.1.0-beta.5-x86_64-system-qt.AppImage` uses your system’s `/usr/bin/python3` (Python 3.10+) and PySide6 6.4+ with Qt SVG. This is the option for x86-64-v3 laptops and other x86-64 machines whose distribution supplies the desktop runtime. On CachyOS or Arch, install the dependencies once. If the source installation already runs on this machine, you have them.
+`LinkWatch-1.1.0-beta.6-x86_64-system-qt.AppImage` uses your system’s `/usr/bin/python3` (Python 3.10+) and PySide6 6.4+ with Qt SVG. This is the option for x86-64-v3 laptops and other x86-64 machines whose distribution supplies the desktop runtime. On CachyOS or Arch, install the dependencies once. If the source installation already runs on this machine, you have them.
 
 ```sh
 sudo pacman -S --needed python pyside6 qt6-svg openssl
-sha256sum -c LinkWatch-1.1.0-beta.5-x86_64-system-qt.AppImage.sha256
-chmod +x LinkWatch-1.1.0-beta.5-x86_64-system-qt.AppImage
-./LinkWatch-1.1.0-beta.5-x86_64-system-qt.AppImage
+sha256sum -c LinkWatch-1.1.0-beta.6-x86_64-system-qt.AppImage.sha256
+chmod +x LinkWatch-1.1.0-beta.6-x86_64-system-qt.AppImage
+./LinkWatch-1.1.0-beta.6-x86_64-system-qt.AppImage
 ```
 
 Run the AppImage as your desktop user. For application-menu integration, open the system Qt file in Gear Lever. For an existing Gear Lever installation, use its option to replace the previous AppImage.
 
 ### Bundled edition for x86-64-v3
 
-`LinkWatch-1.1.0-beta.5-x86_64-v3.AppImage` bundles Python, PySide6 and Qt. It requires an **x86-64-v3 CPU and glibc 2.44 or later**. Run `getconf GNU_LIBC_VERSION` to check glibc. In the output of `/lib64/ld-linux-x86-64.so.2 --help`, look for `x86-64-v3 (supported, searched)`. A bare `x86-64-v3` line indicates that this CPU cannot run the bundled edition.
+`LinkWatch-1.1.0-beta.6-x86_64-v3.AppImage` bundles Python, PySide6 and Qt. It requires an **x86-64-v3 CPU and glibc 2.44 or later**. Run `getconf GNU_LIBC_VERSION` to check glibc. In the output of `/lib64/ld-linux-x86-64.so.2 --help`, look for `x86-64-v3 (supported, searched)`. A bare `x86-64-v3` line indicates that this CPU cannot run the bundled edition.
 
 ```sh
-sha256sum -c LinkWatch-1.1.0-beta.5-x86_64-v3.AppImage.sha256
-chmod +x LinkWatch-1.1.0-beta.5-x86_64-v3.AppImage
-./LinkWatch-1.1.0-beta.5-x86_64-v3.AppImage
+sha256sum -c LinkWatch-1.1.0-beta.6-x86_64-v3.AppImage.sha256
+chmod +x LinkWatch-1.1.0-beta.6-x86_64-v3.AppImage
+./LinkWatch-1.1.0-beta.6-x86_64-v3.AppImage
 ```
 
 For either edition, append `--version` to print the version or `--minimized` to start in the tray. If FUSE mounting is unavailable, append `--appimage-extract-and-run` to the launch command. Before removing an AppImage, turn off login startup in Preferences, quit LinkWatch and remove the file or its Gear Lever entry.
@@ -72,7 +72,7 @@ For an AppImage upgraded in place, click the **version number** at the bottom of
 2. Select a version for the installed edition. Choose **Prepare downgrade** for an older build or **Prepare update** for a newer one. LinkWatch checks the release again and verifies the saved AppImage or downloads a fresh copy.
 3. Check the source and destination versions. **Later** keeps your running version. **Restart & downgrade** or **Restart & install** approves the switch. Installing a stable build from the picker turns off pre-releases for this profile. Older builds may lack fixes and may forget settings introduced later.
 
-Returning from **1.1.0-beta.5** to **1.0.10** preserves the regular profile, login path and event history. The older release has its original Updates window. Enable **Include pre-releases** there if you want to try the beta again. Automatic checks may offer a newer stable build, and always ask before restarting. To stay on a particular older build without further offers, disable automatic checks.
+Returning from **1.1.0-beta.6** to **1.0.10** preserves the regular profile, login path and event history. Skyline and The Developer open as Dark in older versions. Saving preferences there can forget the newer theme and highlight. The older release has its original Updates window. Enable **Include pre-releases** there if you want to try the beta again. Automatic checks may offer a newer stable build, and always ask before restarting. To stay on a particular older build without further offers, disable automatic checks.
 
 For a **separate beta**, quit it and open your usual stable copy. Switching that separate AppImage to stable replaces only its executable and opens the regular profile. Close any running stable copy first. The beta profile stays separate.
 
@@ -121,14 +121,14 @@ You need Bash, Python 3 and PySide6 (Qt 6). The supplied installer uses `/usr/bi
 sudo pacman -S --needed python pyside6 unzip
 ```
 
-Download **Source code (zip)** from the [Beta 5 release](https://github.com/iruixos/LinkWatch/releases/tag/beta-1.1.0-5), extract the archive and run `./install.sh` inside the extracted folder as your regular desktop user. The repository root contains the full source.
+Download **Source code (zip)** from the [Beta 6 release](https://github.com/iruixos/LinkWatch/releases/tag/beta-1.1.0-6), extract the archive and run `./install.sh` inside the extracted folder as your regular desktop user. The repository root contains the full source.
 
 If you have the separate maintainer archive and its matching `SHA256SUMS`, you can use these commands. The checksum applies only to that archive. GitHub generates its own source archives with different filenames and bytes.
 
 ```sh
 sha256sum -c SHA256SUMS
-unzip iruixos-linkwatch-1.1.0-beta.5.zip
-cd iruixos-linkwatch-1.1.0-beta.5
+unzip iruixos-linkwatch-1.1.0-beta.6.zip
+cd iruixos-linkwatch-1.1.0-beta.6
 ./install.sh
 ```
 
@@ -212,9 +212,9 @@ Open **Monitoring…** from Usage or **Preferences → Monitoring** to change th
 
 Open **Preferences** from the dashboard or tray. Choose a section in the sidebar. Each section scrolls independently so you can always reach **Save preferences** and **Cancel**.
 
-![LinkWatch Preferences showing the four theme previews, Dark accent and live traffic view](docs/preferences.png)
+![LinkWatch Preferences showing all six theme previews, Dark accent and live traffic view](docs/preferences.png)
 
-- **Appearance** previews the theme on the dashboard. Choose a tile with the mouse or arrow keys. Dark also offers Pink, Coral and Tangerine accents. Choose a combined graph or separate traffic tabs here.
+- **Appearance** previews the theme on the dashboard. Choose a tile with the mouse or arrow keys. Dark has Pink, Coral and Tangerine accents. The Developer has its own highlight colour. Choose a combined graph or separate traffic tabs here.
 - **Adapter** opens first when a device needs review. Choose an interface, give it a friendly name and check its speed profile.
 - **Monitoring** controls adapter and hardware polling, live socket sampling and optional usage storage. Kernel events continue between samples.
 - **Events** controls desktop notifications, packet drop logging and kernel message filters.
@@ -225,9 +225,15 @@ Open **Preferences** from the dashboard or tray. Choose a section in the sidebar
 
 ### Header themes
 
-From top to bottom, Dark uses a network constellation, Retro Terminal shows a green signal trace, Aero connects glass nodes across translucent ribbons, and Vapourwave places a sunset above a wireframe grid.
+**Skyline** is LinkWatch’s light theme. The link panel turns green for an active carrier, red for a lost carrier and yellow when the state is uncertain. The graph uses solid lines for received traffic and dashed lines for transmitted traffic.
 
-![The four LinkWatch headers in Dark, Retro Terminal, Aero and Vapourwave](docs/theme-headers.png)
+**The Developer** pairs square charcoal panels with a miniature code editor. Choose **Highlight colour** to preview [12 presets](docs/highlights.png) or enter a six-digit hex value, such as `#3E81F6`. **Use colour** keeps the choice in the draft. **Save preferences** applies it. Dark shades are lightened where necessary to keep text readable. **Use default** restores Amber Gold. Switching to Dark brings back its own saved accent.
+
+The other four themes are Dark, the default network constellation, Retro Terminal with a green signal trace, Aero with translucent ribbons and Vapourwave with a sunset above a wireframe grid.
+
+![LinkWatch headers for Dark, Retro Terminal, Aero, Vapourwave, Skyline and The Developer](docs/theme-headers.png)
+
+[Skyline dashboard](docs/skyline-dashboard.png) · [The Developer dashboard](docs/developer-dashboard.png)
 
 ## Login and window behaviour
 
@@ -298,7 +304,7 @@ The helper installer needs a C compiler and `setcap`. On CachyOS or Arch you can
 **AppImage install.** An existing helper works across upgrades. For a first installation, extract the two setup files and their license to a new directory. Use the path to your AppImage, including its Gear Lever filename if you integrated it.
 
 ```sh
-./LinkWatch-1.1.0-beta.5-x86_64-system-qt.AppImage --appimage-extract-and-run --extract-traffic-helper ./LinkWatch-helper && sudo ./LinkWatch-helper/install-traffic-helper.sh
+./LinkWatch-1.1.0-beta.6-x86_64-system-qt.AppImage --appimage-extract-and-run --extract-traffic-helper ./LinkWatch-helper && sudo ./LinkWatch-helper/install-traffic-helper.sh
 ```
 
 LinkWatch retries automatically and starts drawing the split graphs after a complete sampling interval. Earlier gaps stay blank.
@@ -337,7 +343,7 @@ QT_QPA_PLATFORM=offscreen /usr/bin/python -m unittest discover -s tests -v
 /usr/bin/python build_release.py
 ```
 
-The build writes `dist/iruixos-linkwatch-1.1.0-beta.5.zip` and `dist/SHA256SUMS`. The repository root contains the official source. Archived development builds and generated release artifacts are excluded from the release payload. [Verification guide](TESTING.md) · [Release notes](RELEASE_NOTES.md) · [Sign and publish an AppImage update](UPDATES.md)
+The build writes `dist/iruixos-linkwatch-1.1.0-beta.6.zip` and `dist/SHA256SUMS`. The repository root contains the official source. Archived development builds and generated release artifacts are excluded from the release payload. [Verification guide](TESTING.md) · [Release notes](RELEASE_NOTES.md) · [Sign and publish an AppImage update](UPDATES.md)
 
 Build AppImages using Python 3.11+ and OpenSSL 3+. Each image includes the public verification key. Run `--update-info` on the finished AppImage to inspect its edition, version, revision and key fingerprint.
 

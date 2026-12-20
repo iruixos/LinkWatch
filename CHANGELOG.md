@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.1.0-beta.6 · December 19, 2026
+
+Open **Preferences → Appearance** to try two new themes.
+
+- **Skyline** pairs a bright city panorama with white panels, a red active tab and bold colours for link status and traffic.
+- **The Developer** uses charcoal panels, square controls and a code-inspired header. Open **Highlight colour** to try 12 presets or enter your own six-digit hex colour.
+
+The Developer remembers its highlight separately from Dark’s accent. Preview either theme while monitoring continues. **Save preferences** keeps the changes and **Cancel** restores your previous colours.
+
 ## 1.1.0-beta.5 · December 19, 2026
 
 On systems with Python 3.11, LinkWatch can now fetch several release files over the same GitHub connection. This can shorten the wait before an update starts downloading.

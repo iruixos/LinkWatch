@@ -1,9 +1,43 @@
 """Colour roles and Qt styles for the iruixos dashboard themes."""
 from dataclasses import dataclass, replace
+from functools import lru_cache
+import re
 
 # These are the original LinkWatch accents from the iruixos Plasma colour schemes.
 ACCENTS = {'Pink': ('#ff99cb', '#f527a5'), 'Coral': ('#ff9bad', '#fb4a79'),
            'Tangerine': ('#ffb382', '#ff923e')}
+
+# The same swatches and reading colours as DiskLens. Keep the actual choice
+# separate from the lighter tints used for text and selected controls.
+HIGHLIGHTS = {
+    'Electric Blue': '#3e81f6', 'Electric Cyan': '#27d1ee', 'Refined Cyan': '#5eacd4',
+    'Warm Amber': '#f59d22', 'Emerald Mint': '#37d298', 'Rose Pink': '#f4415e',
+    'Violet': '#8a5cf6', 'Crimson Red': '#ef4646', 'Slate Silver': '#92a2b6',
+    'Ocean Teal': '#1bb7a5', 'Amber Gold': '#ffc440', 'Bronze': '#d39f20',
+}
+DEFAULT_HIGHLIGHT = HIGHLIGHTS['Amber Gold']
+
+
+def valid_highlight(value: str) -> bool:
+    return isinstance(value, str) and re.fullmatch(r'#[0-9a-fA-F]{6}', value) is not None
+
+
+def _rgb(value):
+    return bytes.fromhex(value[1:])
+
+
+def _readable_tint(sample, threshold):
+    def linear(channel):
+        v = channel / 255
+        return v / 12.92 if v <= .04045 else ((v + .055) / 1.055) ** 2.4
+
+    rgb = _rgb(sample)
+    for step in range(101):
+        tint = bytes(round(v + (255 - v) * step / 100) for v in rgb)
+        r, g, b = map(linear, tint)
+        if .2126 * r + .7152 * g + .0722 * b >= threshold:
+            return '#' + tint.hex()
+    return '#ffffff'
 
 
 @dataclass(frozen=True)
@@ -22,6 +56,9 @@ class Palette:
     tx: str
     brand: tuple[str, str, str]
     cube_inside: str
+    light: bool = False
+    control: str = ''
+    traffic_total: str = ''
 
 
 _PALETTES = {
@@ -45,8 +82,39 @@ _PALETTES = {
         fg='#faf4ff', muted='#bfb2db', good='#85f4cf', warn='#ffd39f', bad='#ff9fae',
         accent='#ff9ce3', selected='#b398ff', tx='#56eee8',
         brand=('#ff71d8', '#b398ff', '#56eee8'), cube_inside='#8357bb'),
+    'Skyline': Palette(
+        bg='#f7fbff', panel='#ffffff', card='#eaf5ff', border='#b2cce4',
+        fg='#060c1c', muted='#354d68', good='#006334', warn='#854000', bad='#940306',
+        accent='#0048cb', selected='#003db5', tx='#bf1400',
+        brand=('#e41003', '#dc0c02', '#d90802'), cube_inside='#940306',
+        light=True, control='#486887'),
+    'The Developer': Palette(
+        bg='#1c1e22', panel='#262b35', card='#2f3440', border='#505a69',
+        fg='#f2f4f8', muted='#b1bfce', good='#57e8ae', warn='#ffb481', bad='#ff979e',
+        accent=DEFAULT_HIGHLIGHT, selected=DEFAULT_HIGHLIGHT, tx='#35d4ee',
+        brand=(DEFAULT_HIGHLIGHT,) * 3, cube_inside='#654c22', control='#8394a9'),
 }
 THEME_NAMES = tuple(_PALETTES)
+
+
+@lru_cache(maxsize=32)
+def _developer(highlight):
+    fill = _readable_tint(highlight, .24)
+    text = _readable_tint(highlight, .46)
+    palette = _PALETTES['The Developer']
+
+    # Keep all three overlay lines distinct, even with a custom grey that
+    # matches the usual total. Prefer the regular neutral for the total.
+    def distance(a, b):
+        return sum((x - y) ** 2 for x, y in zip(_rgb(a), _rgb(b)))
+
+    series = ('#35d4ee', '#ff8ba1', '#ffc440')
+    tx = max(series, key=lambda ink: distance(text, ink))
+    total = palette.muted
+    if distance(text, total) < 75 ** 2:
+        total = max(series, key=lambda ink: min(distance(text, ink), distance(tx, ink)))
+    return replace(palette, accent=text, selected=fill, brand=(fill,) * 3, tx=tx,
+                   traffic_total=total)
 
 
 def appearance(theme: str, accent: str) -> Palette:
@@ -56,7 +124,17 @@ def appearance(theme: str, accent: str) -> Palette:
         brand = {'Coral': ('#fb4a79', '#ff736c', '#ffac94'),
                  'Tangerine': ('#ff923e', '#ffb450', '#ffdf86')}.get(accent, palette.brand)
         return replace(palette, accent=ink, selected=highlight, brand=brand)
+    if theme == 'The Developer':
+        return _developer(accent if valid_highlight(accent) else DEFAULT_HIGHLIGHT)
     return palette
+
+
+def _corners(style: str, theme: str) -> str:
+    """Keep the geometry of every control when changing its corner radius."""
+    if theme in ('Skyline', 'The Developer'):
+        radius = 2 if theme == 'Skyline' else 0
+        return re.sub(r'border-radius: *[0-9]+px', f'border-radius: {radius}px', style)
+    return style
 
 
 def stylesheet(theme: str, p: Palette) -> str:
@@ -130,7 +208,7 @@ def stylesheet(theme: str, p: Palette) -> str:
     QScrollBar::handle:vertical {{ background: {p.border}; border-radius: 4px; min-height: 24px; }}
     QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
     """
-    return base + _EXTRA_STYLES.get(theme, '')
+    return _corners(base, theme) + _EXTRA_STYLES.get(theme, '')
 
 
 _EXTRA_STYLES = {
@@ -166,16 +244,48 @@ _EXTRA_STYLES = {
             stop:0 #40234f, stop:.55 #362553, stop:1 #25334c); }
         QTabBar::tab:selected { border-bottom-color: #56eee8; }
     """,
+    'Skyline': """
+        QFrame#metric { background: #ffffff; }
+        QPushButton, QComboBox, QSpinBox, QLineEdit { background: #ffffff; border-color: #486887; }
+        QLineEdit { placeholder-text-color: #354d68; }
+        QPushButton:hover, QComboBox:hover { background: #e3f4ff; border-color: #0048cb; }
+        QPushButton:pressed { background: #cceaff; }
+        QPushButton:focus, QComboBox:focus, QSpinBox:focus, QLineEdit:focus { border-color: #0048cb; }
+        QPushButton#installUpdate, QPushButton#closeUpdate { background: #d90802; color: #ffffff; }
+        QHeaderView::section { background: #ffffff; color: #060c1c; border-bottom: 2px solid #0048cb; }
+        QHeaderView::section:hover { background: #0048cb; color: #ffffff; }
+        QTabBar::tab { background: #f7fbff; }
+        QTabBar::tab:hover { background: #eaf5ff; }
+        QTabBar::tab:selected { background: #ffffff; color: #bd1001; border-bottom: 3px solid #ff1701; }
+        QScrollBar::handle:vertical { background: #486887; }
+    """,
+    'The Developer': """
+        QFrame#metric, QFrame#panel { background: #262b35; border-color: #111317; }
+        QTabWidget::pane, QTableView, QTreeView, QPlainTextEdit { border-color: #111317; }
+        QTableView:focus, QTreeView:focus, QPlainTextEdit:focus { border-color: palette(link); }
+        QHeaderView::section { color: #d0d7e1; border-bottom: 1px solid #111317; }
+        QPushButton, QComboBox, QLineEdit, QSpinBox { border-color: #8394a9; background: #191c21; }
+        QPushButton { background: #262b35; font-weight: 600; }
+        QLineEdit { placeholder-text-color: #b1bfce; }
+        QPushButton:hover, QPushButton:focus, QLineEdit:focus, QComboBox:focus, QSpinBox:focus {
+            border-color: palette(link); }
+        QPushButton#installUpdate, QPushButton#closeUpdate, QFrame#activityPane QPushButton:checked {
+            background: palette(highlight); color: #111317; border-color: #111317; }
+        QTabBar::tab { padding: 6px 15px; border: 2px solid transparent; font-weight: 600; }
+        QTabBar::tab:hover { background: #2f3440; }
+        QTabBar::tab:selected { background: palette(highlight); color: #111317; border: 2px solid #111317; }
+        QScrollBar::handle:vertical { background: #8394a9; }
+    """,
 }
 
 
 def preferences_style(theme: str, p: Palette, selection: str) -> str:
     """DiskLens settings geometry, using the active LinkWatch colours."""
-    control = '#917d94' if theme == 'Dark' else p.border
+    control = '#917d94' if theme == 'Dark' else p.control or p.border
     secondary = '#cdc5cf' if theme == 'Dark' else p.muted
     text = '#bdb2c2' if theme == 'Dark' else p.muted
     start, mid, end = p.brand
-    return f"""
+    style = f"""
     QDialog#settingsDialog, QFrame#settingsFooter, QWidget#settingsPage,
     QScrollArea#settingsScroll, QStackedWidget#settingsPages {{ background: {p.bg}; }}
     QDialog#settingsDialog QWidget {{ font-size: 14px; color: {p.fg}; }}
@@ -240,3 +350,28 @@ def preferences_style(theme: str, p: Palette, selection: str) -> str:
     QDialog#settingsDialog QPushButton#saveSettings:hover {{ background: {p.accent}; }}
     QDialog#settingsDialog QPushButton#saveSettings:focus {{ border-color: {p.fg}; text-decoration: underline; }}
     """
+    if theme == 'Skyline':
+        style += """
+        QDialog#settingsDialog QPushButton, QDialog#settingsDialog QComboBox,
+        QDialog#settingsDialog QLineEdit, QDialog#settingsDialog QSpinBox { background: #ffffff; }
+        QDialog#settingsDialog QPushButton#saveSettings { background: #d90802; color: #ffffff; }
+        QDialog#settingsDialog QPushButton#saveSettings:hover { background: #bd1001; }
+        QListWidget#settingsSections::item:selected { background: #ffffff; color: #0048cb;
+            border-left: 3px solid #ff1701; }
+        """
+    elif theme == 'The Developer':
+        style += f"""
+        QFrame#settingsRail {{ background: #141619; border-right: 3px solid #101215; }}
+        QFrame#settingsFooter {{ background: {p.panel}; border-top: 3px solid #141619; }}
+        QFrame#settingsCard {{ border: 2px solid #111317; border-right-width: 4px; border-bottom-width: 4px; }}
+        QListWidget#settingsSections::item {{ font-weight: 600; }}
+        QListWidget#settingsSections::item:selected {{ background: {p.selected}; color: #111317; }}
+        QListWidget#settingsSections:focus::item:selected {{ border-color: {p.fg}; }}
+        QDialog#settingsDialog QComboBox, QDialog#settingsDialog QLineEdit,
+        QDialog#settingsDialog QSpinBox {{ background: #191c21; }}
+        QDialog#settingsDialog QPushButton#highlightApply,
+        QDialog#settingsDialog QPushButton#saveSettings {{ background: {p.selected}; color: #111317; }}
+        QDialog#settingsDialog QPushButton#highlightApply:focus {{ border-color: {p.fg}; }}
+        QDialog#settingsDialog QPushButton#highlightApply:disabled {{ background: {p.card}; color: {p.muted}; }}
+        """
+    return _corners(style, theme)
