@@ -5,7 +5,7 @@
 <h1 align="center">LinkWatch</h1>
 
 <p align="center">
-  <strong>Track Ethernet and Wi-Fi dropouts and recovery times on Linux.</strong>
+  <strong>Monitor Ethernet, Wi-Fi and VPN connections on Linux.</strong>
 </p>
 
 <p align="center">
@@ -16,21 +16,21 @@
 </p>
 
 <p align="center">
-  <img src="docs/dashboard.png" alt="LinkWatch dashboard showing link state, negotiated speed, connected switch, traffic and event history with sample data." width="800" />
+  <img src="docs/dashboard.png" alt="LinkWatch dashboard showing link state, negotiated speed, connected switch, traffic and General with sample addresses." width="800" />
 </p>
 
 LinkWatch is a Linux desktop monitor for investigating intermittent network links. It shows carrier state, negotiated speed, the connected switch and port when advertised, and a history of link losses and recoveries. Use it to answer questions such as *When did Ethernet go down?*, *How long did recovery take?* and *Which switch port did the adapter see afterward?*
 
-**1.1.0 Beta 7** keeps the dashboard maximised when you open Preferences, handles more Wi-Fi and USB adapters, and adds a portable build for a wider range of Linux desktops. [Release notes](RELEASE_NOTES.md)
+**1.1.0 Beta 8** opens on **General**. Check local IP and DNS settings, follow several adapters at once, review VPN interruptions and see which interfaces applications may use. [Release notes](RELEASE_NOTES.md) · [Monitoring guide](docs/monitoring.md)
 
 ## Run the AppImage
 
-For most Linux desktops, download **LinkWatch-1.1.0-beta.7-x86_64.AppImage** and its matching `.sha256` from [Beta 7](https://github.com/iruixos/LinkWatch/releases/tag/beta-1.1.0-7). This edition includes Python, Qt 6.8.3 and the tools for signed updates. Save it in a folder you own, separately from stable, and run it as your desktop user.
+For most Linux desktops, download **LinkWatch-1.1.0-beta.8-x86_64.AppImage** and its matching `.sha256` from [Beta 8](https://github.com/iruixos/LinkWatch/releases/tag/beta-1.1.0-8). This edition includes Python, Qt 6.8.3 and the tools for signed updates. Save it in a folder you own, separately from stable, and run it as your desktop user.
 
 ```sh
-sha256sum -c LinkWatch-1.1.0-beta.7-x86_64.AppImage.sha256
-chmod +x LinkWatch-1.1.0-beta.7-x86_64.AppImage
-./LinkWatch-1.1.0-beta.7-x86_64.AppImage
+sha256sum -c LinkWatch-1.1.0-beta.8-x86_64.AppImage.sha256
+chmod +x LinkWatch-1.1.0-beta.8-x86_64.AppImage
+./LinkWatch-1.1.0-beta.8-x86_64.AppImage
 ```
 
 Run one beta edition at a time. Separate beta downloads share a beta profile. For a login shortcut, open **Preferences → Startup**. If you integrate a copy with Gear Lever, replace an existing entry only when you intend to update that installation.
@@ -58,7 +58,7 @@ LinkWatch updates within the installed edition. The two earlier editions remain 
 | `-x86_64-system-qt.AppImage` | System `/usr/bin/python3` 3.10+ and PySide6 6.4+ with Qt Widgets, Network and SVG. On Arch and CachyOS, install `python pyside6 qt6-svg openssl`. |
 | `-x86_64-v3.AppImage` | Bundled Python and Qt for x86-64-v3 CPUs and glibc 2.44+. Check `getconf GNU_LIBC_VERSION` and look for `x86-64-v3 (supported, searched)` in `/lib64/ld-linux-x86-64.so.2 --help`. |
 
-All editions can use the host’s `journalctl`, `nmcli`, `ethtool` and `iw` when available. The [optional traffic helper](#traffic-and-preferences) adds Local and Internet breakdowns. Before removing a copy, disable its login startup in Preferences and quit LinkWatch.
+All editions use available local Linux tools. `journalctl`, `ethtool` and `iw` provide journal and hardware data. `ip`, `nmcli`, `busctl`, `resolvectl` and `wg` can supply [additional network and VPN details](docs/monitoring.md#permissions-and-privacy). The [optional traffic helper](#traffic-and-preferences) adds Local and Internet breakdowns. Before removing a copy, disable its login startup in Preferences and quit LinkWatch.
 
 ## AppImage updates
 
@@ -80,7 +80,7 @@ For an AppImage upgraded in place, click the **version number** at the bottom of
 
 **The portable x86_64 edition starts with Beta 7.** Stable 1.0.10 has no matching portable build. To leave the beta, quit and open a separate compatible stable copy if you have one. In-app switches between editions are unavailable.
 
-For the system Qt and v3 editions, returning from **1.1.0-beta.7** to **1.0.10** preserves the regular profile, login path and event history. Skyline and The Developer open as Dark in older versions. Saving preferences there can forget the newer theme and highlight. The older release has its original Updates window. Enable **Include pre-releases** there if you want to try the beta again. Automatic checks may offer a newer stable build, and always ask before restarting. To stay on a particular older build without further offers, disable automatic checks.
+For the system Qt and v3 editions, returning from **1.1.0-beta.8** to **1.0.10** preserves the regular profile, login path and event history. Skyline and The Developer open as Dark in older versions. Saving preferences there can forget the newer theme, highlight, monitored group and VPN choices. The older release has its original Updates window. Enable **Include pre-releases** there if you want to try the beta again. Automatic checks may offer a newer stable build, and always ask before restarting. To stay on a particular older build without further offers, disable automatic checks.
 
 For a **separate beta**, quit it and open your usual stable copy. Switching that separate AppImage to stable replaces only its executable and opens the regular profile. Close any running stable copy first. The beta profile stays separate.
 
@@ -129,14 +129,14 @@ The supplied installer needs Bash, `/usr/bin/python3` 3.10+ and PySide6 6.4+ wit
 sudo pacman -S --needed python pyside6 qt6-svg unzip
 ```
 
-Download **Source code (zip)** from the [Beta 7 release](https://github.com/iruixos/LinkWatch/releases/tag/beta-1.1.0-7), extract the archive and run `./install.sh` inside the extracted folder as your regular desktop user. The repository root contains the full source.
+Download **Source code (zip)** from the [Beta 8 release](https://github.com/iruixos/LinkWatch/releases/tag/beta-1.1.0-8), extract the archive and run `./install.sh` inside the extracted folder as your regular desktop user. The repository root contains the full source.
 
 If you have the separate maintainer archive and its matching `SHA256SUMS`, you can use these commands. The checksum applies only to that archive. GitHub generates its own source archives with different filenames and bytes.
 
 ```sh
 sha256sum -c SHA256SUMS
-unzip iruixos-linkwatch-1.1.0-beta.7.zip
-cd iruixos-linkwatch-1.1.0-beta.7
+unzip iruixos-linkwatch-1.1.0-beta.8.zip
+cd iruixos-linkwatch-1.1.0-beta.8
 ./install.sh
 ```
 
@@ -172,19 +172,31 @@ Beta 7 was checked locally on Intel Wi-Fi and Realtek Ethernet. Automated tests 
 
 ## First use
 
-1. Open **Preferences → Adapter**, confirm the selected interface and review the expected speed. Select **Save preferences** to acknowledge the selection. To monitor the same adapter across restarts, clear **Select by traffic at launch**.
+1. Start on **General**, the first tab on the left. Open **Preferences → Adapter**, tick one or more interfaces, choose the dashboard adapter and review its speed. Select **Save preferences** to acknowledge the selection. To monitor the same adapter across restarts, clear **Select by traffic at launch**.
 2. Read **Current link** and **Negotiated speed** on the dashboard. Automatic mode learns the first usable speed for the adapter. Use **Use current link speed** to change that baseline, or enter a manual minimum. A manual value of zero disables speed warnings.
 3. Read **Connected switch** for the advertised neighbor and port. Open **Events** to compare switch-port observations with the driver’s link-down and recovery messages.
 4. Open **Outages & stability** to select an outage and inspect its duration and nearby observations. Use **Hardware diagnostics** for driver statistics, PCIe details and available SFP readings.
 5. Close the dashboard to keep monitoring in the tray when the desktop provides one. To end the session, press **Ctrl+Q** in the dashboard or choose **Quit monitoring** in the tray menu. If no system tray is available, LinkWatch opens the dashboard even when launched minimized.
 
-Startup adapter selection samples existing traffic, preferring connected physical adapters. If automatic selection starts before any adapter exists, it waits for the first available adapter. Once selected, the adapter stays selected throughout the session, including a disconnect. Each adapter can have a friendly name and speed profile. Wi-Fi’s automatic reference follows different rules from wired minimum-speed warnings because radio rates vary.
+With one adapter and automatic selection enabled, LinkWatch samples existing traffic, preferring connected physical adapters. If automatic selection starts before any adapter exists, it waits for the first available adapter. Once selected, the adapter stays selected throughout the session, including a disconnect. Each adapter can have a friendly name and speed profile. Wi-Fi’s automatic reference follows different rules from wired minimum-speed warnings because radio rates vary.
+
+## Monitoring multiple adapters
+
+![Select several adapters and choose a dashboard adapter in Preferences](docs/preferences-adapters.png)
+
+Use the selector below the banner to switch the graph and **General** between checked adapters. Their independent histories keep running. **General** shows local IPv4 addresses, netmasks, IPv6 prefixes, MAC address, gateways, DNS and the DHCPv4 server when available. **Copy details** puts these local settings on your clipboard.
+
+Open **Adapters & VPN** to compare rates side by side. Filter by monitored devices, VPNs and tunnels, or all adapters. Choose **Show on dashboard** to focus a monitored device. In **Events**, use **All monitored** to combine history. Choose **VPN history** in **Adapters & VPN** to see tunnel events. The [monitoring guide](docs/monitoring.md) explains VPN labels, permission limits, overrides and retention.
+
+![Example wired, Wi-Fi and VPN connections with separate counters](docs/adapters.png)
 
 ## Network activity
 
-This beta adds a fourth tab after **Hardware diagnostics**. Open **Network activity → Connections** and type part of an application name, PID, IP or port. Choose **Listening ports** for TCP listeners and bound UDP sockets. Use the protocol and address-family filters, or **Hide loopback**, to narrow the list. Click a column heading to sort. Press **Enter** on a row for **Details** or **Ctrl+C** to copy its address and port.
+Open **Network activity → Connections** and type part of an application name, PID, IP or port. Choose **Listening ports** for TCP listeners and bound UDP sockets. Use the protocol and address-family filters, or **Hide loopback**, to narrow the list. Click a column heading to sort. Press **Enter** on a row for **Details** or **Ctrl+C** to copy its address and port.
 
-The table covers **all interfaces in LinkWatch’s network namespace**. The traffic graph above it still follows the selected adapter. A socket may have an explicit interface binding, but the table cannot determine the route a packet took. Socket observations never change kernel outage counts or downtime.
+The table starts with **all interfaces in LinkWatch’s network namespace**. Filter by dashboard adapter, monitored group, individual link, unknown adapter or VPN. The graph still follows the dashboard adapter. **VPN routes** uses the kernel’s current route estimate. **Bind** identifies an explicit binding and **IP** identifies a unique local address match. Neither proves the path a packet took. Socket observations never change kernel outage counts or downtime. [How to interpret these labels](docs/monitoring.md#interpret-route-information)
+
+![Connections with route estimates and per-interface filters](docs/connections.png)
 
 * **Connections** includes TCP and UDP sockets with a default peer. A TCP handshake observed during the session can indicate likely direction. Most existing connections will say **Unknown**. A UDP peer alone tells you nothing about transferred bytes.
 * **Listening ports** distinguishes wildcard, loopback and specific binds. Firewall rules can prevent access to a bound port.
@@ -211,7 +223,7 @@ Use **Today**, **This week** or **This month**, then the arrows to compare perio
 
 | Source | What the totals include |
 | --- | --- |
-| Adapter | Changes in the selected device’s RX and TX counters while the link is up. Includes UDP and other traffic. |
+| Adapter | Changes in each checked device’s RX and TX counters while up. Switch the dashboard to inspect one device at a time. Avoid adding a VPN to its underlying link. |
 | Observed TCP | Received and acknowledged bytes attributed to applications across all interfaces, excluding loopback. |
 | Loopback TCP | Local TCP transfers, shown separately when observed. Both ends may be counted. |
 
@@ -228,12 +240,12 @@ Open **Monitoring…** from Usage or **Preferences → Monitoring** to change th
 
 Open **Preferences** from the dashboard or tray. Choose a section in the sidebar. Each section scrolls independently so you can always reach **Save preferences** and **Cancel**.
 
-![LinkWatch Preferences showing all six theme previews, Dark accent and live traffic view](docs/preferences.png)
+![LinkWatch Preferences showing all six themes, The Developer highlight and live traffic view](docs/preferences.png)
 
 - **Appearance** previews the theme on the dashboard. Choose a tile with the mouse or arrow keys. Dark has Pink, Coral and Tangerine accents. The Developer has its own highlight colour. Choose a combined graph or separate traffic tabs here.
-- **Adapter** opens first when a device needs review. Choose an interface, give it a friendly name and check its speed profile.
+- **Adapter** opens first when a device needs review. Tick the interfaces to monitor and set friendly names, speed profiles and VPN detection.
 - **Monitoring** controls adapter and hardware polling, live socket sampling and optional usage storage. Kernel events continue between samples.
-- **Events** controls desktop notifications, packet drop logging and kernel message filters.
+- **Events** controls desktop notifications, VPN alerts, packet drop logging and kernel message filters.
 - **Startup** controls the login launcher and whether the dashboard opens or starts in the tray.
 - **About** shows the app version, traffic helper availability and project links.
 
@@ -243,7 +255,9 @@ Open **Preferences** from the dashboard or tray. Choose a section in the sidebar
 
 **Skyline** is LinkWatch’s light theme. The link panel turns green for an active carrier, red for a lost carrier and yellow when the state is uncertain. The graph uses solid lines for received traffic and dashed lines for transmitted traffic.
 
-**The Developer** pairs square charcoal panels with a miniature code editor. Choose **Highlight colour** to preview [12 presets](docs/highlights.png) or enter a six-digit hex value, such as `#3E81F6`. **Use colour** keeps the choice in the draft. **Save preferences** applies it. Dark shades are lightened where necessary to keep text readable. **Use default** restores Amber Gold. Switching to Dark brings back its own saved accent.
+**The Developer** pairs square charcoal panels with a miniature code editor. Choose **Highlight colour** to preview [12 presets](docs/highlights.png) or enter a six-digit hex value, such as `#3B82F6`. **Use colour** keeps the choice in the draft. **Save preferences** applies it. Dark shades are lightened where necessary to keep text readable. **Use default** restores Axi Gold. Earlier saved highlights keep their original hex values. Switching to Dark brings back its own saved accent.
+
+The Developer adapts the outlined [Axi design rules](https://github.com/darkharasho/axi-design/blob/c1aee40d7e7cc64ab363607dabdc8ab017ff86d8/docs/RULES.md) and [official accents](https://github.com/darkharasho/axi-design/blob/c1aee40d7e7cc64ab363607dabdc8ab017ff86d8/accents.json) by darkharasho. LinkWatch draws flat panels, solid offset shadows, square controls and diamond details in Qt. The traffic graph pairs the highlight with neutral lines. [Attribution and licence](docs/axi-design.txt)
 
 The other four themes are Dark, the default network constellation, Retro Terminal with a green signal trace, Aero with translucent ribbons and Vapourwave with a sunset above a wireframe grid.
 
@@ -320,7 +334,7 @@ The portable AppImage includes a prebuilt counter. Its installer checks the extr
 **AppImage install.** An existing helper works across upgrades. For a first installation, extract the helper files and their license to a new directory. Use the path to your AppImage, including its Gear Lever filename if you integrated it.
 
 ```sh
-./LinkWatch-1.1.0-beta.7-x86_64.AppImage --appimage-extract-and-run --extract-traffic-helper ./LinkWatch-helper && sudo ./LinkWatch-helper/install-traffic-helper.sh
+./LinkWatch-1.1.0-beta.8-x86_64.AppImage --appimage-extract-and-run --extract-traffic-helper ./LinkWatch-helper && sudo ./LinkWatch-helper/install-traffic-helper.sh
 ```
 
 LinkWatch retries automatically and starts drawing the split graphs after a complete sampling interval. Earlier gaps stay blank.
@@ -359,7 +373,7 @@ QT_QPA_PLATFORM=offscreen /usr/bin/python3 -m unittest discover -s tests -v
 /usr/bin/python3 build_release.py
 ```
 
-The build writes `dist/iruixos-linkwatch-1.1.0-beta.7.zip` and `dist/SHA256SUMS`. The repository root contains the official source. Archived development builds and generated release artifacts are excluded from the release payload. [Verification guide](TESTING.md) · [Release notes](RELEASE_NOTES.md) · [Sign and publish an AppImage update](UPDATES.md)
+The build writes `dist/iruixos-linkwatch-1.1.0-beta.8.zip` and `dist/SHA256SUMS`. The repository root contains the official source. Archived development builds and generated release artifacts are excluded from the release payload. [Verification guide](TESTING.md) · [Release notes](RELEASE_NOTES.md) · [Sign and publish an AppImage update](UPDATES.md)
 
 Build AppImages using Python 3.11+ and OpenSSL 3+. Each image includes the public verification key. Run `--update-info` on the finished AppImage to inspect its edition, version, revision and key fingerprint.
 

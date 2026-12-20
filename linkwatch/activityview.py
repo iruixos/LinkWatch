@@ -56,12 +56,12 @@ def _cells(row, listening):
              'Stale' if row.stale else item.state_name)
     return (item.application, item.protocol + str(item.local.ip.version), str(item.local),
             item.binding if listening else (str(item.peer) if item.peer else '—'),
-            state, (item.interface or '—') if listening else row.direction)
+            state, item.route.label if listening else row.direction, item.route.label)
 
 
 class SocketModel(QAbstractTableModel):
-    headings = (('Application', 'Protocol', 'Local endpoint', 'Remote endpoint', 'State', 'Direction'),
-                ('Application', 'Protocol', 'Local endpoint', 'Bind scope', 'State', 'Interface'))
+    headings = (('Application', 'Protocol', 'Local endpoint', 'Remote endpoint', 'State', 'Direction', 'Route hint'),
+                ('Application', 'Protocol', 'Local endpoint', 'Bind scope', 'State', 'Adapter hint', 'Route hint'))
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -71,6 +71,7 @@ class SocketModel(QAbstractTableModel):
         self.listening = False
         self.protocol = self.family = self.query = ''
         self.hide_loopback = False
+        self.routes = None
         self.column = 0
         self.descending = False
         self.colors = None
@@ -79,7 +80,7 @@ class SocketModel(QAbstractTableModel):
         return 0 if parent.isValid() else len(self.keys)
 
     def columnCount(self, parent=QModelIndex()):
-        return 0 if parent.isValid() else 6
+        return 0 if parent.isValid() else 7
 
     def headerData(self, section, orientation, role=Qt.ItemDataRole.DisplayRole):
         if orientation == Qt.Orientation.Horizontal and role == Qt.ItemDataRole.DisplayRole:
@@ -99,19 +100,21 @@ class SocketModel(QAbstractTableModel):
         if role == Qt.ItemDataRole.DisplayRole:
             return _cells(row, self.listening)[col]
         if role == Qt.ItemDataRole.ToolTipRole:
+            if col == (5 if self.listening else 6):
+                return _tooltip(row.socket.route.detail)
             return _tooltip(_owner_text(row) if col == 0 else _cells(row, self.listening)[col])
         if role == Qt.ItemDataRole.ForegroundRole and self.colors:
             if row.missing_since is not None or row.stale:
                 return QColor(self.colors.muted)
             if col == 4 and row.socket.state_name in ('Listening', 'Established', 'Bound'):
                 return QColor(self.colors.good)
-            if col == 1:
+            if col == 1 or (col == 6 and row.socket.route.vpn and row.socket.route.evidence == 'route'):
                 return QColor(self.colors.accent)
         return None
 
     def _matches(self, row):
         item = row.socket
-        if self.listening != item.listener:
+        if self.listening != item.listener or not item.route.matches(self.routes):
             return False
         if self.protocol and item.protocol != self.protocol:
             return False
@@ -137,7 +140,7 @@ class SocketModel(QAbstractTableModel):
         return _cells(row, self.listening)[self.column].casefold()
 
     def sort(self, column, order=Qt.SortOrder.AscendingOrder):
-        if 0 <= column < 6:
+        if 0 <= column < 7:
             self.column = column
             self.descending = order == Qt.SortOrder.DescendingOrder
             self.reconcile()
@@ -184,11 +187,12 @@ class SocketModel(QAbstractTableModel):
             self.layoutChanged.emit()
         changed = [i for i, key in enumerate(self.keys) if key in previous and
                    (previous[key].socket != records[key].socket or
+                    previous[key].socket.route != records[key].socket.route or
                     previous[key].stale != records[key].stale or
                     previous[key].missing_since != records[key].missing_since or
                     previous[key].evidence != records[key].evidence)]
         if changed:
-            self.dataChanged.emit(self.index(changed[0], 0), self.index(changed[-1], 5))
+            self.dataChanged.emit(self.index(changed[0], 0), self.index(changed[-1], 6))
 
 
 class SocketDetails(QDialog):
@@ -240,6 +244,7 @@ class SocketDetails(QDialog):
             detail('Remote endpoint', str(item.peer) if item.peer else '—')
             detail('Direction', row.direction + (f'  ·  observed {row.evidence}' if row.evidence else ''))
         detail('Bound interface', item.interface or ('No explicit binding' if item.has_cookie else 'Unavailable'))
+        detail('Adapter hint' if item.listener else 'Route hint', item.route.detail)
         detail('First observed', _time(row.first, True))
         detail('Last observed', _time(row.last, True))
         if item.listener:
@@ -311,7 +316,9 @@ class ActivityPage(QFrame):
         self.applications = Applications()
         self.active = False
         self.view = 0
-        self.adapter_baseline = None
+        self.baselines = {}
+        self.monitored = {}
+        self.known_interfaces = ()
         self.controller.measured.connect(self._record)
         self.resolver = ReverseNames(self)
         self.dialog = None
@@ -336,6 +343,7 @@ class ActivityPage(QFrame):
         nav.addSpacing(6)
         self.interface = ''
         self.adapter = _label('', 'muted')
+        self.adapter.setObjectName('adapterNote')
         self.adapter.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         nav.addWidget(self.adapter, 1)
         self.status = _label('', 'muted')
@@ -344,8 +352,17 @@ class ActivityPage(QFrame):
 
         bar = QHBoxLayout()
         bar.setSpacing(6)
-        self.scope = _label('This network namespace · All interfaces', 'section')
-        self.scope.setToolTip('This network namespace · All interfaces')
+        self.scope = QComboBox()
+        self.scope.setAccessibleName('Adapter and VPN filter')
+        self.scope.setToolTip('Filter this network namespace by local route estimate, explicit binding or local address. '
+                              'VPN routes requires a kernel route estimate. The dashboard option follows the selected adapter.')
+        self.scope.addItem('All interfaces', 'all')
+        self.scope.addItem('Dashboard', 'focus')
+        self.scope.addItem('Monitored', 'monitored')
+        self.scope.addItem('VPN routes', 'vpn')
+        self.scope.addItem('Unknown adapter', 'unknown')
+        self.scope.setMaximumWidth(175)
+        self.scope.currentIndexChanged.connect(self._filter)
         bar.addWidget(self.scope)
         self.search = QLineEdit()
         self.search.setPlaceholderText('Filter app, PID, IP or port…')
@@ -443,18 +460,18 @@ class ActivityPage(QFrame):
 
     def _fit_columns(self, width):
         # The final column expands. Users can widen address columns for IPv6.
-        fixed = (88, 113, 129)
-        flexible = max(410, width - sum(fixed))
-        app = int(.30 * flexible)
-        local = int(.35 * flexible)
-        for i, w in enumerate((app, fixed[0], local, flexible - app - local, fixed[1])):
+        fixed = (78, 102, 106, 0 if self.model.listening else 117)
+        flexible = max(330, width - sum(fixed))
+        app = int(.28 * flexible)
+        local = int(.36 * flexible)
+        for i, w in enumerate((app, fixed[0], local, flexible-app-local, fixed[1], fixed[2])):
             self.table.setColumnWidth(i, w)
 
     def configure(self, settings, clear=False):
         save_adapter = settings.save_adapter_usage
         save_apps = settings.save_app_usage
         if clear or save_adapter != self.usage.save_adapter:
-            self.adapter_baseline = None
+            self.baselines.clear()
         reset = clear or save_apps != self.usage.save_apps
         if clear:
             self.worker.clear()
@@ -475,27 +492,74 @@ class ActivityPage(QFrame):
         self.worker.submit(block, save)
         self.usage.dirty = True
 
+    @property
+    def adapter_baseline(self):
+        return self.baselines.get(self.interface)
+
+    @adapter_baseline.setter
+    def adapter_baseline(self, value):
+        self.baselines[self.interface] = value
+
     def record_adapter(self, old, new, delta, identity, boot):
-        if (self.controller.closed or self.controller.boot != boot or new.interface != self.interface
-                or (identity or 'interface:' + new.interface) != self.usage.adapter):
+        key = identity or 'interface:' + new.interface
+        if (self.controller.closed or self.controller.boot != boot
+                or self.monitored.get(new.interface) != key):
             return
         # Identity by object ties the interval to this monitor generation.
-        # Restarts, rebinds, clear and opt-in all break the previous chain.
-        if self.adapter_baseline and new.mono <= self.adapter_baseline.mono:
+        # A focus change keeps each chain. Clear, rebind and opt-in break it.
+        baseline = self.baselines.get(new.interface)
+        if baseline and new.mono <= baseline.mono:
             return
-        if old is not None and self.adapter_baseline is old and delta is not None:
-            credit = Credit(self.usage.adapter, '', *delta)
+        if old is not None and baseline is old and delta is not None:
+            credit = Credit(key, '', *delta)
             self._record(Interval('adapter', old.wall, new.wall, new.mono - old.mono, (credit,)))
-        self.adapter_baseline = new
+        self.baselines[new.interface] = new
 
-    def set_adapter(self, interface, identity=''):
+    def set_adapter(self, interface, identity='', *, watches=None, reset=True):
         self.interface = plain(interface, 32)
-        self.adapter_baseline = None
-        self.usage.set_adapter(self.interface, identity or 'interface:' + self.interface)
+        key = identity or 'interface:' + interface
+        if watches is None:
+            self.baselines.clear()
+            self.monitored = {interface: key}
+        else:
+            self.monitored = {name: w.identity or 'interface:' + name for name, w in watches.items()}
+            self.baselines = {name: value for name, value in self.baselines.items()
+                              if name in watches and value is watches[name].previous}
+        self.usage.set_adapter(self.interface, key)
+        self.set_interfaces(self.known_interfaces, self.controller.vpn_interfaces, force=True)
         self.adapter.setToolTip(_tooltip(f'The traffic graph follows {self.interface}. '
                                 'Socket observations do not prove which interface carried traffic.'))
-        self.controller.reset()
-        self.search.clear()
+        if reset:
+            self.controller.reset()
+            self.search.clear()
+
+    def set_interfaces(self, names, vpns, *, force=False):
+        names = tuple(names)
+        self.controller.vpn_interfaces = frozenset(vpns)
+        if not force and self.known_interfaces == names:
+            return
+        self.known_interfaces = names
+        current = self.scope.currentData()
+        self.scope.blockSignals(True)
+        while self.scope.count() > 5:
+            self.scope.removeItem(5)
+        for name in dict.fromkeys((*self.monitored, *names)):
+            self.scope.addItem(plain(name, 32), 'if:' + name)
+        self.scope.setCurrentIndex(max(0, self.scope.findData(current)))
+        self.scope.blockSignals(False)
+        self._filter()
+
+    def _route_selection(self):
+        value = self.scope.currentData()
+        if value == 'all':
+            return None
+        if value == 'focus':
+            return {self.interface}
+        if value == 'monitored':
+            return set(self.monitored)
+        if value == 'vpn' and self.view == 1:
+            return 'vpn-binding'
+        return {value[3:]} if value.startswith('if:') else value
 
     def _cancel(self):
         self.resolver.clear()
@@ -522,6 +586,7 @@ class ActivityPage(QFrame):
         if index == self.view:
             return
         self.view = index
+        self.scope.setItemText(3, 'VPN interfaces' if index == 1 else 'VPN routes')
         for item in (self.scope, self.search, self.protocol, self.family, self.hide_loopback,
                      self.pause, self.brief):
             item.setVisible(index != 3)
@@ -533,7 +598,11 @@ class ActivityPage(QFrame):
             self.applications.replace_nodes([])
         if index < 2 and self.model.listening != bool(index):
             self.model.listening = bool(index)
-            self.model.headerDataChanged.emit(Qt.Orientation.Horizontal, 0, 5)
+            self.model.headerDataChanged.emit(Qt.Orientation.Horizontal, 0, 6)
+            self.table.setColumnHidden(6, bool(index))
+            self._fit_columns(self.table.viewport().width())
+            if index and self.model.column == 6:
+                self.table.sortByColumn(5, self.table.horizontalHeader().sortIndicatorOrder())
             self.table.setAccessibleName('Listening ports' if index else 'Live connections')
         self.set_active(self.active or self.controller.visible)
         self._filter()
@@ -549,6 +618,7 @@ class ActivityPage(QFrame):
         self._filter()
 
     def _filter(self, *_):
+        self.model.routes = self._route_selection()
         self.model.query = self.search.text().strip().casefold()
         self.model.protocol = self.protocol.currentText() if self.protocol.currentIndex() else ''
         self.model.family = (0, 4, 6)[self.family.currentIndex()]
@@ -556,7 +626,7 @@ class ActivityPage(QFrame):
         self.model.all_rows = self.state.rows if self.view < 2 else ()
         if self.view == 2:
             self.applications.entries.groups(self.state.traffic, self.model.query, self.model.protocol,
-                                             self.model.family, self.model.hide_loopback)
+                                             self.model.family, self.model.hide_loopback, self.model.routes)
             message = {'Off': 'Socket monitoring is off. Open Preferences → Monitoring to enable it.',
                        'Checking…': 'Reading local sockets…',
                        'Unavailable': 'Socket inventory unavailable. Retrying automatically.',
@@ -589,8 +659,6 @@ class ActivityPage(QFrame):
         self._selection()
 
     def _summary(self):
-        self.scope.setText('All interfaces' if self.width() < 950
-                           else 'This network namespace · All interfaces')
         if self.view == 3:
             a = 'Saved' if self.usage.save_adapter else 'Session'
             b = 'Saved' if self.usage.save_apps else 'Session'
@@ -629,8 +697,8 @@ class ActivityPage(QFrame):
         if self.controller.paused:
             text = 'All socket monitoring is paused, including background checks. Adapter sampling continues.'
         elif self.view == 2:
-            text = ('Expand an app to see processes and sockets. Measured shows TCP coverage. '
-                    'UDP and QUIC rates are unavailable.')
+            text = ('Expand an app to inspect routes. Mixed means more than one adapter or evidence type. '
+                    'Only TCP rates can be measured.')
         elif row:
             text = (f'{_owner_text(row)}  ·  First {_time(row.first)}  ·  Last observed {_time(row.last)}'
                     + ('  ·  Shared' if row.socket.owner_status == 'Shared' else ''))
@@ -641,7 +709,7 @@ class ActivityPage(QFrame):
         elif self.model.listening:
             text = 'A listening port or UDP bind does not prove reachability. Select a row for details.'
         else:
-            text = 'Select a socket for owner details. Direction is unknown unless a handshake was observed.'
+            text = 'Route hints use local observations. Marks, proxies and policy rules can change the actual path.'
         self.brief.setToolTip(_tooltip(text))
         self.brief.setAccessibleName(text)
         self.brief.setText(self.brief.fontMetrics().elidedText(text, Qt.TextElideMode.ElideRight,

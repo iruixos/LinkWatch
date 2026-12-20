@@ -90,7 +90,8 @@ class _Plot(QWidget):
                       max(1, self.height() - 2 * pad))
         for fraction, label in ticks:
             y = rect.bottom() - fraction * rect.height()
-            painter.setPen(QPen(QColor(self.colors.border), 1, Qt.PenStyle.DotLine))
+            painter.setPen(QPen(QColor(self.colors.border), 2) if self.colors.ink else
+                           QPen(QColor(self.colors.border), 1, Qt.PenStyle.DotLine))
             painter.drawLine(QPointF(rect.left(), y), QPointF(rect.right(), y))
             painter.setPen(QColor(self.colors.muted))
             painter.drawText(QRectF(rect.right() + 6, y - pad, label_width + 2, 2 * pad),
@@ -122,7 +123,7 @@ class _Plot(QWidget):
                 # A wider total remains visible when a component exactly matches it.
                 width = 3.6 if group == 0 and overlay else 2.0
                 if direction:
-                    if overlay:
+                    if overlay and not self.colors.ink:
                         color = color.darker(125) if self.colors.light else color.lighter(130)
                     width = max(1.4, width - .5)
                 pen = QPen(color, width, style)

@@ -49,6 +49,8 @@ class SystemQtImageTests(unittest.TestCase):
                 edition='x86_64-system-qt', channel=channel, key_sha256=hashlib.sha256(der).hexdigest()))
             self.assertEqual(details.strip(), (appdir / 'usr/updates/build.json').read_bytes())
             self.assertTrue((appdir / 'usr/updates/supervisor.py').is_file())
+            self.assertEqual((appdir / 'usr/share/licenses/LinkWatch/axi-design.txt').read_bytes(),
+                             (ROOT / 'docs/axi-design.txt').read_bytes())
             for path in appdir.rglob('*'):
                 if path.is_file():
                     with path.open('rb') as content:

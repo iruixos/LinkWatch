@@ -255,7 +255,7 @@ def _developer(p, w, h, reserved, c):
     unit = h / 160
     centre = w - (1.39 if reserved else .64) * h
     left = (reserved - centre) / unit
-    outline, panel = QColor('#111317'), QColor(c.panel)
+    outline, panel = QColor(c.ink), QColor(c.panel)
     accent, control = QColor(c.selected), QColor(c.control)
     p.save()
     p.setClipRect(QRectF(reserved, 0, w - reserved, h))
@@ -265,12 +265,25 @@ def _developer(p, w, h, reserved, c):
     for row in range(-4, 5):
         for col in range(int(left / 20) - 1, 13):
             k = abs((row + 29) * 97 + col * 7 + row * col * 13)
-            if abs(col) <= 4 or k % 17 < 3:
+            # Thin out the grid at the wordmark in discrete steps. Axi
+            # uses solid ink and neutral surfaces throughout.
+            distance = col * 20 - left
+            if abs(col) <= 4 or k % 17 < 3 or distance < 12 or (
+                    reserved and distance < 190 and k % 10 > distance / 22):
                 continue
             block = QRectF(col * 20 - 8, row * 20 - 8, 16, 16)
             p.fillRect(block.translated(2, 2), outline)
-            p.fillRect(block, panel)
-            p.fillRect(block, _ink(accent if k % 15 < 3 else control, 20 + 11 * (k % 7)))
+            face = (panel, QColor(c.card), QColor(c.border))[k % 3]
+            if k % 29 == 0:
+                p.save()
+                p.translate(block.center())
+                p.rotate(45)
+                p.setPen(QPen(accent, 2))
+                p.setBrush(panel)
+                p.drawRect(QRectF(-5, -5, 10, 10))
+                p.restore()
+            else:
+                p.fillRect(block, face)
 
     # Scale the editor independently so it fits even on the thumbnail.
     p.save()
@@ -293,7 +306,7 @@ def _developer(p, w, h, reserved, c):
             x += length + 9
     p.restore()
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
-    p.setPen(QPen(accent, 6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.SquareCap, Qt.PenJoinStyle.MiterJoin))
+    p.setPen(QPen(accent, 6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.FlatCap, Qt.PenJoinStyle.MiterJoin))
     p.drawPolyline([QPointF(-180, -18), QPointF(-160, 2), QPointF(-180, 22)])
     p.drawLine(-149, 22, -120, 22)
     p.fillRect(QRectF(-66, -66, 142, 142), outline)
@@ -302,11 +315,6 @@ def _developer(p, w, h, reserved, c):
     p.drawRect(QRectF(-71, -71, 142, 142))
     QSvgRenderer(branded_svg('icon.svg', c)).render(p, QRectF(-57, -57, 114, 114))
     p.restore()
-    if reserved:
-        fade = QLinearGradient(reserved, 0, reserved + min(290, (w - reserved) * .38), 0)
-        fade.setColorAt(0, QColor(c.bg))
-        fade.setColorAt(1, _ink(c.bg, 0))
-        p.fillRect(QRectF(0, 0, w, h), fade)
 
 
 def banner_art(size, ratio, theme, colors, network, reserved=0):

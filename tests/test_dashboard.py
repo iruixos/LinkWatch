@@ -1517,6 +1517,7 @@ class DashboardTests(unittest.TestCase):
 
     def test_banner_leaves_room_for_history_and_selected_details(self):
         w = self.window
+        w.tabs.setCurrentWidget(w.events_page)
         w.resize(1160, 846)
         w.store.add(Event(w.settings.interface, w.boot, 100, 'monitor', 'info', 'monitor', 'Test event'))
         w.refresh_table()

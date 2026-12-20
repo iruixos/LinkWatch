@@ -230,6 +230,8 @@ def make_fixture(work, version, edition):
         shutil.copytree(ROOT / name, project / name, ignore=shutil.ignore_patterns('__pycache__'))
     for name in ('installer.py', 'LICENSE', 'install-traffic-helper.sh', 'sign_updates.py'):
         shutil.copy2(ROOT / name, project / name)
+    (project / 'docs').mkdir()
+    shutil.copy2(ROOT / 'docs/axi-design.txt', project / 'docs/axi-design.txt')
     source = project / 'linkwatch/core.py'
     original = source.read_text()
     source.write_text(re.sub(r"^VERSION = .*", f"VERSION = '{version}'", original, flags=re.M))

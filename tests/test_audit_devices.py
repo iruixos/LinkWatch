@@ -98,6 +98,8 @@ class DeviceAuditTests(unittest.TestCase):
                                         adapters={wifi.name: wifi}, previous=None,
                                         wifi_future=None, wifi_generation=0, wifi_cached=None,
                                         wifi_at=0, wifi_pool=Mock())
+                state.name = wifi.name
+                state.focus = state  # Exercise the per-adapter Wi-Fi cache.
                 state.wifi_pool.submit.side_effect = [first, late, unplugged, fresh]
                 with patch('linkwatch.app.snapshot', return_value=sample) as snapshot, \
                      patch('linkwatch.app.time.clock_gettime', return_value=10) as clock:

@@ -35,6 +35,14 @@ class SourceReleaseTests(unittest.TestCase):
                     ('linkwatch/usage.py', 0o644), ('linkwatch/activitystore.py', 0o644),
                     ('linkwatch/usageview.py', 0o644), ('tests/test_usage.py', 0o644),
                     ('linkwatch/skyline.png', 0o644),
+                    ('linkwatch/adapterview.py', 0o644), ('linkwatch/monitor.py', 0o644),
+                    ('linkwatch/networkinfo.py', 0o644), ('linkwatch/tunnels.py', 0o644),
+                    ('linkwatch/routes.py', 0o644), ('tests/test_networkinfo.py', 0o644),
+                    ('tests/test_tunnels.py', 0o644), ('tests/test_routes.py', 0o644),
+                    ('tests/test_multimonitor.py', 0o644), ('docs/axi-design.txt', 0o644),
+                    ('docs/monitoring.md', 0o644), ('docs/general.png', 0o644),
+                    ('docs/preferences-adapters.png', 0o644), ('docs/adapters.png', 0o644),
+                    ('docs/connections.png', 0o644),
                     ('tests/test_usage_ui.py', 0o644),
                 ):
                     entry = bundle.getinfo(f'{prefix}/{name}')

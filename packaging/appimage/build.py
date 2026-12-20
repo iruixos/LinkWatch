@@ -107,6 +107,7 @@ def stage_shared_files(appdir):
     copy(ROOT / 'native/traffic-counter.c', helper / 'native/traffic-counter.c')
     copy(ROOT / 'LICENSE', helper / 'LICENSE')
     copy(ROOT / 'LICENSE', appdir / 'usr/share/licenses/LinkWatch/LICENSE')
+    copy(ROOT / 'docs/axi-design.txt', appdir / 'usr/share/licenses/LinkWatch/axi-design.txt')
 
     name = APP_ID
     icon = Path(f'usr/share/icons/hicolor/scalable/apps/{name}.svg')

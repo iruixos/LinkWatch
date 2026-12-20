@@ -31,14 +31,14 @@ def _rate(value):
     return f'{value:,.3f}' if 0 < value < 1 else f'{value:,.2f}'
 
 
-def _matches(flow, query, protocol, family, hide_loopback):
+def _matches(flow, query, protocol, family, hide_loopback, routes=None):
     s = flow.socket
-    if ((protocol and s.protocol != protocol) or (family and s.local.ip.version != family)
+    if (not s.route.matches(routes) or (protocol and s.protocol != protocol) or (family and s.local.ip.version != family)
             or (hide_loopback and flow.loopback)):
         return False
     if not query:
         return True
-    return query in (f'{flow.label} {s.protocol} {s.local} {s.peer or ""} ' +
+    return query in (f'{flow.label} {s.protocol} {s.local} {s.peer or ""} {s.route.label} ' +
                      ' '.join(f'{o.name} {o.pid}' for o in s.owners)).casefold()
 
 
@@ -55,9 +55,13 @@ class _Node:
         self.rates = (byte_rates((sum(v[0] for v in measured), sum(v[1] for v in measured)), elapsed)
                       if measured and elapsed > 0 else (None, None))
         flow = flows[0]
-        scope = 'Loopback' if flow.loopback else 'All interfaces'
-        if self.level == 2:
-            scope = f'{flow.socket.protocol} · IPv{flow.socket.local.ip.version}'
+        routes = {f.socket.route for f in flows}
+        if flow.loopback:
+            scope = 'Loopback'
+        elif len(routes) == 1:
+            scope = flow.socket.route.label
+        else:
+            scope = 'Mixed · VPN' if any(r.vpn and r.evidence == 'route' for r in routes) else 'Mixed'
         self.values = (label, scope, f'{len(measured)} / {len(flows)}',
                        _rate(self.rates[0]), _rate(self.rates[1]))
         self.order = (label.casefold(), scope, (len(measured), len(flows)), *self.rates)
@@ -67,13 +71,15 @@ class _Node:
         text = [self.values[0], f'{self.values[2]} sockets measured']
         if self.level == 2:
             sock = self.flows[0].socket
+            text.append(f'{sock.protocol} · IPv{sock.local.ip.version}')
             text.append(f'Local endpoint · {sock.local}')
             text.append(f'Remote endpoint · {sock.peer or "—"}')
+        text.extend(sorted({f.socket.route.detail for f in self.flows})[:12])
         return _hint('\n'.join([*text, *reasons, 'TCP sends are counted when acknowledged.']))
 
 
 class ApplicationModel(QAbstractItemModel):
-    headers = ('Application / process / socket', 'Scope', 'Measured',
+    headers = ('Application / process / socket', 'Route hint', 'Measured',
                'TCP received · Mb/s', 'TCP sent (ACK) · Mb/s')
 
     def __init__(self, tree):
@@ -214,7 +220,10 @@ class _RateDelegate(QStyledItemDelegate):
             rect = option.rect.adjusted(3, 4, -3, -4)
             rect.setWidth(max(2, round(rect.width() * rate / peak)))
             color = QColor(model.colors.tx if side else model.colors.accent)
-            color.setAlpha(42)
+            if model.colors.ink:
+                rect.setTop(rect.bottom() - 1)
+            else:
+                color.setAlpha(42)
             painter.fillRect(rect, color)
         super().paint(painter, option, index)
 
@@ -236,7 +245,7 @@ class Applications(QTreeView):
         self.header().setStretchLastSection(False)
         self.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         self.header().setDefaultAlignment(ALIGN.AlignLeft | ALIGN.AlignVCenter)
-        for i, size in enumerate((117, 96, 166, 182), start=1):
+        for i, size in enumerate((143, 96, 166, 182), start=1):
             self.setColumnWidth(i, size)
         for i in (3, 4):
             self.setItemDelegateForColumn(i, _RateDelegate(self))

@@ -1,0 +1,98 @@
+# Monitoring adapters and VPNs in LinkWatch
+
+**General** opens at the far left of the dashboard. It follows the adapter named under the banner. To compare Wi-Fi and Ethernet while a VPN is running, keep all three checked and switch the dashboard between them.
+
+## Choose what to monitor
+
+1. Open **Preferences → Adapter**, or use **Adapters & VPN → Select adapters…**.
+2. Tick at least one adapter. A selection of two or more turns off **Select by traffic at launch**. With one selected, leave that option off to pin it or turn it on to choose an active adapter at startup.
+3. Choose a **Dashboard adapter**. Set its friendly name and speed preferences. Switch to another checked adapter to edit that one. On virtual devices, leave **VPN detection** automatic or choose **Treat as VPN** or **Not a VPN**.
+4. Select **Save preferences**. Cancel discards all draft changes. A device that disappears stays checked so LinkWatch can wait for it to return.
+
+![Adapter checkboxes and the dashboard selector with example devices](preferences-adapters.png)
+
+The selector under the banner changes the displayed adapter while all checked devices keep sampling. Its last selection becomes the dashboard adapter for the next launch of a pinned group. Each adapter has its own rate history, counters, speed reference and hardware readings. A switch of focus does not restart sampling or add a second copy of an interval to Usage.
+
+## Read the local configuration
+
+![General with sample local addresses in the Skyline theme](general.png)
+
+**General** shows the following details from local Linux configuration. Values are selectable. **Refresh** requests another read, and **Copy details** puts the visible fields on the system clipboard. Check the contents before sharing them.
+
+| Field | Meaning |
+| --- | --- |
+| IPv4 address and Netmask | Local addresses and prefix lengths. The corresponding dotted masks appear in the same order. |
+| IPv6 / prefix | IPv6 addresses, including local and temporary addresses when available. |
+| MAC address | The current link address. Some devices have no Ethernet address and some use a randomised address. |
+| Gateway | Default next hops associated with this interface. A point-to-point link can have an on-link default. Multiple tables or gateways can be present. |
+| Adapter DNS | Per-interface name servers reported by NetworkManager, systemd-resolved or a readable systemd-networkd lease. |
+| DHCPv4 server | A reported server identifier. It can differ from the gateway. Static configurations and unavailable leases may have none. |
+| System resolver | Name servers listed in the system resolver file. An address such as `127.0.0.53` can be a local stub. Other software may apply split DNS or use its own resolver. |
+
+A dash means unavailable or unconfigured. Changing focus clears the previous values while the next reading arrives. A failed read or missing device clears stale details. Hiding the dashboard or leaving General clears the displayed fields. LinkWatch does not query an external public-IP service.
+
+## Compare links
+
+![Adapters and VPN overview showing example physical and tunnel devices](adapters.png)
+
+Use **Adapters & VPN** to see monitored rates together. The list can show **Monitored**, **VPNs and tunnels** or **All adapters**. Select a row to see how LinkWatch identified it. Double-click a monitored row or use **Show on dashboard** to focus it. Tick an unmonitored adapter in Preferences before expecting history or alerts.
+
+| View | Scope |
+| --- | --- |
+| General, graph, hardware and stability | The dashboard adapter. The stability view uses kernel link events. |
+| Events | The dashboard adapter, or every checked adapter with **All monitored**. **VPN history** opens Events with the VPN source selected across retained boots. |
+| Adapters & VPN | Current devices plus missing monitored devices, with an optional display filter. |
+| Connections, Listening ports and Applications | Visible sockets in the current network namespace, with independent adapter and VPN filters. |
+| Usage | Adapter totals for the focused device. Application totals cover observed TCP across the namespace. Live filters do not rewrite usage. |
+
+A VPN and its underlying Wi-Fi or Ethernet link can carry the same payload. Adding their byte counters together would double count traffic. LinkWatch keeps each adapter separate.
+
+## Understand VPN detection
+
+LinkWatch reads Linux interface types and available active NetworkManager metadata. It can identify WireGuard, OpenVPN, IPsec-style virtual interfaces and several NetworkManager VPN plugins. It also recognises naming hints for FortiClient, GlobalProtect, ExpressVPN, Private Internet Access (PIA), NordVPN, Proton VPN, Mullvad, Tailscale and ZeroTier. These labels depend on what the local client exposes. They do not authenticate a provider or prove that a tunnel works.
+
+A generic TUN or TAP can belong to a virtual machine. It stays unconfirmed without stronger evidence. Some clients use custom names, proxies, separate network namespaces or policy-only IPsec with no visible tunnel interface. LinkWatch may show a generic device or no separate adapter. A manual override only changes LinkWatch’s interpretation. It never connects, disconnects or configures the VPN.
+
+| State | Evidence |
+| --- | --- |
+| Connected | An active VPN session reported by NetworkManager or a recent readable WireGuard peer handshake. |
+| Interface up | The local interface is up. A configured WireGuard profile alone leaves peer connectivity unverified. |
+| Connecting / Reconnecting | A session manager reports a connection attempt. LinkWatch distinguishes initial setup from a retry after a previous state. |
+| Disconnected / Interface down | The interface went down or disappeared, or NetworkManager reported the session ended. If the interface remains present, two complete active lists must agree that a previously tracked plugin session is gone. |
+| Unknown | Evidence is missing, incomplete or stale. A failed read alone cannot establish an interruption. |
+
+For monitored WireGuard devices LinkWatch asks the local `wg` utility for the latest handshake timestamps. It displays the newest peer time, **None seen** for no reported handshake and **Unavailable** when access is missing. Only the most recent timestamp is retained in memory. Three minutes is a display threshold. An idle peer can stop exchanging traffic, so handshake age alone never counts as a disconnect. A recent handshake from one peer says nothing about the other peers or internet access.
+
+### Interruptions and alerts
+
+Choose **Preferences → Events → Desktop notifications → VPN alerts** to include tunnel interruptions and recoveries. Desktop alerts require a working system tray and notification service. Separate beta profiles start with desktop notifications off. The source filter works with alerts disabled.
+
+Monitoring starts with a baseline. LinkWatch records observed transitions for checked tunnels. On loss, the event includes the last known state of monitored physical links or a physical loss also observed within ten seconds. This can help distinguish simultaneous symptoms without assigning a cause. A confirmed VPN interruption waits for confirmation of recovery. Interface-only observations are labelled separately. Suspend or a clock jump can make the duration unknown.
+
+The tunnel dashboard shows sampled interruptions and completed downtime for the current monitoring session. Event history persists in the existing local database. These events never increment the physical kernel outage counter. Short interruptions may fall between samples.
+
+## Interpret route information
+
+![Network activity with example route estimates](connections.png)
+
+The filter in **Network activity** offers all interfaces, the dashboard adapter, monitored adapters, VPN routes, unknown adapters and individual interfaces. Listening ports uses **VPN interfaces** because a listening socket has no remote path. An application can have sockets on several links. **Mixed · VPN** indicates a mixture that includes a VPN route estimate. Open the socket details for the evidence.
+
+| Label | Interpretation |
+| --- | --- |
+| Interface name or **VPN ·** interface | The kernel currently estimates that output interface for an eligible same-user connection. |
+| **Bind ·** interface | The socket is explicitly bound to an interface. |
+| **IP ·** interface | Its local address maps to one interface. The path is unverified. |
+| **Loopback** or **Unknown** | Local-only communication or insufficient evidence to attribute a link. |
+
+The VPN routes filter requires a route estimate. A binding or local address alone does not qualify. The kernel can choose a different path because of packet marks, changing routes, split tunnelling, proxies, containers or per-application policy. No packets are followed. These observations cannot certify VPN coverage, detect every leak or verify a kill switch.
+
+## Permissions and privacy
+
+All of these features run as the desktop user. Basic monitoring works without the optional traffic helper. Missing tools or permissions leave some fields empty. Installing the Local/Internet counter does not grant WireGuard access.
+
+- LinkWatch uses local kernel state, `ip`, `nmcli`, `busctl`, `resolvectl`, `wg` and readable system files when available. Helpers share a bounded background time budget. No VPN client commands, configuration-file imports, password prompts or public connectivity probes are used.
+- General details and route estimates are transient. Copying details uses the system clipboard. LinkWatch retains checked interfaces, identities, aliases, speed profiles and detection choices with settings. Tunnel events use interface names and fixed evidence labels. No peer keys, VPN profile names or endpoint lists are added to those events. Review existing system journal messages and manually exported files before sharing them.
+- Route estimation runs only for live socket views, with a limited lookup budget. Permission errors and timeouts leave partial evidence. **Look up name** remains a separate, explicit request to the system resolver. [Usage storage choices](../README.md#usage) are independent.
+- Returning to an older version can hide the new preferences. An older build may drop them the next time it saves settings. Review the monitored group and VPN choices after returning to Beta 8.
+
+For implementation details see [NetworkManager active VPN state](https://networkmanager.dev/docs/api/latest/gdbus-org.freedesktop.NetworkManager.VPN.Connection.html), [VPN state values](https://networkmanager.dev/docs/api/latest/nm-vpn-dbus-types.html), [nmcli](https://networkmanager.dev/docs/api/latest/nmcli.html), [WireGuard’s wg utility](https://man7.org/linux/man-pages/man8/wg.8.html) and [Linux routing queries](https://man7.org/linux/man-pages/man8/ip-route.8.html).

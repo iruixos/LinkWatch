@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from ipaddress import IPv4Address, IPv6Address
 import itertools
 import unicodedata
+
+from .routes import Route
 
 
 TABLES = (('TCP', 4), ('TCP', 6), ('UDP', 4), ('UDP', 6))
@@ -74,6 +76,8 @@ class Socket:
     owners: tuple[Owner, ...] = ()
     owner_status: str = 'Unknown'
     tcp_bytes: tuple[int, int] | None = None  # Received, acknowledged
+    # A route can change while the same socket and counters survive.
+    route: Route = field(default_factory=Route, compare=False)
 
     @property
     def table(self):

@@ -24,7 +24,7 @@ from .appearance import ACCENTS, DEFAULT_HIGHLIGHT, THEME_NAMES, valid_highlight
 if TYPE_CHECKING:
     from .neighbors import NeighborSnapshot
 
-VERSION = '1.1.0-beta.7'
+VERSION = '1.1.0-beta.8'
 IS_BETA = '-beta.' in VERSION
 APP = 'iruixos LinkWatch Beta' if IS_BETA else 'iruixos LinkWatch'
 # A separate beta download has its own settings, event database and login
@@ -145,12 +145,32 @@ class Settings:
     save_adapter_usage: bool = False
     save_app_usage: bool = False
     developer_highlight: str = DEFAULT_HIGHLIGHT
+    # An empty group is the original single-adapter profile. Keep identities
+    # for absent devices so changing the view cannot lose their calibration.
+    monitored: dict[str, str] = field(default_factory=dict)
+    tunnel_modes: dict[str, str] = field(default_factory=dict)
+    vpn_notifications: bool = True
+
+    @property
+    def interfaces(self) -> tuple[str, ...]:
+        return tuple(self.monitored) if self.interface in self.monitored else (self.interface,)
 
     @property
     def theme_accent(self) -> str:
         return self.developer_highlight if self.theme == 'The Developer' else self.accent
 
     def __post_init__(self):
+        if (not isinstance(self.monitored, dict) or len(self.monitored) > 1000
+                or any(not valid_iface(k) or k == 'lo' or not isinstance(v, str)
+                       or not 0 < len(v) <= 200 for k, v in self.monitored.items())):
+            raise ValueError('Invalid monitored adapters.')
+        if (not isinstance(self.tunnel_modes, dict) or len(self.tunnel_modes) > 1000
+                or any(not isinstance(k, str) or not 0 < len(k) <= 200
+                       or v not in ('vpn', 'ignore') for k, v in self.tunnel_modes.items())
+                or type(self.vpn_notifications) is not bool):
+            raise ValueError('Invalid VPN preferences.')
+        if self.interface in self.monitored and self.auto_select:
+            object.__setattr__(self, 'auto_select', False)
         if self.activity_mode not in ('off', 'visible', 'background'):
             raise ValueError('Unknown network activity mode.')
         if type(self.activity_interval) is not int or not 1 <= self.activity_interval <= 30:
@@ -233,6 +253,9 @@ class Settings:
             raise ValueError('Invalid saved adapter speed profiles.')
         if not isinstance(aliases,dict) or len(aliases)>1000 or any(not isinstance(k,str) or len(k)>200 or not isinstance(v,str) or len(v)>100 or any(c in v for c in '\r\n\x00') for k,v in aliases.items()):
             raise ValueError('Invalid adapter aliases.')
+        monitored = data.get('monitored', {})
+        if monitored and (not isinstance(monitored, dict) or name not in monitored):
+            raise ValueError('Choose a dashboard adapter from the monitored adapters.')
         return cls(name, speed, interval, theme, notifications, log_drops, exclude, tuple(exclusions), hw,
                    auto_select, auto_speed, adapter_id, {k:tuple(v) for k,v in raw_profiles.items()}, aliases,
                    reviewed_inventory, reviewed_adapter, legacy, accent=data.get('accent', defaults.accent),
@@ -245,7 +268,9 @@ class Settings:
                    activity_interval=data.get('activity_interval', defaults.activity_interval),
                    save_adapter_usage=data.get('save_adapter_usage', defaults.save_adapter_usage),
                    save_app_usage=data.get('save_app_usage', defaults.save_app_usage),
-                   developer_highlight=data.get('developer_highlight', defaults.developer_highlight))
+                   developer_highlight=data.get('developer_highlight', defaults.developer_highlight),
+                   monitored=monitored, tunnel_modes=data.get('tunnel_modes', {}),
+                   vpn_notifications=data.get('vpn_notifications', True))
 
     def save(self, path: Path | None = None) -> None:
         path = path or config_dir() / 'settings.json'
@@ -352,6 +377,9 @@ LABELS = {
     'hardware_error': 'Hardware counters increased', 'hardware_reset': 'Hardware counters reset',
     'hardware_link': 'Hardware link interrupts', 'hardware_flow': 'Flow-control counters',
     'hardware_pressure': 'Queue pressure counters', 'module_alarm': 'Transceiver alarm',
+    'vpn_connected': 'VPN connected', 'vpn_reconnecting': 'VPN reconnecting',
+    'vpn_disconnected': 'VPN disconnected', 'vpn_restored': 'VPN restored',
+    'tunnel_up': 'Tunnel interface up', 'tunnel_down': 'Tunnel interface down',
     'neighbor_discovered': 'Neighbor discovered', 'neighbor_changed': 'Neighbor changed',
 }
 
@@ -604,9 +632,10 @@ class Store:
         if changed:
             self.revision += 1
 
-    def query(self, adapter: str, boot: str | None = None, severity: str | None = None,
+    def query(self, adapter: str | tuple[str, ...], boot: str | None = None, severity: str | None = None,
               source: str | None = None, search: str = '', limit: int | None = 500, settings: Settings | None = None) -> list[sqlite3.Row]:
-        conditions, args = ['adapter = ?'], [adapter]
+        args = [adapter] if isinstance(adapter, str) else list(adapter)
+        conditions = ['adapter IN (' + ','.join('?' for _ in args) + ')']
         for col, value in (('boot', boot), ('severity', severity), ('source', source)):
             if value:
                 conditions.append(f'{col} = ?')

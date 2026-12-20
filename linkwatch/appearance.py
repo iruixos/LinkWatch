@@ -7,15 +7,29 @@ import re
 ACCENTS = {'Pink': ('#ff99cb', '#f527a5'), 'Coral': ('#ff9bad', '#fb4a79'),
            'Tangerine': ('#ffb382', '#ff923e')}
 
-# The same swatches and reading colours as DiskLens. Keep the actual choice
-# separate from the lighter tints used for text and selected controls.
+# Axi's outlined theme. Keep the original highlight in Settings, including
+# earlier presets and custom values. Reading colours are derived separately.
+# Source and licence in docs/axi-design.txt.
 HIGHLIGHTS = {
-    'Electric Blue': '#3e81f6', 'Electric Cyan': '#27d1ee', 'Refined Cyan': '#5eacd4',
-    'Warm Amber': '#f59d22', 'Emerald Mint': '#37d298', 'Rose Pink': '#f4415e',
-    'Violet': '#8a5cf6', 'Crimson Red': '#ef4646', 'Slate Silver': '#92a2b6',
-    'Ocean Teal': '#1bb7a5', 'Amber Gold': '#ffc440', 'Bronze': '#d39f20',
+    'Axi Gold': '#ffc53d',
+    'Electric Blue': '#3b82f6',
+    'Refined Cyan': '#5eadd5',
+    'Amber Warm': '#f59e0b',
+    'Emerald Mint': '#34d399',
+    'Rose Pink': '#f43f5e',
+    'Violet Purple': '#8b5cf6',
+    'Crimson Red': '#ef4444',
+    'Slate Silver': '#94a3b8',
+    'Teal Ocean': '#14b8a6',
+    'Gold Bronze': '#d4a017',
+    'Electric Cyan': '#22d3ee',
 }
-DEFAULT_HIGHLIGHT = HIGHLIGHTS['Amber Gold']
+DEFAULT_HIGHLIGHT = HIGHLIGHTS['Axi Gold']
+AXI_INK = '#0c0e12'
+AXI_PANEL = 4
+AXI_OFFSET = 6
+AXI_CONTROL = 3
+AXI_RULE = 2
 
 
 def valid_highlight(value: str) -> bool:
@@ -59,6 +73,8 @@ class Palette:
     light: bool = False
     control: str = ''
     traffic_total: str = ''
+    ink: str = ''
+    meta: str = ''
 
 
 _PALETTES = {
@@ -89,30 +105,24 @@ _PALETTES = {
         brand=('#e41003', '#dc0c02', '#d90802'), cube_inside='#940306',
         light=True, control='#486887'),
     'The Developer': Palette(
-        bg='#1c1e22', panel='#262b35', card='#2f3440', border='#505a69',
-        fg='#f2f4f8', muted='#b1bfce', good='#57e8ae', warn='#ffb481', bad='#ff979e',
-        accent=DEFAULT_HIGHLIGHT, selected=DEFAULT_HIGHLIGHT, tx='#35d4ee',
-        brand=(DEFAULT_HIGHLIGHT,) * 3, cube_inside='#654c22', control='#8394a9'),
+        bg='#15181d', panel='#222731', card='#2b313d', border='#3a4250',
+        fg='#f4f6f9', muted='#a7b0be', good='#2fd38a', warn='#ff7a2f', bad='#ff5252',
+        accent=DEFAULT_HIGHLIGHT, selected=DEFAULT_HIGHLIGHT, tx='#a7b0be',
+        brand=(DEFAULT_HIGHLIGHT,) * 3, cube_inside=AXI_INK, control='#7c8695',
+        ink=AXI_INK, meta='#4ec3ff'),
 }
 THEME_NAMES = tuple(_PALETTES)
 
 
 @lru_cache(maxsize=32)
 def _developer(highlight):
-    fill = _readable_tint(highlight, .24)
-    text = _readable_tint(highlight, .46)
+    fill = _readable_tint(highlight, .222)
+    text = _readable_tint(highlight, .32)
     palette = _PALETTES['The Developer']
-
-    # Keep all three overlay lines distinct, even with a custom grey that
-    # matches the usual total. Prefer the regular neutral for the total.
-    def distance(a, b):
-        return sum((x - y) ** 2 for x, y in zip(_rgb(a), _rgb(b)))
-
-    series = ('#35d4ee', '#ff8ba1', '#ffc440')
-    tx = max(series, key=lambda ink: distance(text, ink))
-    total = palette.muted
-    if distance(text, total) < 75 ** 2:
-        total = max(series, key=lambda ink: min(distance(text, ink), distance(tx, ink)))
+    # Accent plus neutrals. Keep three distinct series even if the chosen
+    # colour matches a neutral exactly. RX/TX also use solid/dashed lines.
+    neutrals = (palette.muted, palette.fg, _readable_tint(palette.control, .32))
+    tx, total = [ink for ink in neutrals if ink != text][:2]
     return replace(palette, accent=text, selected=fill, brand=(fill,) * 3, tx=tx,
                    traffic_total=total)
 
@@ -188,7 +198,7 @@ def stylesheet(theme: str, p: Palette) -> str:
     QFrame#activityPane QPushButton, QFrame#activityPane QComboBox, QFrame#activityPane QLineEdit {{
         font-size: 12px; padding: 4px 7px; }}
     QFrame#activityPane QCheckBox {{ font-size: 12px; }}
-    QFrame#activityPane QPushButton:checked {{
+    QPushButton#allEvents:checked, QFrame#activityPane QPushButton:checked {{
         color: {p.bg}; background: {p.accent}; border-color: {p.accent}; font-weight: 600; }}
     QFrame#activityPane QHeaderView::section {{ padding: 5px 4px; font-size: 12px; }}
     QFrame#activityPane QTableView, QFrame#activityPane QTreeView {{
@@ -208,7 +218,8 @@ def stylesheet(theme: str, p: Palette) -> str:
     QScrollBar::handle:vertical {{ background: {p.border}; border-radius: 4px; min-height: 24px; }}
     QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
     """
-    return _corners(base, theme) + _EXTRA_STYLES.get(theme, '')
+    extra = _developer_style(p) if theme == 'The Developer' else _EXTRA_STYLES.get(theme, '')
+    return _corners(base, theme) + extra
 
 
 _EXTRA_STYLES = {
@@ -259,24 +270,52 @@ _EXTRA_STYLES = {
         QTabBar::tab:selected { background: #ffffff; color: #bd1001; border-bottom: 3px solid #ff1701; }
         QScrollBar::handle:vertical { background: #486887; }
     """,
-    'The Developer': """
-        QFrame#metric, QFrame#panel { background: #262b35; border-color: #111317; }
-        QTabWidget::pane, QTableView, QTreeView, QPlainTextEdit { border-color: #111317; }
-        QTableView:focus, QTreeView:focus, QPlainTextEdit:focus { border-color: palette(link); }
-        QHeaderView::section { color: #d0d7e1; border-bottom: 1px solid #111317; }
-        QPushButton, QComboBox, QLineEdit, QSpinBox { border-color: #8394a9; background: #191c21; }
-        QPushButton { background: #262b35; font-weight: 600; }
-        QLineEdit { placeholder-text-color: #b1bfce; }
-        QPushButton:hover, QPushButton:focus, QLineEdit:focus, QComboBox:focus, QSpinBox:focus {
-            border-color: palette(link); }
-        QPushButton#installUpdate, QPushButton#closeUpdate, QFrame#activityPane QPushButton:checked {
-            background: palette(highlight); color: #111317; border-color: #111317; }
-        QTabBar::tab { padding: 6px 15px; border: 2px solid transparent; font-weight: 600; }
-        QTabBar::tab:hover { background: #2f3440; }
-        QTabBar::tab:selected { background: palette(highlight); color: #111317; border: 2px solid #111317; }
-        QScrollBar::handle:vertical { background: #8394a9; }
-    """,
 }
+
+
+def _developer_style(p: Palette) -> str:
+    """Adapt the outlined Axi controls without shifting layout or hit targets."""
+    return f"""
+        QLabel#adapterNote {{ color: {p.meta}; }}
+        QFrame#metric[networkGroup="true"] {{
+            border: {AXI_PANEL}px solid {p.ink};
+            border-right-width: {AXI_PANEL + AXI_OFFSET}px; border-bottom-width: {AXI_PANEL + AXI_OFFSET}px; }}
+        QFrame#metric, QFrame#panel {{ background: {p.panel}; border-color: {p.ink}; }}
+        QTabWidget::pane {{ border: {AXI_PANEL}px solid {p.ink}; }}
+        QTableView, QTreeView {{ background: {p.panel}; alternate-background-color: {p.panel};
+            border: none; }}
+        QTableView::item, QTreeView::item {{ border-bottom: {AXI_RULE}px solid {p.border}; }}
+        QTableView::item:hover:!selected, QTreeView::item:hover:!selected {{ background: {p.card}; }}
+        QTableView::item:selected, QTreeView::item:selected {{
+            background: {p.selected}; color: {p.ink}; }}
+        QTableView:focus, QTreeView:focus {{ border-bottom: {AXI_RULE}px solid {p.accent}; }}
+        QHeaderView::section {{ color: {p.fg}; border-bottom: {AXI_RULE}px solid {p.border}; font-weight: 700; }}
+        QToolTip {{ background: {p.ink}; border: {AXI_RULE}px solid {p.border}; }}
+        QPlainTextEdit {{ border-color: {p.ink}; }}
+        QPushButton, QComboBox, QLineEdit, QSpinBox {{
+            border: {AXI_CONTROL}px solid {p.ink}; background: {p.bg}; padding: 5px 8px; }}
+        QPushButton {{ background: {p.panel}; font-weight: 650; }}
+        QFrame#activityPane QPushButton, QFrame#activityPane QComboBox, QFrame#activityPane QLineEdit {{
+            padding: 2px 5px; }}
+        QLineEdit {{ placeholder-text-color: {p.muted}; }}
+        QPushButton:hover, QPushButton:focus, QLineEdit:focus, QComboBox:focus, QSpinBox:focus {{
+            border-color: {p.accent}; }}
+        QMainWindow QPushButton:enabled:hover:!pressed {{
+            border-right-width: {2 * AXI_CONTROL}px; border-bottom-width: {2 * AXI_CONTROL}px;
+            border-right-color: {p.ink}; border-bottom-color: {p.ink}; padding: 3px 7px 4px 6px; }}
+        QMainWindow QFrame#activityPane QPushButton:enabled:hover:!pressed {{ padding: 0 4px 1px 3px; }}
+        QPushButton:pressed {{ background: {p.card}; }}
+        QPushButton#installUpdate, QPushButton#closeUpdate, QPushButton#allEvents:checked,
+        QFrame#activityPane QPushButton:checked {{
+            background: {p.selected}; color: {p.ink}; border-color: {p.ink}; }}
+        QPushButton#allEvents:checked:focus, QFrame#activityPane QPushButton:checked:focus {{
+            border-color: {p.fg}; }}
+        QTabBar::tab {{ padding: 5px 12px; border: {AXI_CONTROL}px solid transparent; font-weight: 650; }}
+        QTabBar::tab:hover {{ background: {p.card}; }}
+        QTabBar::tab:selected {{ background: {p.selected}; color: {p.ink};
+            border: {AXI_CONTROL}px solid {p.ink}; }}
+        QScrollBar::handle:vertical {{ background: {p.control}; }}
+    """
 
 
 def preferences_style(theme: str, p: Palette, selection: str) -> str:
@@ -361,17 +400,27 @@ def preferences_style(theme: str, p: Palette, selection: str) -> str:
         """
     elif theme == 'The Developer':
         style += f"""
-        QFrame#settingsRail {{ background: #141619; border-right: 3px solid #101215; }}
-        QFrame#settingsFooter {{ background: {p.panel}; border-top: 3px solid #141619; }}
-        QFrame#settingsCard {{ border: 2px solid #111317; border-right-width: 4px; border-bottom-width: 4px; }}
-        QListWidget#settingsSections::item {{ font-weight: 600; }}
-        QListWidget#settingsSections::item:selected {{ background: {p.selected}; color: #111317; }}
+        QFrame#settingsRail {{ background: {p.ink}; border-right: {AXI_PANEL}px solid {p.ink}; }}
+        QFrame#settingsFooter {{ background: {p.panel}; border-top: {AXI_PANEL}px solid {p.ink}; }}
+        QFrame#settingsCard {{ border: {AXI_PANEL}px solid {p.ink};
+            border-right-width: {AXI_PANEL+AXI_OFFSET}px; border-bottom-width: {AXI_PANEL+AXI_OFFSET}px; }}
+        QListWidget#settingsSections::item {{ font-weight: 650; }}
+        QListWidget#settingsSections::item:selected {{ background: {p.selected}; color: {p.ink}; }}
         QListWidget#settingsSections:focus::item:selected {{ border-color: {p.fg}; }}
         QDialog#settingsDialog QComboBox, QDialog#settingsDialog QLineEdit,
-        QDialog#settingsDialog QSpinBox {{ background: #191c21; }}
+        QDialog#settingsDialog QSpinBox, QDialog#settingsDialog QPushButton {{
+            background: {p.bg}; border: {AXI_CONTROL}px solid {p.ink};
+            padding: 6px 11px; selection-background-color: {p.selected}; selection-color: {p.ink}; }}
+        QDialog#settingsDialog QComboBox, QDialog#settingsDialog QSpinBox {{ padding-right: 28px; }}
+        QDialog#settingsDialog QComboBox QAbstractItemView {{
+            selection-background-color: {p.selected}; selection-color: {p.ink}; }}
+        QDialog#settingsDialog QPushButton {{ background: {p.card}; }}
         QDialog#settingsDialog QPushButton#highlightApply,
-        QDialog#settingsDialog QPushButton#saveSettings {{ background: {p.selected}; color: #111317; }}
-        QDialog#settingsDialog QPushButton#highlightApply:focus {{ border-color: {p.fg}; }}
+        QDialog#settingsDialog QPushButton#saveSettings {{
+            border-color: {p.ink}; background: {p.selected}; color: {p.ink}; }}
+        QDialog#settingsDialog QPushButton#highlightApply:focus,
+        QDialog#settingsDialog QPushButton#saveSettings:focus {{ border-color: {p.fg}; }}
         QDialog#settingsDialog QPushButton#highlightApply:disabled {{ background: {p.card}; color: {p.muted}; }}
+        QCheckBox::indicator:checked {{ background: {p.selected}; border-color: {p.ink}; }}
         """
     return _corners(style, theme)

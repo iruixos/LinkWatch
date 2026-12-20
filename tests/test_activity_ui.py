@@ -299,7 +299,9 @@ class IntegrationTests(unittest.TestCase):
     def test_visibility_adapter_replacement_and_freeze(self):
         w = self.win
         self.assertEqual([w.tabs.tabText(i) for i in range(w.tabs.count())],
-                         ['Events','Outages && stability','Hardware diagnostics','Network activity'])
+                         ['General','Events','Outages && stability','Hardware diagnostics',
+                          'Network activity','Adapters && VPN'])
+        self.assertIs(w.tabs.currentWidget(), w.general)
         self.assertFalse(self.c.running)
         self.c.reader.assert_not_called()
         w.tabs.setCurrentWidget(self.p)
@@ -434,7 +436,7 @@ class IntegrationTests(unittest.TestCase):
             w.apply_theme(theme,accent)
             for size in [(1160,830),(850,680)]:
                 w.resize(*size)
-                for page in (self.p,w.tabs.widget(0)):
+                for page in (self.p, w.events_page, w.general):
                     w.tabs.setCurrentWidget(page)
                     self.qt.processEvents()
                     self.qt.processEvents()

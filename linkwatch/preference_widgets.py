@@ -31,9 +31,10 @@ _SYMBOLS = {
 
 
 def section_icon(name, ink, *, selected_ink=None):
+    stroke = ('stroke-width="3" stroke-linecap="butt" stroke-linejoin="miter"' if selected_ink
+              else 'stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"')
     svg = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">'
-           f'<path fill="none" stroke="{ink}" stroke-width="1.9" stroke-linecap="round" '
-           f'stroke-linejoin="round" d="{_SYMBOLS[name]}"/></svg>')
+           f'<path fill="none" stroke="{ink}" {stroke} d="{_SYMBOLS[name]}"/></svg>')
     art = QSvgRenderer(svg.encode())
     icon = QIcon()
     for scale in (1, 2):
@@ -100,9 +101,32 @@ class Check(QCheckBox):
             self.initStyleOption(option)
             rect = self.style().subElementRect(QStyle.SubElement.SE_CheckBoxIndicator, option, self)
             p = _control_painter(self)
+            if self.window().property('outlined'):
+                p.setPen(QPen(self.palette().highlightedText().color(), 2.2, Qt.PenStyle.SolidLine,
+                              Qt.PenCapStyle.FlatCap, Qt.PenJoinStyle.MiterJoin))
             p.translate(QRectF(rect).center())
             p.drawPolyline([QPointF(-4, 0), QPointF(-1, 3), QPointF(4, -3)])
             p.end()
+
+
+class AdapterCheck(Check):
+    """A full-width check target. Keep long hardware names out of the minimum width."""
+    def __init__(self, name, description):
+        super().__init__()
+        self.caption = name + '   ·   ' + description
+        self.setAccessibleName(self.caption)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.setText(name.replace('&', '&&'))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        caption = self.fontMetrics().elidedText(
+            self.caption, Qt.TextElideMode.ElideRight, max(20, self.width() - 40))
+        self.setText(caption.replace('&', '&&'))
+
+    def hitButton(self, point):
+        return self.rect().contains(point)
 
 
 class _GridTile(QRadioButton):
@@ -162,7 +186,10 @@ class _ThemeTile(_GridTile):
         if self.isChecked():
             p.setPen(QPen(QColor(colors.bg), 1.4))
             p.setBrush(QColor(colors.accent))
-            p.drawEllipse(QPointF(16, 16), 9, 9)
+            if colors.ink:
+                p.drawPolygon([QPointF(16, 3), QPointF(29, 16), QPointF(16, 29), QPointF(3, 16)])
+            else:
+                p.drawEllipse(QPointF(16, 16), 9, 9)
             p.setPen(QPen(QColor(colors.bg), 2, Qt.PenStyle.SolidLine,
                           Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
             p.drawPolyline([QPointF(12, 16), QPointF(15, 19), QPointF(20, 13)])
@@ -174,13 +201,13 @@ class _ThemeTile(_GridTile):
             if QFontMetrics(font).horizontalAdvance(self.text()) <= self.width() - 6:
                 break
         p.setFont(font)
-        p.setPen(QColor(colors.fg))
+        p.setPen(QColor(colors.ink if colors.ink and self.isChecked() else colors.fg))
         p.drawText(0, self.height() - 27, self.width(), 26, Qt.AlignmentFlag.AlignCenter, self.text())
         p.setClipping(False)
         p.setBrush(Qt.BrushStyle.NoBrush)
         edge = colors.accent if self.isChecked() or self.underMouse() else colors.border
         p.setPen(QPen(QColor(colors.warn if self.hasFocus() else edge),
-                      2 if self.hasFocus() or self.isChecked() else 1))
+                      3 if colors.ink else 2 if self.hasFocus() or self.isChecked() else 1))
         p.drawPath(frame)
         p.end()
 
@@ -247,10 +274,10 @@ class _Swatch(_GridTile):
         colors = self.group().colors
         p = QPainter(self)
         rect = self.rect().adjusted(1, 1, -2, -2)
-        p.fillRect(rect.translated(3, 3), QColor('#111317'))
+        p.fillRect(rect.translated(3, 3), QColor(colors.ink))
         p.setBrush(QColor(colors.card if self.isChecked() or self.underMouse() else colors.panel))
         p.setPen(QPen(QColor(colors.selected if self.isChecked() else
-                             colors.control if self.hasFocus() or self.underMouse() else '#111317'), 3))
+                             colors.control if self.hasFocus() or self.underMouse() else colors.ink), 3))
         p.drawRect(rect.adjusted(0, 0, -2, -2))
         p.fillRect(10, 10, self.width() - 22, 20, QColor(self.rgb))
         font = self.font()
@@ -264,8 +291,8 @@ class _Swatch(_GridTile):
             # Two-tone check remains visible on any of the twelve swatches.
             p.setRenderHint(QPainter.RenderHint.Antialiasing)
             p.setPen(QPen(QColor('#ffffff'), 1.3))
-            p.setBrush(QColor('#111317'))
-            p.drawEllipse(QPointF(20, 20), 8, 8)
+            p.setBrush(QColor(colors.ink))
+            p.drawPolygon([QPointF(20, 9), QPointF(31, 20), QPointF(20, 31), QPointF(9, 20)])
             p.setPen(QPen(QColor('#ffffff'), 1.8))
             p.drawPolyline([QPointF(16, 20), QPointF(19, 23), QPointF(24, 17)])
         p.end()
@@ -356,7 +383,7 @@ class HighlightDialog(QDialog):
             tile.setChecked(tile.rgb == rgb)
         self.presets.setExclusive(True)
         if not valid:
-            self.note.setText('Enter six hexadecimal digits, for example #3E81F6.')
+            self.note.setText('Enter six hexadecimal digits, for example #3B82F6.')
             self.sample.clear()
             return
         self.value = rgb

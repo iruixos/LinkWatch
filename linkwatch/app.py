@@ -27,10 +27,14 @@ from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, 
     QHeaderView, QAbstractItemView, QPlainTextEdit, QSystemTrayIcon, QMenu,
     QMessageBox, QFileDialog, QScrollArea, QSizePolicy, QTabWidget)
 
-from .appearance import appearance, stylesheet
+from .appearance import AXI_INK, AXI_PANEL, AXI_OFFSET, appearance, stylesheet
 from .activityview import ActivityPage
+from .adapterview import AdaptersPage, GeneralPage
+from .networkinfo import LinkInfo
+from .tunnels import Interruptions, Timeline, collect_network, identify_tunnel
 from .preferences import SettingsDialog
 from .startup import APP_ID, save_preferences
+from .monitor import DeviceWatch
 from .traffic import TrafficClassifier
 from .trafficgraph import TrafficGraph
 from .brandcredit import BrandCredit, VersionButton
@@ -136,6 +140,18 @@ class DashboardPage(QWidget):
         return self.layout().minimumHeightForWidth(width)
 
 
+class DashboardTabs(QTabWidget):
+    def heightForWidth(self, width):
+        # Word-wrapped notes on General and Adapters make Qt measure the
+        # tallest hidden tab. Only the active page needs extra room to wrap.
+        page = self.currentWidget()
+        minimum = self.minimumSizeHint().height()
+        if page and page.layout() and page.layout().hasHeightForWidth():
+            extra = page.layout().minimumHeightForWidth(max(width - 8, 1)) - page.minimumSizeHint().height()
+            return minimum + max(0, extra)
+        return minimum
+
+
 class DashboardCard(QFrame):
     """Draw decorative edges inside existing padding so themes never move the controls."""
     def __init__(self, name='panel'):
@@ -154,11 +170,16 @@ class DashboardCard(QFrame):
         if self.developer:
             p = QPainter(self)
             w, h = self.width(), self.height()
-            ink = QColor('#111317')
-            p.fillRect(0, 0, w, 2, ink)
-            p.fillRect(0, 0, 2, h, ink)
-            p.fillRect(w - 4, 0, 4, h, ink)
-            p.fillRect(0, h - 4, w, 4, ink)
+            ink = QColor(AXI_INK)
+            border, gap = AXI_PANEL, AXI_OFFSET
+            edge = border + gap
+            ground = self.ground
+            p.fillRect(0, 0, w - gap, border, ink)
+            p.fillRect(0, 0, border, h - gap, ink)
+            p.fillRect(w - edge, 0, edge, h, ink)
+            p.fillRect(0, h - edge, w, edge, ink)
+            p.fillRect(w - gap, 0, gap, gap, ground)
+            p.fillRect(0, h - gap, gap, gap, ground)
             p.end()
             return
         if not self.stripe:
@@ -361,7 +382,21 @@ class OutageChart(QWidget):
         p.end()
 
 
+def _focused(field):
+    """Expose the selected monitor's latest reading to the dashboard."""
+    return property(lambda self: getattr(self.focus, field),
+                    lambda self, value: setattr(self.focus, field, value))
+
+
 class MainWindow(QMainWindow):
+    current = _focused('current')
+    previous = _focused('previous')
+    hardware = _focused('hardware')
+    traffic_classifier = _focused('classifier')
+    neighbor_future = _focused('neighbor_future')
+    neighbor_next = _focused('neighbor_next')
+
+
     def __init__(self, settings: Settings, store: Store, current_boot: str, adapters=None):
         super().__init__()
         self.settings = settings
@@ -370,36 +405,29 @@ class MainWindow(QMainWindow):
         self.inventory_at = 0.0
         self.review_announced = False
         self.preferences_open = False
-        self.wifi_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='linkwatch-wifi')
-        self.wifi_future = None
-        self.wifi_generation = 0
-        self.wifi_cached = None
-        self.wifi_at = 0.0
-        self.neighbor_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='linkwatch-lldp')
-        self.neighbor_future = None
+        self.wifi_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix='linkwatch-wifi')
+        self.neighbor_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix='linkwatch-lldp')
         self.store = store
         self.boot = current_boot
-        self.previous: Snapshot | None = None
-        self.current = Snapshot(settings.interface)
+        self.watches: dict[str, DeviceWatch] = {}
+        self.tunnels = {}
+        self.timeline = Timeline(current_boot)
+        self.network_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='linkwatch-network')
+        self.network_job = None
+        self.network_next = 0.
+        self.network_generation = 0
+        self.network_offset = time.clock_gettime(time.CLOCK_BOOTTIME) - time.monotonic()
         self.journal_state = 'checking'
+        self.journal_live_after = time.monotonic()
         self.journal_detail = ''
-        self.last_alert: dict[str, float] = {}
+        self.last_alert: dict[tuple[str, str], float] = {}
         self.stats_revision = -1
         self.event_revision = -1
         self.displayed_rows = []
         self.stats = None
         self.allow_close = False
         self.session_start = time.monotonic()
-        self.traffic_classifier = TrafficClassifier()
-        self.hw_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='linkwatch-hardware')
-        self.hw_future = None
-        self.hw_generation = 0
-        self.hw_next = 0.0
-        self.hw_meta_next = 0.0
-        self.hardware = Hardware(settings.interface)
-        self.hw_previous = None
-        self.hw_status_previous = None
-        self.hw_future_generation = None
+        self.hw_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix='linkwatch-hardware')
         self.outage_revision = -1
         self.outage_rows = []
         self.uptime_at = 0.0
@@ -421,7 +449,7 @@ class MainWindow(QMainWindow):
         self.timer.timeout.connect(self.poll)
         self.refresh_timer = QTimer(self)
         # Drain the helper even when graph samples are a full minute apart.
-        self.refresh_timer.timeout.connect(self.traffic_classifier.drain)
+        self.refresh_timer.timeout.connect(self.drain_counters)
         self.refresh_timer.timeout.connect(self.refresh)
         self.refresh_timer.timeout.connect(self.updates.show_pending)
         self.refresh_timer.start(1000)
@@ -448,7 +476,15 @@ class MainWindow(QMainWindow):
 
         toolbar = QHBoxLayout()
         toolbar.setSpacing(12)
-        toolbar.addWidget(label('MONITORED ADAPTER', 'section'))
+        self.adapter_caption = label('MONITORED ADAPTER', 'section')
+        toolbar.addWidget(self.adapter_caption)
+        self.focus_choice = QComboBox()
+        self.focus_choice.setAccessibleName('Dashboard adapter')
+        self.focus_choice.setToolTip('Switch the dashboard while all checked adapters continue monitoring.')
+        self.focus_choice.setMinimumContentsLength(8)
+        self.focus_choice.setMaximumWidth(220)
+        self.focus_choice.currentIndexChanged.connect(self._focus_changed)
+        toolbar.addWidget(self.focus_choice)
         self.adapter_title = AdapterTitle()
         toolbar.addWidget(self.adapter_title, 1)
         self.prefs = QPushButton('Preferences')
@@ -459,6 +495,7 @@ class MainWindow(QMainWindow):
         metrics = QGridLayout()
         metrics.setSpacing(9)
         self.metrics = {}
+        self.metric_titles = {}
         for i, (key, title, sub) in enumerate([
             ('link', 'CURRENT LINK', 'Read from the interface'), ('speed', 'NEGOTIATED SPEED', 'Target speed'),
             ('outages', 'KERNEL LINK LOSSES', 'Current boot · journal only'),
@@ -467,9 +504,14 @@ class MainWindow(QMainWindow):
             box = QVBoxLayout(panel)
             box.setContentsMargins(13, 10, 13, 10)
             box.setSpacing(3)
-            box.addWidget(label(title, 'section'))
+            self.metric_titles[key] = label(title, 'section')
+            box.addWidget(self.metric_titles[key])
             val = label('—', 'value')
-            detail = label(sub, 'muted')
+            # Long tunnel names and diagnostics must fit the compact window.
+            detail = AdapterTitle()
+            detail.setStyleSheet('')
+            detail.setProperty('role', 'muted')
+            detail.setText(sub)
             box.addWidget(val)
             box.addWidget(detail)
             self.metrics[key] = (val, detail)
@@ -509,7 +551,7 @@ class MainWindow(QMainWindow):
 
         status_panel = DashboardCard()
         status_layout = QVBoxLayout(status_panel)
-        status_layout.setContentsMargins(12, 8, 12, 8)
+        status_layout.setContentsMargins(12, 8, 12, 10)
         status_layout.setSpacing(3)
         self.journal_label = label('Kernel journal · checking')
         self.journal_label.setWordWrap(True)
@@ -525,14 +567,21 @@ class MainWindow(QMainWindow):
         history_box.setContentsMargins(12, 10, 12, 10)
         history_box.setSpacing(8)
         bar = QHBoxLayout()
-        bar.addWidget(label('EVENT HISTORY', 'section'))
+        self.event_title = label('EVENT HISTORY', 'section')
+        bar.addWidget(self.event_title)
+        self.all_events = QPushButton('All monitored')
+        self.all_events.setCheckable(True)
+        self.all_events.setObjectName('allEvents')
+        self.all_events.setToolTip('Combine events for the checked adapters. Leave off to follow the dashboard.')
+        self.all_events.toggled.connect(self.invalidate_history)
+        bar.addWidget(self.all_events)
         bar.addStretch()
         self.scope = QComboBox()
         self.scope.addItems(['This boot', 'All boots'])
         self.severity = QComboBox()
         self.severity.addItems(['All severities', 'Critical', 'Warning', 'Info'])
         self.source = QComboBox()
-        self.source.addItems(['All sources', 'Kernel', 'Sampled', 'Monitor', 'Hardware', 'LLDP'])
+        self.source.addItems(['All sources', 'Kernel', 'Sampled', 'Monitor', 'Hardware', 'LLDP', 'VPN'])
         self.search = QLineEdit()
         self.search.setPlaceholderText('Search events…')
         self.search.setClearButtonEnabled(True)
@@ -577,9 +626,14 @@ class MainWindow(QMainWindow):
         open_logs.clicked.connect(self.open_data)
         bottom.addWidget(open_logs)
         history_box.addLayout(bottom)
-        self.tabs = QTabWidget()
-        self.tabs.addTab(history, 'Events')
-        self.tabs.addTab(self.build_outages(), 'Outages && stability')
+        self.tabs = DashboardTabs()
+        self.general = GeneralPage()
+        self.general.refresh_requested.connect(self.refresh_network)
+        self.tabs.addTab(self.general, 'General')
+        self.events_page = history
+        self.outages_page = self.build_outages()
+        self.tabs.addTab(self.events_page, 'Events')
+        self.tabs.addTab(self.outages_page, 'Outages && stability')
         self.tabs.addTab(self.build_hardware(), 'Hardware diagnostics')
         self.activity = ActivityPage(self.boot, data_path=self.store.path.with_name('activity.sqlite3'))
         self.activity.configure(self.settings)
@@ -588,6 +642,11 @@ class MainWindow(QMainWindow):
             self, APP, 'Could not clear saved usage. Check access to the data folder and try again. '
             'Events and outage history are unchanged.'))
         self.tabs.addTab(self.activity, 'Network activity')
+        self.overview = AdaptersPage()
+        self.overview.manage_requested.connect(lambda: self.open_preferences(adapters=True))
+        self.overview.focus_requested.connect(self.show_adapter)
+        self.overview.history_requested.connect(self.show_vpn_history)
+        self.tabs.addTab(self.overview, 'Adapters && VPN')
         self.fit_active_tab()
         self.tabs.currentChanged.connect(self.tab_changed)
         outer.addWidget(self.tabs, 1)
@@ -673,46 +732,52 @@ class MainWindow(QMainWindow):
         return panel
 
     def force_hardware(self):
-        self.hw_next = self.hw_meta_next = 0.0
+        self.focus.hw_next = self.focus.hw_meta_next = 0.0
         self.tick_hardware()
 
     def tick_hardware(self):
-        if self.current.state == 'MISSING':
+        for watch in self.watches.values():
+            self._tick_hardware(watch)
+
+    def _tick_hardware(self, watch):
+        if watch.current.state == 'MISSING':
             return
         now = time.monotonic()
-        if self.hw_future is not None:
-            if not self.hw_future.done(): return
-            future, self.hw_future = self.hw_future, None
-            if self.hw_future_generation == self.hw_generation:
+        if watch.hw_future is not None:
+            if not watch.hw_future.done(): return
+            future, watch.hw_future = watch.hw_future, None
+            if watch.hw_future_generation == watch.hw_generation:
                 try:
                     result = future.result()
                 except Exception:
                     LOG.exception('Hardware sample failed')
-                    self.hw_previous = None
-                    self.hardware_status.setText('Hardware sample failed; see app.log. Retrying.')
+                    watch.hw_previous = None
+                    if watch is self.focus:
+                        self.hardware_status.setText('Hardware sample failed; see app.log. Retrying.')
                 else:
                     # Metadata is refreshed independently; failed queries must not pretend to be zero.
-                    previous = self.hardware
+                    previous = watch.hardware
                     info = result.info if 'driver' in result.status else previous.info
                     module = result.module if 'module' in result.status else previous.module
-                    self.hardware = Hardware(result.interface, result.timestamp, result.mono,
+                    watch.hardware = Hardware(result.interface, result.timestamp, result.mono,
                                              result.stats, info, module, {**previous.status, **result.status})
-                    for event in hardware_changes(self.hw_previous, result, self.boot) + module_alarms(previous, result, self.boot):
+                    for event in hardware_changes(watch.hw_previous, result, self.boot) + module_alarms(previous, result, self.boot):
                         self.store.add(event)
                         self.notify(event)
-                    self.hw_previous = result if result.stats else None
+                    watch.hw_previous = result if result.stats else None
                     ok = result.status.get('stats') == 'Available'
-                    if ok != self.hw_status_previous:
+                    if ok != watch.hw_status_previous:
                         self.store.add(Event(result.interface,self.boot,result.timestamp,'monitor',
                             'info' if ok else 'warning','monitor', 'Hardware counters: '+result.status.get('stats','Unknown')))
-                        self.hw_status_previous = ok
-                    self.render_hardware()
-        if now >= self.hw_next:
-            meta = now >= self.hw_meta_next
-            self.hw_future_generation = self.hw_generation
-            self.hw_future = self.hw_pool.submit(collect, self.settings.interface, meta)
-            self.hw_next = now + self.settings.hardware_interval
-            if meta: self.hw_meta_next = now + max(60,self.settings.hardware_interval)
+                        watch.hw_status_previous = ok
+                    if watch is self.focus:
+                        self.render_hardware()
+        if now >= watch.hw_next:
+            meta = now >= watch.hw_meta_next
+            watch.hw_future_generation = watch.hw_generation
+            watch.hw_future = self.hw_pool.submit(collect, watch.name, meta)
+            watch.hw_next = now + self.settings.hardware_interval
+            if meta: watch.hw_meta_next = now + max(60,self.settings.hardware_interval)
 
     def render_hardware(self):
         hw = self.hardware
@@ -754,6 +819,9 @@ class MainWindow(QMainWindow):
     def tab_changed(self, *_):
         self.fit_active_tab()
         self.sync_activity()
+        self.general.show_link(self.settings.interface)
+        if self.tabs.currentWidget() in (self.general, self.overview, self.activity):
+            self.network_next = 0.
         self.event_revision = -1
         self.outage_revision = -1
         self.refresh()
@@ -903,7 +971,7 @@ class MainWindow(QMainWindow):
         for key, value in (
             (role.Window, colors.panel), (role.Base, colors.bg), (role.AlternateBase, colors.panel),
             (role.WindowText, colors.fg), (role.Text, colors.fg), (role.ButtonText, button_text),
-            (role.Highlight, colors.selected), (role.HighlightedText, colors.bg),
+            (role.Highlight, colors.selected), (role.HighlightedText, colors.ink or colors.bg),
             (role.ToolTipBase, colors.card), (role.ToolTipText, colors.fg),
             (role.Link, colors.accent), (role.PlaceholderText, colors.muted),
         ):
@@ -912,6 +980,7 @@ class MainWindow(QMainWindow):
         app.setStyleSheet(stylesheet(theme, colors))
         for card in self.findChildren(DashboardCard):
             card.developer = theme == 'The Developer'
+            card.ground = QColor(colors.bg)
             card.update()
         self.tray_palette = colors if theme in ('Skyline', 'The Developer') else None
         self.setWindowIcon(brand_icon(self.colors))
@@ -929,49 +998,136 @@ class MainWindow(QMainWindow):
             self._tray_color = None
             self.update_status()
 
-    def reset_hardware(self):
-        # Discard outstanding results for a device that has left this slot.
-        self.hw_generation += 1
-        self.hw_next = self.hw_meta_next = 0.0
-        self.hw_previous = None
-        self.hw_status_previous = None
-        self.hardware = Hardware(self.settings.interface)
+    def drain_counters(self):
+        for watch in self.watches.values():
+            watch.classifier.drain()
 
-    def start_monitor(self):
-        self.activity.set_adapter(self.settings.interface, self.settings.adapter_id)
-        self.reset_neighbor_query()
-        self.last_neighbor = self.store.last_neighbors(self.settings.interface, self.settings.adapter_id)
-        self.previous = None
-        self.wifi_generation += 1
-        self.wifi_cached = None
-        self.wifi_at = 0.0
-        self.reset_hardware()
-        self.outage_revision = -1
-        self.uptime_at = 0.0
+    def _focus_changed(self, index):
+        self.show_adapter(self.focus_choice.itemData(index))
+
+    def show_adapter(self, name):
+        """Focus a running monitor without sampling, restarting or replaying the journal."""
+        if name not in self.watches or name == self.settings.interface:
+            return
+        old = self.settings
+        new = bind_adapter(old, name, self.adapters)
+        if new.adapter_id != self.watches[name].identity:
+            self.inventory_at = 0.
+            self.check_inventory()
+            return
+        if old.reviewed_adapter == old.adapter_id:
+            new = replace(new, reviewed_adapter=new.adapter_id)
+        self.persist_settings(new)
+        self.focus = self.watches[name]
+        self._display_watch(reset=False)
+        self.refresh()
+
+    def _display_watch(self, *, reset):
+        s = self.settings
+        self.general.show_link(s.interface)
+        self.network_next = 0.
+        self.activity.set_adapter(s.interface, s.adapter_id, watches=self.watches, reset=reset)
+        self._update_routes()
+        self.focus_choice.blockSignals(True)
+        self.focus_choice.clear()
+        for name in self.watches:
+            self.focus_choice.addItem(name, name)
+            self.focus_choice.setItemData(self.focus_choice.count()-1, escape(self.friendly_name(name)),
+                                          Qt.ItemDataRole.ToolTipRole)
+        self.focus_choice.setCurrentIndex(self.focus_choice.findData(s.interface))
+        self.focus_choice.blockSignals(False)
+        multiple = len(self.watches) > 1
+        self.focus_choice.setVisible(multiple)
+        self.adapter_caption.setText(f'MONITORING {len(self.watches)}' if multiple else 'MONITORED ADAPTER')
+        self._set_adapter_title()
+        self.event_title.setVisible(not multiple)
+        self.all_events.setVisible(multiple)
+        if not multiple:
+            self.all_events.setChecked(False)
+        self.graph.samples.clear()
+        self.graph.samples.extend(self.focus.history)
+        self.graph.set_status(self.focus.graph_status)
+        self.outage_revision = self.stats_revision = self.event_revision = -1
+        self.stats = None
+        self.uptime_at = 0.
         self.outage_rows = []
         self.outage_table.clearSelection()
         self.outage_detail.clear()
-        self.current = self.read_current()
-        self.learn_current_speed(self.current)
-        self.last_alert.clear()
-        self.graph.clear()
-        self.traffic_classifier.start(self.settings.interface)
-        self.graph.set_status(self.traffic_classifier.status)
-        self.stats_revision = self.event_revision = -1
-        self.adapter_title.setText(self.friendly_name())
-        self.store.add(Event(self.settings.interface, self.boot, time.time(), 'monitor', 'info',
-                             'monitor', f'Monitor started: {self.current.state}; driver {self.current.driver or "unknown"}; '
-                             f'expected minimum {self.settings.expected_speed} Mbps; sample interval {self.settings.interval}s; '
-                             f'device {self.friendly_name()}; startup selection {"automatic" if self.settings.auto_select else "pinned"}.'))
-        if self.current.state == 'UP' and self.current.speed is not None and self.settings.expected_speed and self.current.speed < self.settings.expected_speed and not (self.current.wireless and self.settings.auto_speed):
-            self.store.add(Event(self.settings.interface, self.boot, time.time(), 'sysfs', 'warning',
-                                 'speed_low', f'Initial negotiated speed {self.current.speed:,} Mbps; expected at least {self.settings.expected_speed:,} Mbps.'))
-        self.previous = self.current
-        self.activity.adapter_baseline = self.current
-        self.store.sample(self.current, self.boot, None)
+        self.table.clearSelection()
+        self.render_hardware()
+
+    def _profile(self, watch):
+        if watch is self.focus:
+            return self.settings
+        speed, automatic = self.settings.speed_profiles.get(watch.identity, (0, True))
+        return replace(self.settings, interface=watch.name, adapter_id=watch.identity,
+                       expected_speed=speed, auto_speed=automatic)
+
+    def _learn(self, watch, current):
+        if watch is self.focus:
+            self.learn_current_speed(current)
+        elif current.state == 'UP' and current.speed:
+            profile = self._profile(watch)
+            learned = learn_speed(profile, current)
+            if profile != learned:
+                profiles = {**self.settings.speed_profiles, watch.identity: (learned.expected_speed, True)}
+                self.persist_settings(replace(self.settings, speed_profiles=profiles))
+
+    def start_monitor(self, *, preserve=False, restart=()):
+        """One journal reader, a separate observation chain per checked interface."""
+        old, self.watches = self.watches, {}
+        fresh = []
+        for name in self.settings.interfaces:
+            identity = (self.settings.adapter_id if name == self.settings.interface
+                        else self.settings.monitored[name])
+            watch = old.get(name)
+            if preserve and watch and watch.identity == identity and name not in restart:
+                self.watches[name] = old.pop(name)
+            else:
+                device = self.adapters.get(name)
+                self.watches[name] = DeviceWatch(name, identity, TrafficClassifier(),
+                                                 bool(device and device.physical))
+                fresh.append(self.watches[name])
+        for watch in old.values():
+            watch.close()
+        self.last_alert = {k: v for k, v in self.last_alert.items() if k[0] in self.watches and k[0] not in old}
+        self.focus = self.watches[self.settings.interface]
+        self.network_generation += 1
+        self.timeline.keep(set(self.watches) - set(old))
+        for name in old:
+            self.tunnels.pop(name, None)
+        for watch in fresh:
+            name = watch.name
+            watch.last_neighbor = self.store.last_neighbors(name, watch.identity)
+            current = self.read_current() if watch is self.focus else self.read_current(watch)
+            self._learn(watch, current)
+            watch.previous = watch.current = current
+            if current.state != 'MISSING':
+                watch.classifier.start(name)
+            if current.state == 'MISSING' and not watch.physical and watch.identity.startswith('virtual:'):
+                hint = identify_tunnel(LinkInfo(name, current.ifindex, state=current.state),
+                                       mode=self.settings.tunnel_modes.get(watch.identity, ''))
+                if hint and name not in self.tunnels:
+                    self.tunnels[name] = hint
+            watch.graph_status = watch.classifier.status
+            profile = self._profile(watch)
+            self.store.add(Event(name, self.boot, time.time(), 'monitor', 'info', 'monitor',
+                f'Monitor started: {current.state}; driver {current.driver or "unknown"}; '
+                f'expected minimum {profile.expected_speed} Mbps; sample interval {profile.interval}s; '
+                f'device {self.friendly_name(name)}; startup selection {"automatic" if profile.auto_select else "pinned"}.'))
+            if (current.state == 'UP' and current.speed is not None and profile.expected_speed
+                    and current.speed < profile.expected_speed and not (current.wireless and profile.auto_speed)):
+                self.store.add(Event(name, self.boot, time.time(), 'sysfs', 'warning', 'speed_low',
+                    f'Initial negotiated speed {current.speed:,} Mbps; expected at least {profile.expected_speed:,} Mbps.'))
+            self.store.sample(current, self.boot, None)
+        for name, value in self.tunnels.items():
+            if name in self.watches and name not in self.timeline.last:
+                self._observe_tunnel(value)
+        self._display_watch(reset=self.focus in fresh)
+        for watch in fresh:
+            self.activity.baselines[watch.name] = watch.current
         self.store.prune_samples(time.time())
         self.prune_at = time.monotonic() + 3600
-        self.render_hardware()
         self.timer.start(self.settings.interval * 1000)
         self.journal.start()
         self.refresh()
@@ -993,18 +1149,35 @@ class MainWindow(QMainWindow):
         self.update_status()
 
     def on_journal_record(self, record):
-        event = journal_event(record, self.settings.interface, self.current.pci, self.boot, self.settings)
-        if event and self.store.add(event):
-            # On boot replay, do not send desktop alerts for earlier events.
-            if (event.boot == self.boot and event.monotonic is not None
-                    and event.monotonic >= self.journal_live_after):
-                self.notify(event)
+        for watch in self.watches.values():
+            event = journal_event(record, watch.name, watch.current.pci, self.boot, self.settings)
+            if event and self.store.add(event):
+                # On boot replay, do not send desktop alerts for earlier events.
+                if (event.boot == self.boot and event.monotonic is not None
+                        and event.monotonic >= self.journal_live_after):
+                    if event.kind == 'link_down' and event.adapter in self.adapters and self.adapters[event.adapter].physical:
+                        self.timeline.note_drop(event.adapter, event.monotonic)
+                    self.notify(event)
 
-    def friendly_name(self):
+    def friendly_name(self, name=None):
+        name = name or self.settings.interface
         if self.waiting_for_adapter and self.settings.auto_select:
             return 'Waiting for a network adapter…'
-        item = self.adapters.get(self.settings.interface)
-        return item.display(self.settings.aliases) if item else f'{self.settings.interface} (not present)'
+        item = self.adapters.get(name)
+        return item.display(self.settings.aliases) if item else f'{name} (not present)'
+
+    def _set_adapter_title(self):
+        name = self.settings.interface
+        device = self.adapters.get(name)
+        tunnel = self.tunnels.get(name)
+        text = self.friendly_name()
+        if len(self.watches) > 1:
+            text = 'Not present' if not device else self.settings.aliases.get(device.identity) or (
+                tunnel.title if tunnel else device.friendly)
+        elif tunnel and device and device.identity not in self.settings.aliases:
+            text = f'{name} ({tunnel.title})'
+        if text != self.adapter_title.text():
+            self.adapter_title.setText(text)
 
     def persist_settings(self, new):
         if new == self.settings:
@@ -1018,37 +1191,38 @@ class MainWindow(QMainWindow):
     def learn_current_speed(self, current):
         self.persist_settings(learn_speed(self.settings, current))
 
-    def read_current(self):
-        current = snapshot(self.settings.interface)
+    def read_current(self, watch=None):
+        watch = watch or self.focus
+        current = snapshot(watch.name)
         item = self.adapters.get(current.interface)
         if item and item.wireless:
             current = replace(current, wireless=True)
         # Include time asleep when deciding whether a worker result is fresh.
         now = time.clock_gettime(time.CLOCK_BOOTTIME)
         connected = current.wireless and current.state == 'UP'
-        if self.wifi_future is not None and self.wifi_future.done():
-            generation, future = self.wifi_future_generation, self.wifi_future
-            self.wifi_future = None
-            if generation == self.wifi_generation and connected:
+        if watch.wifi_future is not None and watch.wifi_future.done():
+            generation, future = watch.wifi_future_generation, watch.wifi_future
+            watch.wifi_future = None
+            if generation == watch.wifi_generation and connected:
                 try:
                     value = future.result()
                 except Exception:
                     LOG.exception('Wi-Fi rate query failed')
                     value = None
-                self.wifi_cached = (self.wifi_started, value)
+                watch.wifi_cached = (watch.wifi_started, value)
         if not connected:
-            self.wifi_cached = None
-            self.wifi_at = 0.0
-            if self.previous and self.previous.wireless and self.previous.state == 'UP':
-                self.wifi_generation += 1
+            watch.wifi_cached = None
+            watch.wifi_at = 0.0
+            if watch.previous and watch.previous.wireless and watch.previous.state == 'UP':
+                watch.wifi_generation += 1
             return current
-        if self.wifi_future is None and now >= self.wifi_at:
-            self.wifi_future_generation = self.wifi_generation
-            self.wifi_started = now
-            self.wifi_future = self.wifi_pool.submit(wireless_rate, current.interface)
-            self.wifi_at = now + max(2, self.settings.interval)
-        if self.wifi_cached and now - self.wifi_cached[0] <= max(8, self.settings.interval * 2):
-            return replace(current, speed=self.wifi_cached[1] or current.speed)
+        if watch.wifi_future is None and now >= watch.wifi_at:
+            watch.wifi_future_generation = watch.wifi_generation
+            watch.wifi_started = now
+            watch.wifi_future = self.wifi_pool.submit(wireless_rate, current.interface)
+            watch.wifi_at = now + max(2, self.settings.interval)
+        if watch.wifi_cached and now - watch.wifi_cached[0] <= max(8, self.settings.interval * 2):
+            return replace(current, speed=watch.wifi_cached[1] or current.speed)
         # The first bounded query gets priority over a potentially different
         # sysfs speed. A completed, unavailable query enables the sysfs fallback.
         return replace(current, speed=None)
@@ -1061,7 +1235,15 @@ class MainWindow(QMainWindow):
         self.inventory_at = time.monotonic() + 5
         adapters = discover()
         old_inventory = inventory_signature(self.adapters)
+        if adapters != self.adapters:
+            self.network_generation += 1
+            self.network_next = 0.
         self.adapters = adapters
+        for name in tuple(self.tunnels):
+            if (name not in adapters and name not in self.watches) or (
+                    name in adapters and adapters[name].physical):
+                del self.tunnels[name]
+        self._update_routes()
         # Login can run before the first adapter exists. Finish that one
         # startup selection without sleeping on the UI thread. Later hotplug
         # events must never move monitoring away from an established device.
@@ -1075,20 +1257,31 @@ class MainWindow(QMainWindow):
                 self._journal_warned = False
                 self.start_monitor()
                 return True
-        identity = adapter_identity(self.settings, self.settings.interface, adapters)
-        if identity != self.settings.adapter_id:
-            self.persist_settings(bind_adapter(self.settings, self.settings.interface, adapters))
-            self.store.add(Event(self.settings.interface, self.boot, time.time(), 'monitor', 'warning', 'monitor',
-                                 'Monitored device identity changed; counter baselines reset. Review adapter and minimum speed. Historical events remain keyed by interface name.'))
+        changed = {name: adapter_identity(self.settings, name, adapters)
+                   for name, w in self.watches.items()
+                   if adapter_identity(self.settings, name, adapters) != w.identity}
+        if changed:
+            settings = self.settings
+            if settings.interface in changed:
+                settings = bind_adapter(settings, settings.interface, adapters)
+            if settings.monitored:
+                settings = replace(settings, monitored={**settings.monitored, **changed}, reviewed_adapter='')
+            self.persist_settings(settings)
+            for name in changed:
+                self.store.add(Event(name, self.boot, time.time(), 'monitor', 'warning', 'monitor',
+                                     'Monitored device identity changed; counter baselines reset. Review adapter and minimum speed. Historical events remain keyed by interface name.'))
             self.journal.stop()
-            self.start_monitor()
+            self.start_monitor(preserve=True, restart=changed)
             return True
         if old_inventory != inventory_signature(adapters):
             self.store.add(Event(self.settings.interface, self.boot, time.time(), 'monitor', 'info', 'monitor', 'Physical network adapter inventory changed; review Preferences. Monitoring remains on the selected interface.'))
-        self.adapter_title.setText(self.friendly_name())
+        self._set_adapter_title()
         return False
 
     def pulse_preferences(self):
+        if self.colors.ink:
+            self.prefs.setStyleSheet(f"QPushButton {{ border-color: {self.colors.accent}; }}")
+            return
         # Smooth low-intensity border pulse, with no movement or layout shift.
         accent = QColor(self.colors.accent)
         base = QColor(self.colors.border)
@@ -1114,112 +1307,261 @@ class MainWindow(QMainWindow):
             self.review_announced = False
 
     def poll(self):
-        if self.check_inventory():
-            return
-        new = self.read_current()
-        presence_changed = False
-        if self.previous is not None:
-            replaced = self.previous.replaced_by(new)
-            returned = self.previous.state == 'MISSING' and new.state != 'MISSING'
-            if replaced or returned:
-                # Refresh the identity before learning a speed or attributing
-                # bytes to the previous occupant of a recycled interface name.
-                self.inventory_at = 0.0
-                if self.check_inventory():
-                    return
-                if replaced:
-                    # The same adapter has been re-registered by its driver.
-                    self.journal.stop()
-                    self.start_monitor()
-                    return
-                self.traffic_classifier.start(new.interface)
-            presence_changed = returned or (new.state == 'MISSING' and self.previous.state != 'MISSING')
-            if presence_changed:
-                self.reset_hardware()
-        if not self.preferences_open:
-            self.learn_current_speed(new)
-        if self.previous is not None:
-            if (self.previous.state != new.state or
-                    self.previous.counters.get('carrier_changes') != new.counters.get('carrier_changes')):
-                self.reset_neighbor_query()
-            for event in changes(self.previous, new, self.settings, self.boot):
-                self.store.add(event)
-                self.notify(event)
-        delta = counter_delta(self.previous, new, self.settings.interval)
-        sample = byte_rates(delta, new.mono - self.previous.mono) if delta is not None else None
-        self.activity.record_adapter(self.previous, new, delta, self.settings.adapter_id, self.boot)
-        split = self.traffic_classifier.sample(self.settings.interval)
-        if sample is None:
-            # Link transitions, counter resets and suspend also break the split timeline.
-            self.graph.push(None, status=split.status or 'Waiting for a complete traffic interval…')
-        else:
-            self.graph.push(sample, split.local, split.internet, split.status)
-        self.store.sample(new, self.boot, sample)
+        # A hotplug can recreate one watch in the middle of a tick. Only
+        # sample watches that still own their original counter chain.
+        before = set(self.watches.values())
+        self.check_inventory()
+        readings = {w: self.read_current() if w is self.focus else self.read_current(w)
+                    for w in self.watches.values() if w in before}
+        replacements = {w for w, new in readings.items() if w.previous and w.previous.replaced_by(new)}
+        if replacements or any(w.previous and w.previous.state == 'MISSING' and new.state != 'MISSING'
+                               for w, new in readings.items()):
+            self.inventory_at = 0.
+            self.check_inventory()
+            restart = {w.name for w in replacements if self.watches.get(w.name) is w}
+            if restart:
+                self.journal.stop()
+                self.start_monitor(preserve=True, restart=restart)
+        for watch, new in readings.items():
+            if self.watches.get(watch.name) is watch:
+                self._sample_watch(watch, new)
+        self._sample_tunnels()
         if time.monotonic() >= self.prune_at:
             self.store.prune_samples(time.time())
             self.prune_at = time.monotonic() + 3600
-        self.previous = self.current = new
-        if presence_changed:
-            self.render_hardware()
         self.update_status()
 
+    def _sample_watch(self, watch, new):
+        old = watch.previous
+        presence_changed = old and (old.state == 'MISSING') != (new.state == 'MISSING')
+        if presence_changed:
+            watch.reset_hardware()
+            self.network_generation += 1
+            self.network_next = self.inventory_at = 0.
+            if old.state == 'MISSING':
+                watch.classifier.start(new.interface)
+            else:
+                watch.classifier.stop()
+        if not self.preferences_open:
+            self._learn(watch, new)
+        if old is not None:
+            if (old.state != new.state or
+                    old.counters.get('carrier_changes') != new.counters.get('carrier_changes')):
+                watch.reset_neighbor_query()
+            if (old.state == 'UP' and new.state in ('MISSING', 'ADMIN DOWN', 'DOWN')
+                    and watch.physical):
+                self.timeline.note_drop(watch.name, new.mono)
+            for event in changes(old, new, self._profile(watch), self.boot):
+                self.store.add(event)
+                self.notify(event)
+        delta = counter_delta(old, new, self.settings.interval)
+        sample = byte_rates(delta, new.mono - old.mono) if delta is not None else None
+        self.activity.record_adapter(old, new, delta, watch.identity, self.boot)
+        split = watch.classifier.sample(self.settings.interval)
+        # A reset, transition or suspend also breaks the split timeline.
+        point = (sample, split.local, split.internet) if sample is not None else (None, None, None)
+        watch.history.append(point)
+        watch.graph_status = split.status or ('Waiting for a complete traffic interval…' if sample is None else '')
+        self.store.sample(new, self.boot, sample)
+        watch.previous = watch.current = new
+        if watch is self.focus:
+            self.graph.push(*point, status=watch.graph_status)
+            if presence_changed:
+                self.render_hardware()
+
     def reset_neighbor_query(self):
-        # A result started on the old adapter or before a carrier transition
-        # must never repopulate the current-neighbor display.
-        if self.neighbor_future is not None:
-            self.neighbor_future.cancel()
-            self.neighbor_future = None
-        self.neighbor_next = 0.0
-        self.neighbor_status = 'Waiting for LLDP'
+        self.focus.reset_neighbor_query()
 
     def tick_neighbors(self):
-        current = self.current
+        for watch in self.watches.values():
+            self._tick_neighbors(watch)
+
+    def _tick_neighbors(self, watch):
+        current = watch.current
         adapter = self.adapters.get(current.interface)
         if current.state != 'UP' or current.wireless or not adapter or not adapter.physical:
             return
         now = time.clock_gettime(time.CLOCK_BOOTTIME)
-        if self.neighbor_future is not None:
-            if not self.neighbor_future.done():
+        if watch.neighbor_future is not None:
+            if not watch.neighbor_future.done():
                 return
-            future, self.neighbor_future = self.neighbor_future, None
+            future, watch.neighbor_future = watch.neighbor_future, None
             # Discard results delivered after a long sleep or blocked event loop.
-            if now < self.neighbor_next:
+            if now < watch.neighbor_next:
                 try:
                     result = future.result()
                 except Exception:
                     LOG.exception('LLDP query failed')
-                    self.neighbor_status = 'LLDP query failed'
+                    watch.neighbor_status = 'LLDP query failed'
                 else:
                     if result.interface == current.interface:
-                        self.neighbor_status = result.status
+                        watch.neighbor_status = result.status
                         if result.peers:
-                            self.store.observe_neighbors(result, self.settings.adapter_id, self.boot)
-                            self.last_neighbor = self.store.last_neighbors(current.interface, self.settings.adapter_id)
-        if now >= self.neighbor_next:
-            self.neighbor_future = self.neighbor_pool.submit(collect_neighbors, current.interface)
-            self.neighbor_next = now + 15
+                            self.store.observe_neighbors(result, watch.identity, self.boot)
+                            watch.last_neighbor = self.store.last_neighbors(current.interface, watch.identity)
+        if now >= watch.neighbor_next:
+            watch.neighbor_future = self.neighbor_pool.submit(collect_neighbors, current.interface)
+            watch.neighbor_next = now + 15
 
     def update_neighbor_row(self):
+        watch = self.focus
         adapter = self.adapters.get(self.current.interface)
         if self.current.wireless or (adapter and not adapter.physical):
             status = 'LLDP is available on physical Ethernet adapters'
         elif self.current.state != 'UP':
             status = f'Interface {self.current.state.lower()}'
         else:
-            status = self.neighbor_status
-        if self.last_neighbor is None:
+            status = watch.neighbor_status
+        if watch.last_neighbor is None:
             value = status
         elif status:
-            seen = local_time(self.last_neighbor['timestamp'])
-            value = f'Last seen: {self.last_neighbor["summary"]} · {seen} · {status}'
+            seen = local_time(watch.last_neighbor['timestamp'])
+            value = f'Last seen: {watch.last_neighbor["summary"]} · {seen} · {status}'
         else:
-            value = self.last_neighbor['summary']
+            value = watch.last_neighbor['summary']
         self.neighbor_info.setText(f'Connected switch: {value}')
+
+    def refresh_network(self):
+        self.network_next = 0.
+        self.general.status.setText('Refreshing…')
+        self.tick_network()
+
+    def show_vpn_history(self):
+        self.all_events.setChecked(len(self.watches) > 1)
+        self.source.setCurrentText('VPN')
+        self.severity.setCurrentIndex(0)
+        self.scope.setCurrentIndex(1)
+        self.search.clear()
+        self.tabs.setCurrentWidget(self.events_page)
+
+    def _observe_tunnel(self, tunnel):
+        physical = {name: watch.current.state for name, watch in self.watches.items()
+                    if watch.physical}
+        tunnel, event = self.timeline.observe(tunnel, physical)
+        if event and self.store.add(event):
+            self.notify(event)
+        return tunnel
+
+    def _update_routes(self):
+        self.activity.set_interfaces(self.adapters, {name for name, value in self.tunnels.items()
+            if name in self.adapters and value.vpn and value.state not in ('Disconnected', 'Unknown')})
+
+    def _sample_tunnels(self):
+        # Handle a disappearing tunnel at the normal sample interval, even
+        # if its NetworkManager connection has already been removed.
+        for name, watch in self.watches.items():
+            current = watch.current
+            tunnel = self.tunnels.get(name)
+            if tunnel and current.state in ('MISSING', 'ADMIN DOWN', 'DOWN'):
+                state = 'Disconnected' if tunnel.vpn else 'Interface down'
+                self.tunnels[name] = self._observe_tunnel(replace(tunnel, state=state, handshake=None,
+                    reason='Interface missing' if current.state == 'MISSING' else 'Interface down'))
+            if current.state == 'MISSING' and watch is self.focus:
+                self.general.show_link(name, status='Waiting for this adapter…')
+        self._update_routes()
+
+    def _accept_network(self, report):
+        tunnels = dict(report.tunnels)
+        for name, watch in self.watches.items():
+            item = self.adapters.get(name)
+            if item and item.physical or self.settings.tunnel_modes.get(watch.identity) == 'ignore':
+                tunnels.pop(name, None)
+                continue
+            current = watch.current
+            prior = self.tunnels.get(name)
+            value = tunnels.get(name)
+            if value and current.ifindex and value.index and current.ifindex != value.index:
+                # The UI and worker sampled different devices with the same name.
+                self.network_next = self.inventory_at = 0.
+                tunnels.pop(name, None)
+                continue
+            if current.state == 'MISSING' or (current.mono > report.started and current.state in ('ADMIN DOWN', 'DOWN')):
+                if prior or value:
+                    base = prior or value
+                    value = replace(base, state='Disconnected' if base.vpn else 'Interface down',
+                                    reason='Interface missing' if current.state == 'MISSING' else 'Interface down',
+                                    handshake=None)
+            else:
+                value = self.timeline.reconcile(name, prior, value, report.plugins)
+            if value:
+                tunnels[name] = self._observe_tunnel(value)
+        self.tunnels = tunnels
+        self._update_routes()
+        self._set_adapter_title()
+        if (report.general and self.tabs.currentWidget() is self.general
+                and self.isVisible() and not self.isMinimized()):
+            name = self.settings.interface
+            link = report.links.get(name)
+            if self.current.state == 'MISSING':
+                self.general.show_link(name, status='Waiting for this adapter…')
+            elif link and link.state != 'MISSING' and self.current.ifindex in (None, link.index):
+                self.general.show_link(name, link, report.resolvers, 'Updated ' + time.strftime('%H:%M:%S'))
+            else:
+                self.general.show_link(name, status='Waiting for a fresh reading…')
+
+    def _network_unavailable(self):
+        # Keep the last trusted transition in the timeline. Failed reads
+        # neither prove recovery nor count as missing manager sessions.
+        self.timeline.absent.clear()
+        for name, tunnel in self.tunnels.items():
+            if tunnel.state not in ('Disconnected', 'Interface down'):
+                self.tunnels[name] = replace(tunnel, state='Unknown', handshake=None,
+                                             reason='Waiting for fresh tunnel information')
+        self._update_routes()
+        self.general.show_link(self.settings.interface, status='Reading unavailable. Retrying…')
+
+    def tick_network(self):
+        now = time.monotonic()
+        general = self.tabs.currentWidget() is self.general and self.isVisible() and not self.isMinimized()
+        overview = self.tabs.currentWidget() is self.overview and self.isVisible() and not self.isMinimized()
+        offset = time.clock_gettime(time.CLOCK_BOOTTIME) - now
+        if abs(self.network_offset - offset) > 1:
+            self.network_offset = offset
+            self.network_generation += 1
+            self.network_next = 0.
+            self.general.show_link(self.settings.interface)
+        if self.network_job is not None and self.network_job.done():
+            job, self.network_job = self.network_job, None
+            if self.job_generation == self.network_generation:
+                try:
+                    report = job.result()
+                except Exception:
+                    # A parser or tool failure must never expose data in app.log.
+                    self._network_unavailable()
+                else:
+                    if now - report.started <= 8:
+                        self._accept_network(report)
+                    else:
+                        self._network_unavailable()
+                        self.network_next = 0.
+        if self.network_job is None and now >= self.network_next:
+            virtual = {n for n, device in self.adapters.items() if not device.physical}
+            watched = virtual.intersection(self.watches)
+            if general or virtual:
+                self.job_generation = self.network_generation
+                self.network_job = self.network_pool.submit(collect_network, dict(self.adapters),
+                    self.settings.interfaces, dict(self.settings.tunnel_modes), general)
+            self.network_next = now + (3 if watched else 5 if general or overview else 15)
+        if overview:
+            self.overview.present(self.watches, self.adapters, self.tunnels, self.settings, self.colors)
 
     def notify(self, event):
         if not self.settings.notifications or not self.tray.isVisible():
             return
-        if event.kind in ('link_down', 'observed_down'):
+        if event.source == 'vpn':
+            if not self.settings.vpn_notifications or event.kind == 'vpn_connected':
+                return
+            if event.kind in ('vpn_restored', 'tunnel_up'):
+                key, icon = 'up', QSystemTrayIcon.MessageIcon.Information
+            elif event.severity == 'warning':
+                key, icon = 'down', QSystemTrayIcon.MessageIcon.Warning
+            else:
+                return
+            title = LABELS[event.kind]
+        elif event.adapter in self.tunnels and event.kind in (
+                'link_down', 'observed_down', 'link_up', 'observed_up', 'state_change', 'carrier_counter'):
+            return  # One notification per observed tunnel transition.
+        elif event.kind in ('link_down', 'observed_down'):
             key, title, icon = 'down', 'Link lost', QSystemTrayIcon.MessageIcon.Critical
         elif event.kind in ('link_up', 'observed_up'):
             key, title, icon = 'up', 'Link restored', QSystemTrayIcon.MessageIcon.Information
@@ -1232,10 +1574,34 @@ class MainWindow(QMainWindow):
         # Suppress duplicate alerts from two sources, not the recorded events themselves.
         now = time.monotonic()
         cooldown = max(3, self.settings.interval + 1) if key in ('up', 'down') else 60
+        key = (event.adapter, key)
         if now - self.last_alert.get(key, -10000) < cooldown:
             return
         self.last_alert[key] = now
         self.tray.showMessage(f'{APP} · {title}', f'{event.adapter}: {event.message[:400]}', icon, 5500)
+
+    def _tunnel_metrics(self, tunnel):
+        """Keep VPN samples separate from physical, journal-derived outages."""
+        name = tunnel.name
+        wg = tunnel.protocol == 'WireGuard'
+        self.metric_titles['link'].setText('VPN STATE' if tunnel.vpn else 'TUNNEL STATE')
+        self.metric_titles['speed'].setText('LAST HANDSHAKE' if wg else 'INTERFACE')
+        self.metric_titles['outages'].setText('INTERRUPTIONS')
+        self.metric_titles['downtime'].setText('COMPLETED DOWNTIME')
+        self.metrics['link'][0].setText(tunnel.state)
+        self.metrics['link'][1].setText(tunnel.protocol + ' · ' + name)
+        self.metrics['link'][1].setToolTip(escape(f'{tunnel.title} · {name}. {tunnel.evidence}. {tunnel.reason}.'))
+        self.metrics['speed'][0].setText(tunnel.handshake_text() if wg else self.current.state)
+        self.metrics['speed'][1].setText(('Latest peer · read-only' if tunnel.handshake is not None
+                                            else 'No peer data available') if wg else 'Local interface state')
+        stats = self.timeline.stats.get(name, Interruptions())
+        self.metrics['outages'][0].setText(str(stats.count))
+        self.metrics['outages'][1].setText('Since monitoring began')
+        self.metrics['downtime'][0].setText(duration(stats.seconds) if stats.completed else '—')
+        detail = ('Awaiting recovery' if name in self.timeline.interrupted else
+                  'Some durations unknown' if stats.unknown else 'Sampled interruptions')
+        self.metrics['downtime'][1].setText(detail)
+        return stats.count
 
     def update_status(self):
         s = self.current
@@ -1244,22 +1610,41 @@ class MainWindow(QMainWindow):
         low = s.state == 'UP' and s.speed is not None and expected > 0 and s.speed < expected and not (s.wireless and self.settings.auto_speed)
         link_color = self.colors.good if s.state == 'UP' else self.colors.bad if s.state == 'DOWN' else self.colors.warn
         tray_color = self.colors.warn if s.state == 'UP' and (low or self.journal_state != 'live') else link_color
+        device = self.adapters.get(s.interface)
+        tunnel = self.tunnels.get(s.interface)
+        if tunnel:
+            link_color = (self.colors.good if tunnel.state == 'Connected' else
+                          self.colors.bad if tunnel.state in ('Disconnected', 'Interface down')
+                          else self.colors.warn)
+            tray_color = link_color
+        else:
+            self.metric_titles['link'].setText('CURRENT LINK')
+            self.metric_titles['speed'].setText('NEGOTIATED SPEED')
+            self.metric_titles['outages'].setText('KERNEL LINK LOSSES')
         self.metrics['link'][0].setText(s.state)
         self.metrics['link'][0].setStyleSheet(f'color: {link_color};')
-        self.metrics['link'][1].setText('Physical carrier' if s.state in ('UP', 'DOWN') else 'Interface state')
+        link_detail = ('Physical carrier' if device and device.physical and s.state in ('UP', 'DOWN') else 'Interface state')
+        self.metrics['link'][1].setText(tunnel.state if tunnel else link_detail)
         self.metrics['speed'][0].setText(speed_text(s.speed))
         self.metrics['speed'][0].setStyleSheet(f'color: {self.colors.warn if low else self.colors.fg};')
         self.metrics['speed'][1].setText((f'Wi-Fi reference: {speed_text(expected)}' if s.wireless and self.settings.auto_speed else f'Target ≥ {speed_text(expected)}') if expected else ('Waiting to learn link speed' if self.settings.auto_speed else 'Speed threshold off'))
         stripes = {'link': {'UP': '#68d40d', 'DOWN': '#ff1701'}.get(s.state, '#ffd800'),
                    'speed': '#ffd800' if low else '#2eaef7', 'outages': '#1a1f7b', 'downtime': '#1ddcf6'}
+        if tunnel:
+            count = self._tunnel_metrics(tunnel)
+            stripes['link'] = {'Connected':'#68d40d', 'Disconnected':'#ff1701'}.get(tunnel.state, '#ffd800')
         for key, stripe in stripes.items():
             self.metrics[key][0].parentWidget().set_stripe(stripe if self.colors.light else None)
         info = self.hardware.info if self.hardware.interface == s.interface else {}
         driver = s.driver or info.get('driver') or 'unavailable'
         version = s.driver_version or info.get('version') or 'unavailable'
         bus = f'USB ID: {info["USB ID"]}' if info.get('USB ID') else f'PCI: {s.pci or "not available"}'
-        self.adapter_info.setText(f'Driver: {driver}  ·  Version: {version}\n'
-                                  f'{bus}  ·  MTU: {s.mtu or "—"}  ·  {s.duplex or "—"} duplex')
+        if tunnel:
+            self.adapter_info.setText(f'{tunnel.title}  ·  MTU {s.mtu or "—"}\n{tunnel.reason}')
+            self.neighbor_info.setText('Detection · ' + tunnel.evidence)
+        else:
+            self.adapter_info.setText(f'Driver: {driver}  ·  Version: {version}\n'
+                                      f'{bus}  ·  MTU: {s.mtu or "—"}  ·  {s.duplex or "—"} duplex')
         c = s.counters
         fmt = lambda k: f'{c[k]:,}' if k in c else '—'
         self.counter_info.setText(f'Carrier down count: {fmt("carrier_down_count")}  ·  CRC: {fmt("rx_crc_errors")}\n'
@@ -1271,14 +1656,19 @@ class MainWindow(QMainWindow):
         if getattr(self, '_tray_color', None) != tray_color:
             self.tray.setIcon(icon_for(tray_color, self.tray_palette))
             self._tray_color = tray_color
-        count = self.stats.losses if self.stats is not None else '—'
-        self.tray.setToolTip(f'{APP}\n{self.friendly_name()}: {s.state} · {speed_text(s.speed)}\n'
-                             f'Kernel link losses this boot: {count}\n{prefix}' + ('\nPreferences review needed' if needs_review(self.settings, self.adapters) else ''))
+        if tunnel:
+            line = f'{tunnel.title} · {tunnel.state}\nObserved interruptions: {count}'
+        else:
+            count = self.stats.losses if self.stats is not None else '—'
+            line = f'{s.state} · {speed_text(s.speed)}\nKernel link losses this boot: {count}'
+        self.tray.setToolTip(f'{APP}\n{self.friendly_name()}: {line}\n{prefix}'
+                             + ('\nPreferences review needed' if needs_review(self.settings, self.adapters) else ''))
 
     def refresh(self):
         self.update_review()
         self.tick_hardware()
         self.tick_neighbors()
+        self.tick_network()
         if self.stats_revision != self.store.revision:
             self.stats = self.store.stats(self.settings.interface, self.boot)
             self.stats_revision = self.store.revision
@@ -1293,16 +1683,17 @@ class MainWindow(QMainWindow):
         self.session_label.setText('App session ' + duration(time.monotonic() - self.session_start))
         self.update_status()
         if self.isVisible():
-            if self.tabs.currentIndex() == 0 and self.event_revision != self.store.revision:
+            if self.tabs.currentWidget() is self.events_page and self.event_revision != self.store.revision:
                 self.refresh_table()
-            elif self.tabs.currentIndex() == 1:
+            elif self.tabs.currentWidget() is self.outages_page:
                 self.refresh_outages()
 
 
     def filter_args(self):
-        return (self.settings.interface, self.boot if self.scope.currentIndex() == 0 else None,
+        return (self.settings.interfaces if self.all_events.isChecked() else self.settings.interface,
+                self.boot if self.scope.currentIndex() == 0 else None,
                 [None, 'critical', 'warning', 'info'][self.severity.currentIndex()],
-                [None, 'kernel', 'sysfs', 'monitor', 'ethtool', 'lldp'][self.source.currentIndex()], self.search.text().strip())
+                [None, 'kernel', 'sysfs', 'monitor', 'ethtool', 'lldp', 'vpn'][self.source.currentIndex()], self.search.text().strip())
 
     def invalidate_history(self, *_):
         self.event_revision = -1
@@ -1320,8 +1711,10 @@ class MainWindow(QMainWindow):
         next_selection = -1
         for i, row in enumerate(self.displayed_rows):
             cols = [local_time(row['timestamp']), row['severity'].upper(),
-                    {'kernel': 'Kernel', 'sysfs': 'Sampled', 'monitor': 'Monitor', 'ethtool': 'Hardware', 'lldp': 'LLDP'}.get(row['source'], row['source']),
+                    {'kernel': 'Kernel', 'sysfs': 'Sampled', 'monitor': 'Monitor', 'ethtool': 'Hardware', 'lldp': 'LLDP', 'vpn': 'VPN'}.get(row['source'], row['source']),
                     LABELS.get(row['kind'], row['kind']), row['message']]
+            if self.all_events.isChecked():
+                cols[-1] = f'{row["adapter"]}  ·  {cols[-1]}'
             for j, text in enumerate(cols):
                 item = QTableWidgetItem(text)
                 if j == 1:
@@ -1343,7 +1736,7 @@ class MainWindow(QMainWindow):
         self.detail.setVisible(bool(selected))
         if selected:
             row = self.displayed_rows[selected[0].row()]
-            self.detail.setPlainText(f'{local_time(row["timestamp"])} · {row["source"]} · boot {row["boot"]}\n{row["message"]}')
+            self.detail.setPlainText(f'{local_time(row["timestamp"])} · {row["adapter"]} · {row["source"]} · boot {row["boot"]}\n{row["message"]}')
         else:
             self.detail.clear()
 
@@ -1361,7 +1754,7 @@ class MainWindow(QMainWindow):
         if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(state_dir()))):
             QMessageBox.information(self, APP, f'Data directory: {state_dir()}')
 
-    def open_preferences(self, *, monitoring=False):
+    def open_preferences(self, *, monitoring=False, adapters=False):
         if self.preferences_open or self.updates.active_dialog.isVisible():
             return
         self.preferences_open = True
@@ -1373,6 +1766,8 @@ class MainWindow(QMainWindow):
             dialog = SettingsDialog(self.settings, self, dict(self.adapters), lambda: self.current)
             if monitoring:
                 dialog.sections.setCurrentRow(dialog.monitoring_index)
+            elif adapters:
+                dialog.sections.setCurrentRow(dialog.adapter_index)
             dialog.theme_preview.connect(self.apply_theme)
             try:
                 if dialog.exec() != QDialog.DialogCode.Accepted:
@@ -1413,15 +1808,24 @@ class MainWindow(QMainWindow):
         if new != self.settings:
             old = self.settings
             self.settings = new
+            if new.tunnel_modes != old.tunnel_modes:
+                self.network_generation += 1
+                self.network_next = 0.
+                for name in new.interfaces:
+                    identity = adapter_identity(new, name, self.adapters)
+                    if new.tunnel_modes.get(identity) != old.tunnel_modes.get(identity):
+                        self.tunnels.pop(name, None)
+                        self.timeline.keep(set(new.interfaces) - {name})
+                self._update_routes()
             if new.traffic_view != old.traffic_view:
                 self.graph.set_mode(new.traffic_view)
-            self.adapter_title.setText(self.friendly_name())
-            monitor_fields = ('interface', 'adapter_id', 'interval', 'expected_speed', 'auto_speed',
+            self._set_adapter_title()
+            monitor_fields = ('interface', 'adapter_id', 'monitored', 'interval', 'expected_speed', 'auto_speed',
                               'log_drops', 'exclude_firewall', 'journal_exclusions', 'hardware_interval')
             if any(getattr(new, field) != getattr(old, field) for field in monitor_fields):
                 self.journal.stop()
                 self._journal_warned = False
-                self.start_monitor()
+                self.start_monitor(preserve=old.interval == new.interval)
             self.refresh()
 
     def tray_clicked(self, reason):
@@ -1462,8 +1866,13 @@ class MainWindow(QMainWindow):
 
     def sync_activity(self):
         if hasattr(self, 'activity'):
-            self.activity.set_active(self.tabs.currentWidget() is self.activity
-                                     and self.isVisible() and not self.isMinimized())
+            visible = self.isVisible() and not self.isMinimized()
+            self.activity.set_active(self.tabs.currentWidget() is self.activity and visible)
+            if hasattr(self, 'general') and self.tabs.currentWidget() is self.general:
+                if visible:
+                    self.network_next = 0.
+                else:
+                    self.general.show_link(self.settings.interface)
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -1473,6 +1882,7 @@ class MainWindow(QMainWindow):
         super().hideEvent(event)
         if hasattr(self, 'activity'):
             self.activity.set_active(False)
+            self.general.show_link(self.settings.interface)
 
     def changeEvent(self, event):
         super().changeEvent(event)
@@ -1499,13 +1909,15 @@ class MainWindow(QMainWindow):
         self.updates.disconnect_parent()
         self.timer.stop()
         self.refresh_timer.stop()
-        self.traffic_classifier.stop()
+        for watch in self.watches.values():
+            watch.close()
         self.pulse_timer.stop()
         self.wifi_pool.shutdown(wait=False, cancel_futures=True)
         self.neighbor_pool.shutdown(wait=False, cancel_futures=True)
         self.journal.stop()
         self.tray.hide()
         self.hw_pool.shutdown(wait=False, cancel_futures=True)
+        self.network_pool.shutdown(wait=False, cancel_futures=True)
         self.store.close()
         self.shutdown_complete = True
 

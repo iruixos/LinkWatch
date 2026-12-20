@@ -48,6 +48,22 @@ class AppearanceSettingsTests(unittest.TestCase):
                 old = Settings.load(path)
                 self.assertEqual(old, replace(settings, theme=data['theme'], developer_highlight=DEFAULT_HIGHLIGHT))
 
+    def test_axi_official_swatches_and_legacy_values(self):
+        self.assertEqual(DEFAULT_HIGHLIGHT, '#ffc53d')
+        self.assertEqual(HIGHLIGHTS['Electric Blue'], '#3b82f6')
+        self.assertEqual(HIGHLIGHTS['Crimson Red'], '#ef4444')
+        colors = appearance('The Developer', DEFAULT_HIGHLIGHT)
+        self.assertEqual((colors.bg, colors.panel, colors.card, colors.border, colors.ink),
+                         ('#15181d', '#222731', '#2b313d', '#3a4250', '#0c0e12'))
+        self.assertEqual((colors.good, colors.warn, colors.bad, colors.meta),
+                         ('#2fd38a', '#ff7a2f', '#ff5252', '#4ec3ff'))
+        self.assertEqual((colors.tx, colors.traffic_total), (colors.muted, colors.fg))
+        with tempfile.TemporaryDirectory() as tmp:
+            for old in ('#ffc440', '#8a5cf6', '#112233'):
+                path = Path(tmp) / 'theme.json'
+                Settings(theme='The Developer', developer_highlight=old).save(path)
+                self.assertEqual(Settings.load(path).theme_accent, old)
+
     def test_developer_highlights_are_readable_and_keep_graph_series_distinct(self):
         def contrast(ink, surface):
             def luminance(rgb):
@@ -225,7 +241,7 @@ class AppearanceDialogTests(unittest.TestCase):
             self.assertFalse(dialog.accent.isVisible())
 
     def test_custom_highlight_live_preview_cancel_commit_and_defaults(self):
-        original = Settings(theme='The Developer', accent='Tangerine', developer_highlight='#8a5cf6')
+        original = Settings(theme='The Developer', accent='Tangerine', developer_highlight=HIGHLIGHTS['Violet Purple'])
         dialog = self.dialog(original)
         changes = []
         dialog.theme_preview.connect(lambda theme, accent: changes.append((theme, accent)))
@@ -233,9 +249,9 @@ class AppearanceDialogTests(unittest.TestCase):
         def edit(picker):
             picker.show()
             self.qt.processEvents()
-            self.assertEqual(picker.presets.checkedButton().text(), 'Violet')
+            self.assertEqual(picker.presets.checkedButton().text(), 'Violet Purple')
             QTest.keyClick(picker.presets.checkedButton(), Qt.Key.Key_Up)
-            self.assertEqual(picker.field.text(), '#5EACD4')
+            self.assertEqual(picker.field.text(), HIGHLIGHTS['Refined Cyan'].upper())
             for i, (name, ink) in enumerate(HIGHLIGHTS.items()):
                 tile = picker.presets.button(i)
                 QTest.mouseClick(tile, Qt.MouseButton.LeftButton)

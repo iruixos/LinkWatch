@@ -232,7 +232,9 @@ def startup_selection(settings: Settings, delay: float = 1.5) -> tuple[Settings,
 def adapter_identity(settings: Settings, name: str, adapters: dict[str, Adapter]) -> str:
     if name in adapters:
         return adapters[name].identity
-    return settings.adapter_id if settings.interface == name and settings.adapter_id else 'missing:' + name
+    if settings.interface == name and settings.adapter_id:
+        return settings.adapter_id
+    return settings.monitored.get(name, 'missing:' + name)
 
 
 def bind_adapter(settings: Settings, name: str, adapters: dict[str, Adapter], current: Snapshot | None = None) -> Settings:
@@ -255,7 +257,11 @@ def bind_adapter(settings: Settings, name: str, adapters: dict[str, Adapter], cu
         speed, automatic = settings.expected_speed, settings.auto_speed
     else:
         speed, automatic = 0, True
+    monitored = settings.monitored
+    if name in monitored and identity != monitored[name]:
+        monitored = {**monitored, name: identity}
     result = replace(settings, interface=name, adapter_id=identity, expected_speed=speed, auto_speed=automatic,
+                     monitored=monitored,
                      speed_profiles=profiles, aliases=aliases, legacy_speed=False)
     return learn_speed(result, current) if current else result
 

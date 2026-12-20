@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.1.0-beta.8 · December 20, 2026
+
+**Monitor more than one adapter.** In Preferences → Adapter, tick the links you want to follow. Use the dashboard selector to change views without interrupting the other graphs. Compare adapters side by side and filter the event log by adapter or VPN.
+
+- **General** is now the first tab and opens at launch. It shows local IP addresses, netmasks, gateways, DNS and DHCP details for the selected adapter.
+- **Adapters & VPN** shows tunnel status, available provider and protocol hints, WireGuard handshake times and interruptions. VPN alerts stay separate from physical link losses.
+- **Network activity** shows local route estimates in Connections and Applications. Filter by adapter or VPN. Routes can differ from the path a particular packet took.
+- **The Developer** now uses the Axi palette, square outlined panels and neutral comparison lines. Choose from 12 highlights or keep your saved custom colour.
+
 ## 1.1.0-beta.7 · December 19, 2026
 
 **Your dashboard stays maximised.** Opening Preferences, returning from the tray and launching LinkWatch again all preserve the main window’s size and state.

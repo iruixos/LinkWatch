@@ -13,6 +13,7 @@ from PySide6.QtNetwork import QHostInfo
 from .activity import Inventory, RECENT_SECONDS, Row, Snapshot, plain
 from .socketdiag import collect, SCAN_SECONDS
 from .usage import Traffic, observe
+from .routes import annotate
 
 
 @dataclass(frozen=True, slots=True)
@@ -26,9 +27,10 @@ class ViewState:
 
 class _Scan(threading.Thread):
     """The worker never touches Qt, a controller, a database or the dashboard."""
-    def __init__(self, reader, generation, boot, previous, interval):
+    def __init__(self, reader, generation, boot, previous, interval, vpns=None):
         super().__init__(name='linkwatch-sockets', daemon=True)
         self.reader = reader
+        self.vpns = vpns
         self.generation = generation
         self.boot = boot
         self.cancel = threading.Event()
@@ -42,6 +44,12 @@ class _Scan(threading.Thread):
         try:
             result = self.reader(self.generation, self.boot, self.cancel)
             if result is not None and not self.cancel.is_set():
+                if self.vpns is not None:
+                    # Optional route evidence must never cost a socket snapshot.
+                    try:
+                        result = annotate(result, self.vpns, self.cancel)
+                    except Exception:
+                        pass
                 self.traffic = observe(self.previous, result, self.interval)
             if not self.cancel.is_set():
                 self.result = result
@@ -70,6 +78,7 @@ class ActivityController(QObject):
         self.boot = boot
         self.reader = reader
         self.inventory = Inventory()
+        self.vpn_interfaces = frozenset()
         self.mode = 'visible'
         self.previous = None
         self.traffic = Traffic()
@@ -242,7 +251,8 @@ class ActivityController(QObject):
         if not self.running:
             return
         if now >= self.due:
-            job = _Scan(self.reader, self.generation, self.boot, self.previous, self.interval)
+            job = _Scan(self.reader, self.generation, self.boot, self.previous, self.interval,
+                        self.vpn_interfaces if self.visible else None)
             job.start()
             self.job = job
             self.timer.start(40)

@@ -14,9 +14,9 @@ from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QDialogBut
 
 from .appearance import ACCENTS, HIGHLIGHTS, appearance, preferences_style
 from .core import APP, VERSION, Settings, snapshot, valid_iface
-from .discovery import bind_adapter, inventory_signature, needs_review
+from .discovery import adapter_identity, bind_adapter, inventory_signature, needs_review
 from .header_art import brand_icon
-from .preference_widgets import Check, Choice, HighlightDialog, NumberField, ThemePicker, section_icon
+from .preference_widgets import AdapterCheck, Check, Choice, HighlightDialog, NumberField, ThemePicker, section_icon
 from .startup import autostart_enabled
 from .traffic import HELPER
 
@@ -269,39 +269,65 @@ class SettingsDialog(QDialog):
         highlight = QColor(colors.selected)
         selection.setRgb(*(round(base * .77 + ink * .23)
                            for base, ink in zip(selection.getRgb()[:3], highlight.getRgb()[:3])))
-        self.theme.set_appearance(colors, selection.name(), self.accent.currentText(), self.developer_highlight)
+        self.setProperty('outlined', developer)
+        self.theme.set_appearance(colors, colors.selected if developer else selection.name(), self.accent.currentText(), self.developer_highlight)
         icon = brand_icon(colors)
         self.mark.setPixmap(icon.pixmap(QSize(28, 28), self.devicePixelRatioF()))
         self.setWindowIcon(icon)
         for index in range(self.sections.count()):
             item = self.sections.item(index)
-            item.setIcon(section_icon(item.text(), colors.accent, selected_ink=colors.bg if developer else None))
-        self.setStyleSheet(preferences_style(theme, colors, selection.name()))
+            item.setIcon(section_icon(item.text(), colors.accent, selected_ink=colors.ink or None))
+        self.setStyleSheet(preferences_style(theme, colors, colors.card if developer else selection.name()))
         self.theme_preview.emit(theme, accent)
 
     def _adapter_page(self):
         settings = self.draft
         self.adapter_index = self.pages.count()
         self.review = bool(settings.adapter_id or self.adapters) and needs_review(settings, self.adapters)
-        page = self._page('Adapter', '' if self.review else 'Choose the network interface to monitor and its expected speed.')
+        page = self._page('Adapter', '' if self.review else 'Tick the adapters to monitor together. Switch views on the dashboard.')
         self.review_note = _text('Check the interface and minimum speed, then save to confirm.', 'reviewNote')
         self.review_note.setVisible(self.review)
         page.addWidget(self.review_note)
 
+        group = _card(page)
+        self.group_title = _text('', 'settingsCaption')
+        group.addWidget(self.group_title)
+        self.checks = {}
+        choices = tuple(dict.fromkeys([*settings.interfaces, *self.adapters]))
+        tunnels = getattr(self.parent(), 'tunnels', {})
+        for name in choices:
+            item = self.adapters.get(name)
+            tunnel = tunnels.get(name)
+            if not item:
+                description = 'Not present · wait for this adapter'
+            else:
+                description = settings.aliases.get(item.identity) or (tunnel.title if tunnel else item.friendly)
+            check = self.checks[name] = AdapterCheck(name, description)
+            check.setChecked(name in settings.interfaces)
+            check.setToolTip(escape(check.caption))
+            check.toggled.connect(self._selection_changed)
+            group.addWidget(check)
+        self.auto_select = _check(group, 'Select by traffic at launch', settings.auto_select)
+        self.auto_select.setToolTip('With one adapter, let LinkWatch choose the busiest connected hardware at startup.')
+        self.auto_select.setAccessibleDescription(self.auto_select.toolTip())
+        self.group_note = _text('')
+        group.addWidget(self.group_note)
         device = _card(page)
         self.iface = Choice()
         self.iface.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.iface.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        self.iface.setAccessibleName('Monitored interface')
+        self.iface.setAccessibleName('Dashboard adapter')
         self.iface.setCursor(Qt.CursorShape.PointingHandCursor)
-        for name in dict.fromkeys([settings.interface, *self.adapters]):
+        for name in choices:
             item = self.adapters.get(name)
             title = item.display(settings.aliases) if item else f'{name} (not present)'
+            if item and name in tunnels and item.identity not in settings.aliases:
+                title = f'{name} ({tunnels[name].title})'
             self.iface.addItem(title, name)
             self.iface.setItemData(self.iface.count() - 1, escape(title), Qt.ItemDataRole.ToolTipRole)
         self.iface.setCurrentIndex(self.iface.findData(settings.interface))
         self.iface.setToolTip(escape(self.iface.currentText()))
-        caption = _text('Monitored interface', 'settingsCaption')
+        caption = _text('Dashboard adapter', 'settingsCaption')
         caption.setBuddy(self.iface)
         device.addWidget(caption)
         device.addWidget(self.iface)
@@ -309,9 +335,12 @@ class SettingsDialog(QDialog):
         self.alias.setMaxLength(100)
         self.alias.setPlaceholderText('Optional name for this adapter')
         _row(device, 'Friendly name', self.alias)
-        self.auto_select = _check(device, 'Select by traffic at launch', settings.auto_select)
-        self.auto_select.setToolTip('At the next launch, prefer a connected physical adapter with the most traffic.')
-        self.auto_select.setAccessibleDescription(self.auto_select.toolTip())
+        self.tunnel_mode = Choice()
+        for title, value in [('Detect automatically', ''), ('Treat as VPN', 'vpn'), ('Not a VPN', 'ignore')]:
+            self.tunnel_mode.addItem(title, value)
+        self.tunnel_form = _row(device, 'VPN detection', self.tunnel_mode)
+        self._load_tunnel_mode()
+        self._selection_changed(initial=True)
 
         threshold = _card(page)
         self.speed = NumberField()
@@ -327,6 +356,32 @@ class SettingsDialog(QDialog):
         self.use_speed = _button('Use current link speed', 'useCurrentSpeed')
         self.use_speed.clicked.connect(self.reset_speed)
         threshold.addWidget(self.use_speed, 0, Qt.AlignmentFlag.AlignLeft)
+
+    def _selection_changed(self, *_args, initial=False):
+        selected = [name for name, check in self.checks.items() if check.isChecked()]
+        self.group_title.setText(f'Adapters to monitor   ·   {len(selected)} selected')
+        if not initial:
+            self.auto_select.setChecked(False)
+        self.auto_select.setEnabled(len(selected) == 1)
+        self.group_note.setText(
+            'Choose at least one adapter.' if not selected else
+            'All checked adapters stay active. Choose one below to edit its name and settings.' if len(selected) > 1 else
+            'Turn this off to keep the same adapter at every launch.')
+        for i in range(self.iface.count()):
+            enabled = self.iface.itemData(i) in selected
+            self.iface.model().item(i).setEnabled(enabled)
+            self.iface.view().setRowHidden(i, not enabled)
+        self.iface.setEnabled(bool(selected))
+        if selected and self.iface.currentData() not in selected:
+            self.iface.setCurrentIndex(self.iface.findData(selected[0]))
+
+    def _load_tunnel_mode(self):
+        item = self.adapters.get(self.draft.interface)
+        enabled = not item or not item.physical
+        self.tunnel_form.labelForField(self.tunnel_mode).setVisible(enabled)
+        self.tunnel_mode.setVisible(enabled)
+        mode = self.draft.tunnel_modes.get(self.draft.adapter_id, '')
+        self.tunnel_mode.setCurrentIndex(self.tunnel_mode.findData(mode))
 
     def _monitoring_page(self):
         self.monitoring_index = self.pages.count()
@@ -350,7 +405,7 @@ class SettingsDialog(QDialog):
         usage = _card(page)
         usage.addWidget(_text('Usage', 'settingsCaption'))
         self.save_adapter_usage = _check(usage, 'Save adapter totals', self.draft.save_adapter_usage,
-                                         'Count all traffic on the selected adapter, even with socket monitoring off.')
+                                         'Keep separate totals for every checked adapter, even with socket monitoring off.')
         self.save_app_usage = _check(usage, 'Save application totals', self.draft.save_app_usage,
                                      'Keep short executable names and observed TCP bytes. This leaves your '
                                      'socket monitoring choice unchanged. No addresses or paths are saved.')
@@ -377,6 +432,10 @@ class SettingsDialog(QDialog):
         alerts = _card(page)
         self.notify = _check(alerts, 'Desktop notifications', self.draft.notifications,
                              'Notify me when LinkWatch detects a problem or the link recovers.')
+        self.vpn_notify = _check(alerts, 'VPN alerts', self.draft.vpn_notifications,
+                                 'Notify me when a monitored VPN is interrupted or recovers. Idle peers alone never trigger alerts.')
+        self.vpn_notify.setEnabled(self.notify.isChecked())
+        self.notify.toggled.connect(self.vpn_notify.setEnabled)
         self.drops = _check(alerts, 'Log RX/TX drops', self.draft.log_drops,
                             'Record increases in dropped packet counters. Busy adapters can generate many events.')
         filters = _card(page)
@@ -491,10 +550,11 @@ class SettingsDialog(QDialog):
         self.clear_requested = False
         self.clear_usage.setText('Clear usage…')
         self.notify.setChecked(defaults.notifications)
+        self.vpn_notify.setChecked(defaults.vpn_notifications)
         self.drops.setChecked(defaults.log_drops)
         self.firewall.setChecked(defaults.exclude_firewall)
         self.exclusions.clear()
-        self.auto_select.setChecked(defaults.auto_select)
+        self.auto_select.setChecked(defaults.auto_select and self.auto_select.isEnabled())
         self.startup_mode.setCurrentIndex(self.startup_mode.findData(defaults.startup_mode))
         self.status.setText('Defaults loaded')
         self.status.show()
@@ -510,7 +570,14 @@ class SettingsDialog(QDialog):
             aliases[self.draft.adapter_id] = value
         else:
             aliases.pop(self.draft.adapter_id, None)
-        self.draft = replace(self.draft, expected_speed=self.speed.value(), auto_speed=self.auto_speed.isChecked(), aliases=aliases)
+        modes = dict(self.draft.tunnel_modes)
+        mode = self.tunnel_mode.currentData()
+        if mode and self.draft.adapter_id:
+            modes[self.draft.adapter_id] = mode
+        else:
+            modes.pop(self.draft.adapter_id, None)
+        self.draft = replace(self.draft, expected_speed=self.speed.value(), auto_speed=self.auto_speed.isChecked(),
+                             aliases=aliases, tunnel_modes=modes)
 
     def change_adapter(self, *_):
         self.remember_draft()
@@ -524,6 +591,7 @@ class SettingsDialog(QDialog):
         sample = current if current.interface == name else (
             None if adapter and adapter.wireless else snapshot(name))
         self.draft = bind_adapter(self.draft, name, self.adapters, sample)
+        self._load_tunnel_mode()
         self.auto_speed.blockSignals(True)
         self.auto_speed.setChecked(self.draft.auto_speed)
         self.auto_speed.blockSignals(False)
@@ -560,6 +628,11 @@ class SettingsDialog(QDialog):
         self.auto_speed.setAccessibleDescription(note)
 
     def validate(self):
+        if not any(check.isChecked() for check in self.checks.values()):
+            self.sections.setCurrentRow(self.adapter_index)
+            next(iter(self.checks.values())).setFocus()
+            QMessageBox.warning(self, APP, 'Choose at least one adapter to monitor.')
+            return
         if not valid_iface(self.iface.currentData() or ''):
             self.sections.setCurrentRow(self.adapter_index)
             self.iface.setFocus()
@@ -587,7 +660,10 @@ class SettingsDialog(QDialog):
 
     def settings(self):
         self.remember_draft()
+        selected = {name: adapter_identity(self.draft, name, self.adapters)
+                    for name, check in self.checks.items() if check.isChecked()}
         return replace(self.draft, interval=self.interval.value(), theme=self.theme.currentText(),
+                       monitored=selected if len(selected) > 1 else {}, vpn_notifications=self.vpn_notify.isChecked(),
                        activity_mode=self.activity_mode.currentData(), activity_interval=self.activity_interval.value(),
                        save_adapter_usage=self.save_adapter_usage.isChecked(),
                        save_app_usage=self.save_app_usage.isChecked(),
