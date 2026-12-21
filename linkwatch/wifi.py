@@ -98,6 +98,12 @@ class Point:
     rsn: int = 0
     mode: int = 2
     max_rate: int = 0
+    dbm: float | None = None
+
+    def strength(self, mode):
+        percent = f'{self.signal}%'
+        power = f'{self.dbm:.0f} dBm' if self.dbm is not None else '— dBm'
+        return power if mode == 'dbm' else (percent + ' · ' + power if mode == 'both' else percent)
 
     @property
     def name(self):

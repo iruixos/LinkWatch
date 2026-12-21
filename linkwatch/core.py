@@ -24,7 +24,7 @@ from .appearance import ACCENTS, DEFAULT_HIGHLIGHT, THEME_NAMES, UI_STYLES, vali
 if TYPE_CHECKING:
     from .neighbors import NeighborSnapshot
 
-VERSION = '1.1.0-beta.13'
+VERSION = '1.1.0-beta.15'
 IS_BETA = '-beta.' in VERSION
 APP = 'iruixos LinkWatch Beta' if IS_BETA else 'iruixos LinkWatch'
 # A separate beta download has its own settings, event database and login
@@ -32,6 +32,8 @@ APP = 'iruixos LinkWatch Beta' if IS_BETA else 'iruixos LinkWatch'
 SIDE_BETA = IS_BETA and not (os.environ.get('APPIMAGE') and os.environ.get('LINKWATCH_UPDATE_FD')
                              and os.environ.pop('LINKWATCH_IN_PLACE_BETA', '') == '1')
 PROFILE = 'iruixos-linkwatch-beta' if SIDE_BETA else 'iruixos-linkwatch'
+WIFI_SIGNAL_MODES = ('percent', 'dbm', 'both')
+WIFI_DISTANCE_UNITS = ('m', 'ft', 'off')
 UPDATE_INTERVALS = (0, 1, 6, 12, 24)  # Hours after a check. Zero means startup only.
 SYS_NET = Path('/sys/class/net')
 SYS_MODULE = Path('/sys/module')
@@ -165,6 +167,8 @@ class Settings:
     threat_hagezi_ips: bool = False
     threat_hagezi_domains: bool = False
     threat_blocked: bool = False
+    wifi_signal: str = 'percent'
+    wifi_distance: str = 'm'
 
     @property
     def interfaces(self) -> tuple[str, ...]:
@@ -186,6 +190,10 @@ class Settings:
                        (self.firewall_enabled, self.threat_ips, self.threat_domains,
                         self.threat_hagezi_ips, self.threat_hagezi_domains, self.threat_blocked))):
             raise ValueError('Invalid firewall preferences.')
+        if self.wifi_signal not in WIFI_SIGNAL_MODES:
+            raise ValueError('Unknown Wi-Fi signal display.')
+        if self.wifi_distance not in WIFI_DISTANCE_UNITS:
+            raise ValueError('Unknown Wi-Fi distance unit.')
         if self.ui_style not in UI_STYLES:
             raise ValueError('Unknown UI style.')
         if self.table_density not in ('Standard', 'Compact') or type(self.reduce_motion) is not bool:
@@ -321,6 +329,10 @@ class Settings:
                    threat_hagezi_ips=data.get('threat_hagezi_ips', False),
                    threat_hagezi_domains=data.get('threat_hagezi_domains', False),
                    threat_blocked=data.get('threat_blocked', False),
+                   wifi_signal=data.get('wifi_signal') if data.get('wifi_signal') in WIFI_SIGNAL_MODES
+                   else defaults.wifi_signal,
+                   wifi_distance=data.get('wifi_distance') if data.get('wifi_distance') in WIFI_DISTANCE_UNITS
+                   else defaults.wifi_distance,
                    ui_style=style if style in UI_STYLES else defaults.ui_style)
 
     def save(self, path: Path | None = None) -> None:

@@ -1,43 +1,40 @@
-![LinkWatch Beta](https://raw.githubusercontent.com/iruixos/LinkWatch/beta-1.1.0-13/docs/readme-header-beta.png)
+![LinkWatch Beta](https://raw.githubusercontent.com/iruixos/LinkWatch/beta-1.1.0-15/docs/readme-header-beta.png)
 
-# LinkWatch Beta 13 — The Big One
+# LinkWatch Beta 15
 
-December 21, 2026 · `1.1.0-beta.13` · Pre-release
+December 21, 2026 · `1.1.0-beta.15` · Pre-release
 
-You can now choose the Wi-Fi access point you want to join and review firewall changes from LinkWatch. The monitor still opens in Trace with iruixos Dark on a fresh profile. Existing preferences and usage history carry forward. Firewall management and threat lists start off.
+**Wi-Fi networks** now shows RSSI and a rough distance to each access point. Choose metres or feet, calibrate an access point you know and include estimates in your CSV exports. Existing signal preferences and saved connections carry forward.
 
-## Choose the access point
+## Compare access points
 
-Open **Adapters & VPN → Wi-Fi…**. Pick a wireless interface, choose **Scan now** and select **Same SSID** to compare access points sharing a name. See each BSSID, signal history, band, channel and security. Repeat scans are optional.
+Open **Adapters & VPN → Wi-Fi…**, choose an interface and click **Scan now**. Select **Signal · Both** to compare NetworkManager’s percentage with RSSI, the signal strength reported by the driver in dBm. Values closer to zero are stronger. A dash means the reading is unavailable.
 
-![Comparing access points for the same network in LinkWatch](https://raw.githubusercontent.com/iruixos/LinkWatch/beta-1.1.0-13/docs/wifi-compare.png)
+![Access points with percentage, RSSI and estimated distance in metres](https://raw.githubusercontent.com/iruixos/LinkWatch/beta-1.1.0-15/docs/wifi-both.png)
 
-Use **Connect…** to request a particular access point. LinkWatch checks which BSSID you actually joined. New connections are temporary unless you ask to save a profile. You can also disconnect, forget a saved profile, or edit automatic connection, priority, metering and the BSSID restriction. Changing connections can interrupt remote access. [Wi-Fi guide and NetworkManager requirements](https://github.com/iruixos/LinkWatch/blob/beta-1.1.0-13/docs/wifi.md)
+Choose **Same SSID** and sort by **Est. distance**. Each BSSID has its own estimate. Use **Distance…** to switch from metres to feet or turn estimates off. LinkWatch remembers the choice. Changing units never starts a scan.
 
-## Review firewall changes
+![Estimated distances in feet for the same example networks](https://raw.githubusercontent.com/iruixos/LinkWatch/beta-1.1.0-15/docs/wifi-feet.png)
 
-Check **Preferences → Firewall** to see your manager’s status. Showing the tab never starts or stops the system firewall. Read and acknowledge the risk notice before enabling it. **Admin…** requests system authorisation for a limited editing session. LinkWatch supports common rules and policies on active UFW, firewalld and nftables installations.
+## Calibrate from a known distance
 
-Right-click a connection, listening port or application socket to prepare a rule. Check the side-by-side comparison before applying it. Higher-risk changes, including matches on a gateway or an entire IP family, require typing **APPLY**.
+Stand a known distance from an access point, scan and select its BSSID. Within 30 seconds of the reading, choose **Distance… → Use a known distance**, enter the distance and click **Apply**. Calibration stays in memory for this adapter, access point and frequency. Closing Wi-Fi or choosing **Off** clears it.
 
-![Review of a proposed change that could block the gateway and DNS server](https://raw.githubusercontent.com/iruixos/LinkWatch/beta-1.1.0-13/docs/firewall-review.png)
+![Using a known distance of eight feet to calibrate the selected access point](https://raw.githubusercontent.com/iruixos/LinkWatch/beta-1.1.0-15/docs/wifi-calibrate.png)
 
-## Recover an earlier configuration
+**≈ means estimated.** Walls, antenna orientation and transmitter power can make an access point seem much closer or farther away. Use signal history to compare connections. LinkWatch leaves estimates blank when RSSI is missing or stale. [Read how estimation works](https://github.com/iruixos/LinkWatch/blob/beta-1.1.0-15/docs/wifi.md#estimate-distance).
 
-Choose **Verify change…** to check the result and review an undo when available. **Snapshots…** lets you inspect the current firewall view, take a manual snapshot or review differences from an earlier one. LinkWatch takes a recovery snapshot before each change. The default retention is seven days, up to 32 snapshots or 32 MiB.
+**Export CSV…** or **Ctrl+E** still saves the filtered list in order. The original columns are unchanged. Three new fields record the estimated distance, unit and whether the calculation used an assumed or calibrated reference. SSIDs and BSSIDs can reveal your location. Check the file before sharing.
 
-![Reviewing individual differences before reverting a firewall view](https://raw.githubusercontent.com/iruixos/LinkWatch/beta-1.1.0-13/docs/firewall-restore.png)
+## Also included from Beta 14
 
-Firewall changes can interrupt service, expose a port or lock you out. Keep a backup and local access. Recovery covers supported settings in the selected view. A restore can stop after some changes have taken effect. [Supported managers, safeguards and recovery](https://github.com/iruixos/LinkWatch/blob/beta-1.1.0-13/docs/firewall.md)
+- Choose **Every 5 s** and click **Start scans**. The delay begins after each scan finishes. NetworkManager may limit scan frequency.
+- **Firewall** uses one approval per five-minute Admin session. Background DNS checks and list refreshes run without requesting a password. [See what ends an unlock](https://github.com/iruixos/LinkWatch/blob/beta-1.1.0-15/docs/firewall.md#when-does-an-admin-session-end).
 
-## Get local threat alerts
+## Get Beta 15
 
-Optionally select IPsum, ShadowWhisperer or HaGeZi threat lists in **Preferences → Firewall**. Selected lists refresh daily. LinkWatch compares observed traffic and available local DNS evidence on your computer. **Include blocked traffic** adds likely block matches and supported new firewall log entries. Alerts are advisory. A list match never changes firewall rules on its own.
+For a fresh installation, download **LinkWatch-1.1.0-beta.15-x86_64.AppImage** and its matching **.sha256**. See [Linux requirements and verification](https://github.com/iruixos/LinkWatch/blob/beta-1.1.0-15/README.md#run-the-appimage). Keep a standalone beta at a separate path. It uses the beta profile, with automatic checks and notifications off on first use.
 
-## Get Beta 13
-
-For a fresh installation, download **LinkWatch-1.1.0-beta.13-x86_64.AppImage** and its matching **.sha256**. See [Linux requirements and verification](https://github.com/iruixos/LinkWatch/blob/beta-1.1.0-13/README.md#run-the-appimage). Keep a standalone beta at a separate path. It uses the beta profile, with automatic checks and notifications off on first use.
-
-To update in place, click the version number, enable **Include pre-releases** and choose **Check for updates**. Confirm **1.1.0-beta.13** before restarting. The update keeps your edition, path and profile.
+To update in place, click the version number, enable **Include pre-releases** and choose **Check for updates**. Confirm **1.1.0-beta.15** before restarting. The update keeps your edition, path and profile.
 
 System Qt and v3 users can return to 1.0.10 through **Choose version…**. Stable 1.0.10 has no matching portable edition. To leave a standalone beta, quit it and reopen your compatible stable AppImage. Saving settings with an older version may discard preferences it does not recognise.

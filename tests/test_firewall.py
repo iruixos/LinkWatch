@@ -307,9 +307,9 @@ class SafetyTests(unittest.TestCase):
         link.add_address('192.0.2.42/24')
         link.add_ip('gateways','192.0.2.1')
         link.add_ip('dns','192.0.2.2')
-        with patch.object(access,'list_adapters',return_value=['eth0']), \
-             patch.object(access,'link_details',return_value={'eth0':link}), \
-             patch.object(access,'system_resolvers',return_value=['127.0.0.53']), \
+        with patch('linkwatch.core.list_adapters',return_value=['eth0']), \
+             patch('linkwatch.networkinfo.link_details',return_value={'eth0':link}), \
+             patch('linkwatch.networkinfo.system_resolvers',return_value=['127.0.0.53']), \
              patch.dict(os.environ, SSH_CONNECTION='203.0.113.10 5467 192.0.2.42 22'):
             host=access.surroundings()
         self.assertTrue(host.complete)
@@ -358,15 +358,17 @@ class AccessTests(unittest.TestCase):
              patch('subprocess.Popen',side_effect=OSError()) as launch, \
              patch.dict(os.environ,PATH='/tmp',PYTHONPATH='/tmp',LD_LIBRARY_PATH='/tmp'):
             with self.assertRaises(FirewallError):
-                access.execute('nft',('list','ruleset'),True)
+                access.execute('nft',access._reading('nftables',0),True)
             args=launch.call_args
-            self.assertEqual(args.args[0],['/usr/bin/pkexec','--disable-internal-agent','/usr/bin/nft','list','ruleset'])
+            self.assertEqual(args.args[0],['/usr/bin/pkexec','--disable-internal-agent','/usr/bin/nft','--json','--handle','list','ruleset'])
             self.assertNotIn('LD_LIBRARY_PATH',args.kwargs['env'])
             self.assertNotIn('PYTHONPATH',args.kwargs['env'])
             self.assertNotIn('/tmp',args.kwargs['env']['PATH'])
             self.assertFalse(args.kwargs.get('shell',False))
             with self.assertRaises(FirewallError):
                 access.execute('systemctl',('start',),True)
+            with self.assertRaises(FirewallError):
+                access.execute('ufw',('logging','medium'),True)
             self.assertEqual(launch.call_count,1)
 
     def test_change_requires_live_session_unmodified_plan_and_typed_acknowledgement(self):

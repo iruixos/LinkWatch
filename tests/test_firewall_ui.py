@@ -1,6 +1,7 @@
 """Exercise the real widgets offline. No native authorization or tool execution."""
 from contextlib import ExitStack
 from dataclasses import replace
+from threading import Event
 import os
 import unittest
 from unittest.mock import patch
@@ -38,6 +39,11 @@ class Interface(unittest.TestCase):
         self.stack=ExitStack()
         self.addCleanup(self.stack.close)
         self.report=ufw(('22/tcp','ALLOW IN','192.0.2.0/24'),('OpenSSH','LIMIT IN','Anywhere'))
+        self.sessions=self.stack.enter_context(patch('linkwatch.firewallview.AdminSession'))
+        self.sessions.return_value.manager='ufw'
+        self.sessions.return_value.domains=False
+        self.sessions.return_value.expires=access.session_time()+300
+        self.sessions.return_value.alive=True
         self.probe=self.stack.enter_context(patch.object(access,'inspect',return_value=self.report))
         self.system=self.stack.enter_context(patch('linkwatch.preferences.inspect_firewall',return_value=self.report))
         self.write=self.stack.enter_context(patch.object(access,'commit',return_value='Request accepted'))
@@ -168,6 +174,110 @@ class Interface(unittest.TestCase):
         self.assertFalse(page.unlocked or page.report)
         self.write.assert_not_called()
 
+    def test_one_unlock_across_views_list_refresh_and_preferences_with_fixed_deadline(self):
+        page=self.unlock()
+        session=page.session
+        deadline=page.expires
+        for section in (1,2,0):
+            page.views.button(section).click()
+            self.assertTrue(page.unlocked)
+            page.refresh_button.click()
+            self.wait()
+            self.assertIs(page.session,session)
+            self.assertEqual(page.expires,deadline)
+            self.assertIs(self.probe.call_args.kwargs['run'],session.read)
+        page.watch.check(True)
+        self.assertIs(page.watch.session,session)
+        w=self.w
+        dlg=SettingsDialog(w.settings,w,dict(w.adapters),lambda:w.current)
+        dlg.show()
+        dlg.sections.setCurrentRow(dlg.firewall_index)
+        self.wait(dlg.firewall_request)
+        dlg.verify.click()
+        self.wait(dlg.firewall_request)
+        self.system.assert_called_with('ufw',admin=True,run=session.read)
+        dlg.reject()
+        page.configure(replace(w.settings,firewall_snapshot_days=30))
+        self.assertEqual(page.expires,deadline)
+        self.assertIs(page.session,session)
+        session.start.assert_called_once()
+        self.sessions.assert_called_once_with('ufw',False)
+        page.admin.click()
+        self.wait()
+        session.close.assert_called_once()
+        self.assertIsNone(page.watch.session)
+        self.assertFalse(page.authorized or page.unlocked)
+        self.assertTrue(page.admin.isEnabled())
+        self.write.assert_not_called()
+
+    def test_empty_firewalld_view_does_not_revoke_session(self):
+        self.sessions.return_value.manager='firewalld'
+        self.probe.return_value=zones()
+        page=self.unlock()
+        self.probe.return_value=replace(zones(view=2),rules=(),scopes=())
+        page.view.setCurrentIndex(2)
+        self.wait()
+        self.assertTrue(page.authorized)
+        self.assertFalse(page.unlocked or page.actions[0].isEnabled())
+        self.probe.return_value=zones()
+        page.view.setCurrentIndex(0)
+        self.wait()
+        self.assertTrue(page.unlocked)
+        self.sessions.return_value.start.assert_called_once()
+        self.sessions.return_value.close.assert_not_called()
+
+    def test_cancel_while_waiting_for_polkit_discards_late_authority(self):
+        page=self.open()
+        self.w.tabs.setCurrentWidget(page)
+        self.wait()
+        release=Event()
+        self.addCleanup(release.set)
+        self.sessions.return_value.start.side_effect=lambda: release.wait(2)
+        page.admin.click()
+        self.assertEqual(page.admin.text(),'Cancel')
+        page.admin.click()
+        release.set()
+        self.wait()
+        self.assertFalse(page.authorized or page.unlocked or page.watch.session)
+        self.assertTrue(page.admin.isEnabled())
+        self.sessions.return_value.start.assert_called_once()
+        self.sessions.return_value.close.assert_called_once()
+        self.write.assert_not_called()
+
+    def test_minimise_compact_wifi_and_manager_switch_end_the_session(self):
+        page=self.unlock()
+        w=self.w
+        w.showMinimized()
+        self.qt.processEvents()
+        self.assertIsNone(page.session)
+        w.showNormal()
+        self.qt.processEvents()
+        self.wait()
+        self.assertFalse(page.authorized)
+        page.admin.click()
+        self.wait()
+        self.assertTrue(page.authorized)
+        w.trace.set_compact(True)
+        self.assertIsNone(page.session)
+        w.trace.set_compact(False)
+        self.wait()
+        page.admin.click()
+        self.wait()
+        self.assertTrue(page.authorized)
+        with patch('linkwatch.wifi_access.Network.read',return_value=()):
+            w.open_wifi()
+            self.wait(w.wifi_window.job)
+            w.wifi_window.close()
+        self.assertIsNone(page.session)
+        self.wait()
+        page.admin.click()
+        self.wait()
+        self.assertTrue(page.authorized)
+        page.configure(replace(w.settings,firewall_backend='nftables'))
+        self.assertIsNone(page.session)
+        self.assertEqual(self.sessions.return_value.close.call_count,4)
+        self.write.assert_not_called()
+
     def test_unavailable_and_cancelled_admin_are_safe(self):
         page=self.open()
         self.probe.side_effect=[self.report,FirewallError('Authorization cancelled')]
@@ -176,7 +286,8 @@ class Interface(unittest.TestCase):
         page.admin.click()
         self.wait()
         self.assertFalse(page.unlocked)
-        self.assertIsNone(page.report)
+        self.assertEqual(page.report,self.report)
+        self.assertTrue(page.admin.isEnabled())
         self.assertIn('cancelled',page.status.text())
         self.assertFalse(page.actions[0].isEnabled())
         self.write.assert_not_called()
@@ -288,7 +399,8 @@ class Interface(unittest.TestCase):
         self.assertEqual(self.write.call_args.args[0].change.operation,'Delete')
         self.assertEqual(self.write.call_args.args[2],'APPLY')
         self.assertIs(self.write.call_args.kwargs['history'],page.history)
-        self.assertFalse(page.unlocked)
+        self.assertTrue(page.unlocked)
+        self.sessions.return_value.start.assert_called_once()
         self.assertTrue(page.verify_button.isVisible())
         self.probe.return_value=ufw(('OpenSSH','LIMIT IN','Anywhere'))
         page.verify_button.click()
@@ -323,8 +435,7 @@ class Interface(unittest.TestCase):
         self.probe.return_value=changed
         page.refresh()
         self.wait()
-        page.admin.click()
-        self.wait()
+        self.assertTrue(page.unlocked)
         def review(dialog):
             dialog._review()
             return dialog.result()
@@ -342,7 +453,8 @@ class Interface(unittest.TestCase):
         self.restore.assert_called_once()
         args=self.restore.call_args.args
         self.assertEqual(args[1:5],(saved,restore_plans(changed,saved.report),HOST,'APPLY'))
-        self.assertFalse(page.unlocked)
+        self.assertTrue(page.unlocked)
+        self.sessions.return_value.start.assert_called_once()
         self.write.assert_not_called()
 
     def test_verified_undo_goes_back_through_review(self):

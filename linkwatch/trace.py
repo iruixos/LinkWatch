@@ -1081,7 +1081,7 @@ class TraceDashboard(QObject):
             label = 'Changing Wi-Fi'
         elif w.firewall_page.writing:
             label = 'Applying firewall change'
-        elif w.firewall_page.unlocked:
+        elif w.firewall_page.authorized:
             label = 'Firewall admin'
         else:
             label = 'Read-only' if self.enabled else '·  read-only monitoring'

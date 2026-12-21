@@ -16,6 +16,7 @@ from .firewall import (ACTIONS, DIRECTIONS, MANAGERS, VIEWS, Change, FirewallErr
 from .jobs import Request
 from .firewall_editor import PolicyEditor, ReviewDialog, RuleEditor, SnapshotDialog
 from .firewall_history import History
+from .firewall_session import AdminSession
 from .threatwatch import ThreatWatch
 from .traceaxi import TraceChoice, TracePanel
 from .tracewidgets import mono
@@ -135,6 +136,7 @@ class FirewallPage(TracePanel):
         self.watch = ThreatWatch(self)
         self.enabled = self.active = self.writing = False
         self.backend = 'auto'
+        self.session = None
         self.report = self.draft = self.dialog = None
         self.receipt = self.inverse = None
         self.expires = 0.
@@ -164,7 +166,7 @@ class FirewallPage(TracePanel):
         self.preferences_button = _button('Preferences…', lambda: self.preferences.emit())
         bar.addWidget(self.preferences_button)
         self.refresh_button = _button('Refresh', self.refresh)
-        self.refresh_button.setToolTip('Lock editing and refresh the visible system rules without authorization.')
+        self.refresh_button.setToolTip('Refresh this view without extending the current Admin session.')
         bar.addWidget(self.refresh_button)
         self.admin = _button('Admin…', self._admin)
         bar.addWidget(self.admin)
@@ -173,7 +175,7 @@ class FirewallPage(TracePanel):
         self.status = _label('muted', True)
         result.addWidget(self.status, 1)
         self.verify_button = _button('Verify change…', self._verify)
-        self.verify_button.setToolTip('Authorize a new read to check the result against Review.')
+        self.verify_button.setToolTip('Check a fresh read against Review using this Admin session.')
         self.undo = _button('Review undo…', self._undo)
         result.addWidget(self.verify_button)
         result.addWidget(self.undo)
@@ -257,9 +259,13 @@ class FirewallPage(TracePanel):
 
 
     @property
-    def unlocked(self):
-        return bool(self.active and self.report and self.report.editable
+    def authorized(self):
+        return bool(self.active and self.session and self.session.alive
                     and not self.cancel.is_set() and access.session_time() < self.expires)
+
+    @property
+    def unlocked(self):
+        return bool(self.authorized and self.report and self.report.editable)
 
     def _prune(self):
         if self.job.isActive() or self.cleanup.isActive():
@@ -274,8 +280,7 @@ class FirewallPage(TracePanel):
 
     def configure(self, settings):
         days = settings.firewall_snapshot_days
-        changed = (self.enabled, self.backend, self.history.days) != (
-            settings.firewall_enabled, settings.firewall_backend, days)
+        changed = (self.enabled, self.backend) != (settings.firewall_enabled, settings.firewall_backend)
         if days != self.history.days or not settings.firewall_enabled:
             self.history.memory.clear()
         self.history.days = days
@@ -286,7 +291,12 @@ class FirewallPage(TracePanel):
             self.prune_timer.stop()
         self.enabled = settings.firewall_enabled
         self.backend = settings.firewall_backend
+        domains = settings.threat_domains or settings.threat_hagezi_domains
+        if self.session and self.session.domains != domains:
+            changed = True
         self.watch.configure(settings)
+        if self.authorized and not changed:
+            self.watch.set_session(self.session)
         if changed:
             self.watch.inventory(None)
             self.view.blockSignals(True)
@@ -324,11 +334,13 @@ class FirewallPage(TracePanel):
         self.history.memory.clear()
 
     def _lock(self):
-        if self.clock.isActive():
-            # End the use of protected inventory for alert classification too.
+        self.cancel.set()
+        if self.session:
+            self.session.close()
+            self.session = None
+            self.watch.set_session(None)
             self.watch.inventory(None)
         self.receipt = self.inverse = None
-        self.cancel.set()
         self.expires = 0.
         self.clock.stop()
         self.report = None
@@ -337,10 +349,11 @@ class FirewallPage(TracePanel):
         self.access_changed.emit()
 
     def _tick(self):
-        if not self.unlocked:
+        if not self.authorized:
             self._lock()
-            self._status('Admin expired. Unlock and review again.')
             self._populate()
+            if self.active and not self.job.isActive():
+                self._read(False, feedback='Admin session ended. Choose Admin to unlock again.')
         else:
             self._controls()
 
@@ -353,39 +366,85 @@ class FirewallPage(TracePanel):
         if self.active:
             self.refresh()
 
-    def _admin(self):
-        if self.unlocked:
+    def lock(self):
+        self._lock()
+        self._populate()
+        if self.active and not self.job.isActive():
             self.refresh()
-        else:
-            self._read(True)
+
+    def _admin(self):
+        if self.session:
+            self.lock()
+        elif self.report and self.report.backend in access.TOOLS:
+            self._read(True, start=True)
 
     def refresh(self):
-        self._read(False)
+        self._read(self.authorized)
 
     def _verify(self):
-        if self.receipt:
+        if self.receipt and self.authorized:
             self._read(True, self.receipt)
 
     def _undo(self):
         if self.inverse and self.unlocked:
             self._review(self.inverse)
 
-    def _read(self, admin, receipt=None):
+    def _read(self, admin, receipt=None, *, start=False, feedback='', failure=False):
         if not self.active or self.job.isActive():
             return
-        self._lock()
-        self.report = None
-        token = self.cancel = Event()
-        backend, view = self.backend, self.view.currentIndex()
+        passive = self.report if start else None
+        if start:
+            # The concrete manager was selected by an unprivileged status read.
+            manager = self.report.backend
+            self._lock()
+            self.cancel = Event()
+            domains = any(key.endswith('domains') for key in self.watch.selected)
+            self.session = AdminSession(manager, domains)
+        elif admin:
+            if not self.authorized:
+                self.lock()
+                return
+        else:
+            self._lock()
+            self.cancel = Event()
+        token, session = self.cancel, self.session
+        backend = session.manager if session else self.backend
+        view = self.view.currentIndex() if backend in ('auto', 'firewalld') else 0
         if receipt:
-            backend, view = receipt.before.backend, receipt.before.view
+            view = receipt.before.view
+        self.report = self.receipt = self.inverse = None
         self._populate()
+
+        def work():
+            if start:
+                session.start()
+            if session:
+                return access.inspect(backend, view, True, cancel=token, run=session.read)
+            return access.inspect(backend, view, False, cancel=token)
 
         def finish(report, error):
             if token.is_set() or not self.active:
                 if self.active:
                     self.refresh()
                 return
+            if session:
+                # An empty firewalld policies view is still a valid inventory.
+                # Editing remains disabled until an editable scope is selected.
+                if (not session.alive or not report or report.status != 'active'
+                        or report.conflict or report.backend != backend):
+                    message = error or (report.conflict or report.note if report else 'Admin session ended.')
+                    self._lock()
+                    if passive and not report:
+                        self.report = passive
+                        self._status(message, failure=True)
+                    else:
+                        self._status(message + ' Refresh to check status.', failure=True)
+                    self._populate()
+                    return
+                self.expires = session.expires
+                self.clock.start()
+                self.watch.set_session(session)
+                self.access_changed.emit()
             self.report = report
             if self.route_draft and not admin:
                 self.route_draft = False
@@ -394,25 +453,21 @@ class FirewallPage(TracePanel):
             self.watch.inventory(report)
             if report:
                 self.view.setVisible(report.backend == 'firewalld')
-            if admin and report and report.editable:
-                self.expires = access.session_time() + access.ADMIN_SECONDS
-                self.clock.start()
-                self.access_changed.emit()
-            message = error
+            message = error or feedback
             if receipt and report:
+                self.receipt = receipt
                 try:
                     self.inverse = verify(receipt, report)
                     message = ('Verified. The current rules match Review.' if self.inverse else
                                'Verified. The change matches Review. An exact undo is unavailable.')
                 except FirewallError as exc:
                     error = message = str(exc)
-            elif receipt:
-                self.receipt = receipt
-            self._status(message, failure=bool(error))
+            self._status(message, failure=bool(error) or failure)
             self._populate()
 
-        self.job.submit(lambda: access.inspect(backend, view, admin, cancel=token), finish)
-        self._status('Waiting for system authorization…' if admin else 'Reading firewall status…')
+        self.job.submit(work, finish)
+        self._status('Waiting for system authorization…' if start else
+                     'Verifying the requested change…' if receipt else 'Reading firewall status…')
 
     def _section(self, index):
         self.section = index
@@ -531,12 +586,15 @@ class FirewallPage(TracePanel):
             ink = p.good if report and report.status == 'active' else p.fg
             self.state.setStyleSheet(f'color: {ink}; font-weight: 700;')
             self.status.setStyleSheet(f'color: {p.warn if self.failure or report and report.conflict else p.muted};')
-        self.admin.setEnabled(not busy and bool(report) and report.status in ('active', 'unknown')
-                              and not report.conflict)
-        self.admin.setToolTip('Lock now' if unlocked else 'Request system authorization for up to five minutes '
-                              'of editing. Each change still needs Review and system approval.')
+        self.admin.setEnabled(bool(self.session) or (not busy and bool(report)
+                              and report.status in ('active', 'unknown') and not report.conflict))
+        self.admin.setToolTip('End this Admin session now' if self.session else
+                              'One system approval for up to five minutes on this tab. The prompt may name '
+                              'Python and LinkWatch-Firewall. Leaving, hiding or minimising locks the tab. '
+                              'Every change still requires Review.')
         remaining = max(0, int(self.expires - access.session_time()))
-        self.admin.setText(f'Lock · {remaining // 60}:{remaining % 60:02}' if unlocked else 'Admin…')
+        self.admin.setText(f'Lock · {remaining // 60}:{remaining % 60:02}' if self.authorized else
+                           'Cancel' if self.session else 'Admin…')
         for control in (self.view, self.refresh_button, self.preferences_button):
             control.setEnabled(not busy)
         self.sources.setVisible(section == 2)
@@ -572,7 +630,7 @@ class FirewallPage(TracePanel):
         elif selected:
             detail = ('' if selected.spec else 'View only  ·  ') + selected.detail
         else:
-            detail = ('Review compares the current and proposed settings before each change.' if unlocked else
+            detail = ('Review compares the current and proposed settings before each change.' if self.authorized else
                       'Admin unlocks editing for five minutes. Leaving this tab locks it again.')
         self.details.setText(detail)
         self.details.setToolTip('<span>' + escape(detail) + '</span>')
@@ -590,7 +648,7 @@ class FirewallPage(TracePanel):
         if self.section == 2:
             menu.addAction('Create firewall rule…', lambda: self.show_draft(selected.draft))
         elif not self.unlocked:
-            if self.admin.isEnabled():
+            if not self.session and self.admin.isEnabled():
                 menu.addAction('Admin…', self._admin)
         else:
             for action in self.actions[:5]:
@@ -644,11 +702,11 @@ class FirewallPage(TracePanel):
     def _snapshots(self, operation='', entry=None):
         if not self.unlocked or self.job.isActive():
             return
-        report, token, history = self.report, self.cancel, self.history
+        report, token, history, session = self.report, self.cancel, self.history, self.session
 
         def work():
             if operation == 'take':
-                current = access.inspect(report.backend, report.view, True, cancel=token)
+                current = access.inspect(report.backend, report.view, True, cancel=token, run=session.read)
                 if current != report or token.is_set():
                     raise FirewallError('The view changed. Refresh and try again.')
                 history.save(current, 'Manual')
@@ -698,27 +756,30 @@ class FirewallPage(TracePanel):
     def _apply(self, proposal, host, confirmed, *, restore=None):
         if not self.unlocked or self.job.isActive():
             return
-        token, expires = self.cancel, self.expires
+        token, expires, session = self.cancel, self.expires, self.session
         self.writing = True
         self.access_changed.emit()
 
         def finish(message, error):
             self.writing = False
-            visible = self.active and not token.is_set()
-            self._lock()
+            self.access_changed.emit()
             self.watch.inventory(None)
-            if not error and visible and not restore:
-                self.receipt = proposal
+            if not self.active or token.is_set() or not self.authorized:
+                self._lock()
+                self._status('Admin session ended. Refresh the rules to check the result.', failure=True)
+                self._populate()
+                return
             if not error and not restore and proposal.change.operation == 'Add':
                 self.draft = None
-            self._status(error or (message if visible else 'Request finished. Refresh to check the current rules.'),
-                         failure=bool(error))
-            self._populate()
+            # The previous inventory can no longer be edited. Read it again
+            # under the original deadline, without retrying a failed write.
+            self._read(True, None if error or restore else proposal, feedback=error or message, failure=bool(error))
 
         history = self.history
         if restore:
-            self.job.submit(lambda: access.restore(history, *restore, host, confirmed, expires, token), finish)
+            self.job.submit(lambda: access.restore(history, *restore, host, confirmed, expires, token,
+                                                   session=session), finish)
         else:
-            self.job.submit(lambda: access.commit(proposal, host, confirmed, expires, token, history=history), finish)
-        self._status('Rechecking the approved change and saving a snapshot. '
-                     'You can cancel a system prompt to stop further actions.')
+            self.job.submit(lambda: access.commit(proposal, host, confirmed, expires, token,
+                                                  history=history, session=session), finish)
+        self._status('Rechecking the approved change and saving a recovery snapshot.')

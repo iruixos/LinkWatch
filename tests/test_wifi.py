@@ -155,6 +155,9 @@ class Manager(unittest.TestCase):
     def setUp(self):
         self.cancel=Event()
         self.client=Network(self.cancel)
+        cache=patch('linkwatch.wifi_signal._cache',return_value={})
+        cache.start()
+        self.addCleanup(cache.stop)
         guard=patch.object(access,'_tool',side_effect=AssertionError('No external tools in tests'))
         self.tool=guard.start()
         self.addCleanup(guard.stop)

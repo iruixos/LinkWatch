@@ -1,8 +1,11 @@
 """Profile choices and review for one access point. No credential fields."""
 from __future__ import annotations
 
+import re
+
 from PySide6.QtWidgets import QFormLayout, QLineEdit
 
+from . import wifi_distance as distance
 from .preference_widgets import Check, NumberField
 from .system_dialog import SystemDialog, _choice, _label
 from .systemtools import session_time
@@ -14,9 +17,128 @@ class WifiDialog(SystemDialog):
     area = 'Wi-Fi'
 
 
-def _subtitle(target):
+def _subtitle(parent, target):
     point = target.point
-    return f'{point.name}  ·  {point.bssid}\n{target.radio.name}  ·  {point.security}  ·  {point.band}  ·  {point.signal}%'
+    strength = point.strength(getattr(parent, 'signal_mode', 'percent'))
+    return f'{point.name}  ·  {point.bssid}\n{target.radio.name}  ·  {point.security}  ·  {point.band}  ·  {strength}'
+
+
+class DistanceDialog(WifiDialog):
+    """Configure display units or calibrate just this AP using one fresh reading."""
+
+    def __init__(self, parent, point, reference):
+        super().__init__(parent, 'Distance estimates',
+                         'RSSI is the received signal strength in dBm. Walls and transmitter power '
+                         'can make the estimated distance very different from the actual distance.',
+                         'Apply', (565, 510))
+        self.point = point
+        self.reference = reference
+        self.unit = parent.distance_unit
+        self.units = _choice((('m', 'Metres (m)'), ('ft', 'Feet (ft)'), ('off', 'Off')))
+        self.units.setAccessibleName('Distance units')
+        self.units.setCurrentIndex(self.units.findData(self.unit))
+        form = QFormLayout()
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        self.body.addLayout(form)
+        form.addRow('Show distance in', self.units)
+        if point:
+            self.body.addWidget(_label(point.name + '  ·  ' + point.bssid, 'settingsCaption'))
+        items = [('auto', 'Use the indoor model')]
+        if reference:
+            items.insert(0, ('keep', 'Keep this calibration'))
+        if point and distance.can_calibrate(point, session_time()):
+            items.append(('calibrate', 'Use a known distance'))
+        self.basis = _choice(items)
+        self.basis.setAccessibleName('Distance reference')
+        self.known = QLineEdit()
+        self.known.setMaxLength(12)
+        self.known.setAccessibleName('Known distance')
+        self.details = QFormLayout()
+        self.details.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        self.details.addRow('Reference', self.basis)
+        self.details.addRow('Distance (m)', self.known)
+        self.suffix = self.details.labelForField(self.known)
+        self.body.addLayout(self.details)
+        self.preview = _label('', 'settingsCaption')
+        self.hint = _label('')
+        self.body.addWidget(self.preview)
+        self.body.addWidget(self.hint)
+        self.body.addStretch()
+        self.body.addWidget(_label('Calibration is specific to this adapter, BSSID and frequency. '
+                                   'Closing Wi-Fi or choosing Off clears all calibrations.'))
+        self.units.currentIndexChanged.connect(self._units)
+        self.basis.currentIndexChanged.connect(self._preview)
+        self.known.textChanged.connect(self._preview)
+        self.next.clicked.connect(self._save)
+        self._preview()
+
+    def _metres(self):
+        text = self.known.text().strip().replace(',', '.')
+        if not re.fullmatch(r'(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)', text):
+            return None
+        return round(float(text) * (distance.FOOT if self.unit == 'ft' else 1), 6)
+
+    def _units(self):
+        metres = self._metres()
+        new = self.units.currentData()
+        if new == 'off':
+            self.known.clear()
+        elif metres is not None:
+            converted = metres / (distance.FOOT if new == 'ft' else 1)
+            self.known.setText(f'{converted:.6f}'.rstrip('0').rstrip('.'))
+        self.unit = new
+        self._preview()
+
+    def _preview(self):
+        p, unit, now = self.point, self.unit, session_time()
+        mode = self.basis.currentData()
+        enabled = unit != 'off' and p is not None
+        calibrate = enabled and mode == 'calibrate'
+        self.details.setRowVisible(0, enabled)
+        self.details.setRowVisible(1, calibrate)
+        self.basis.setEnabled(enabled and self.basis.count() > 1)
+        self.suffix.setText(f'Distance ({unit})')
+        self.known.setPlaceholderText('For example, 10' if unit == 'ft' else 'For example, 3')
+        self.next.setEnabled(True)
+        self.preview.clear()
+        self.calibration = None
+        if not enabled:
+            self.hint.setText('Hide the distance column and leave estimated values blank in CSV exports.'
+                              if unit == 'off' else 'Select an access point to see its estimate and calibration options.')
+            return
+        self.calibration = self.reference if mode == 'keep' else None
+        power = p.strength('dbm')
+        if calibrate:
+            metres = self._metres()
+            self.next.setEnabled(False)
+            if not distance.can_calibrate(p, now):
+                self.hint.setText('This reading has expired. Cancel and scan again before calibrating.')
+                return
+            if metres is None or not 0.1 <= metres <= 300:
+                bounds = '0.33–984 ft' if unit == 'ft' else '0.1–300 m'
+                self.hint.setText(f'Enter the distance to this access point when {power} was recorded ({bounds}).')
+                return
+            self.calibration = distance.Reference(p.dbm, metres)
+            self.next.setEnabled(True)
+        ref = self.calibration or distance.nominal(p)
+        value = distance.display(distance.estimate(p, now, self.calibration), unit)
+        self.preview.setText(f'RSSI  {power}     ·     Estimated distance  {value}')
+        if not ref:
+            self.hint.setText('Estimates are available on the 2.4, 5 and 6 GHz bands.')
+        elif not distance.usable(p, now):
+            self.hint.setText('Scan again for a recent RSSI. Some drivers provide only a percentage.')
+        else:
+            basis = 'Calibrated' if self.calibration else 'Assumed'
+            length = distance.distance_text(ref.metres, unit)
+            self.hint.setText(f'{basis} reference of {ref.dbm:.1f} dBm at {length} {unit}. '
+                              f'The model assumes a {10 * distance.EXPONENT:g} dB drop when distance increases tenfold.' +
+                              (' Scan again to calibrate with a fresh reading.'
+                               if not distance.can_calibrate(p, now) else ''))
+
+    def _save(self):
+        self._preview()
+        if self.next.isEnabled():
+            self.accept()
 
 
 class WifiEditor(WifiDialog):
@@ -24,7 +146,7 @@ class WifiEditor(WifiDialog):
         point = target.point
         super().__init__(parent, {'Connect': 'Connect to access point', 'Edit': 'Edit configuration',
                                   'Forget': 'Forget a saved profile'}[action],
-                         _subtitle(target), 'Review…', (580, 570 if action == 'Edit' else 470))
+                         _subtitle(parent, target), 'Review…', (580, 570 if action == 'Edit' else 470))
         self.target, self.action, self.proposal = target, action, None
         self.body.addWidget(_label('NetworkManager profile', 'settingsCaption'))
         items = [(i, f'{p.config.name}  ·  {p.auth}  ·  {p.uuid[:8]}')
@@ -165,7 +287,7 @@ class WifiReview(WifiDialog):
     def __init__(self, parent, choice):
         target, action = choice.target, choice.action
         apply = {'Edit': 'Save configuration', 'Forget': 'Forget profile'}.get(action, action)
-        super().__init__(parent, 'Review  ·  ' + apply, _subtitle(target), apply, (640, 505))
+        super().__init__(parent, 'Review  ·  ' + apply, _subtitle(parent, target), apply, (640, 505))
         self.choice = choice
         self.comparison(('Setting', 'Current', 'Requested'), _summary(choice),
                         removing=action in ('Disconnect', 'Forget'))

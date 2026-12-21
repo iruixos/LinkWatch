@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import re
 
-from .activity import plain
+from .systemtools import plain
 from .firewall import (IDENTIFIER, VERDICTS, FirewallError, Report, Rule, Scope, Spec, require)
 
 INVERSE = {v: k for k, v in VERDICTS.items()}

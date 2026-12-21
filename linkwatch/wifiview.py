@@ -2,27 +2,38 @@
 from __future__ import annotations
 
 from collections import OrderedDict, deque
+from datetime import datetime
 from html import escape
+from pathlib import Path
 from threading import Event
 
-from PySide6.QtCore import (QAbstractTableModel, QEvent, QModelIndex, QPointF, QSize,
-                           QSortFilterProxyModel, Qt, QTimer, Signal)
-from PySide6.QtGui import QColor, QKeySequence, QPainter, QPen, QPolygonF, QShortcut
-from PySide6.QtWidgets import (QAbstractItemView, QApplication, QDialog, QFrame, QHeaderView, QHBoxLayout,
+from PySide6.QtCore import (QAbstractTableModel, QEvent, QFileDevice, QModelIndex, QPointF,
+                           QSaveFile, QSize, QSortFilterProxyModel, Qt, QTimer, Signal)
+from PySide6.QtGui import QColor, QFontMetrics, QKeySequence, QPainter, QPen, QShortcut
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QDialog, QFileDialog, QFrame, QHeaderView, QHBoxLayout,
     QLabel, QLineEdit, QMenu, QPushButton, QSizePolicy, QStackedLayout, QStyledItemDelegate, QTableView,
     QVBoxLayout, QWidget)
 
+from . import wifi_distance as distance
+from .core import WIFI_SIGNAL_MODES
 from .jobs import Request
 from .systemtools import session_time
 from .traceaxi import TraceChoice, TracePanel
 from .tracewidgets import icon, mono, tint
 from .wifi import BANDS, WifiError, channel
 from .wifi_access import Choice, Network
-from .wifi_editor import WifiEditor, WifiReview
+from .wifi_editor import DistanceDialog, WifiEditor, WifiReview
+from .wifi_export import csv_snapshot
 
-HEADERS = ('Network · SSID', 'Access point · BSSID', 'Signal', 'Band', 'Ch', 'Security', 'Last seen')
+HEADERS = ('Network · SSID', 'Access point · BSSID', 'Signal', 'Band', 'Ch', 'Security', 'Last seen', 'Est. distance')
 ROLE = Qt.ItemDataRole
 SORT = ROLE.UserRole + 1
+MEASUREMENT_NOTE = ('Percentage is NetworkManager’s signal quality. RSSI is the signal power reported by the driver in dBm. '
+                    'Values closer to zero are stronger. A dash means no matching measurement was available.')
+
+
+DISTANCE_NOTE = ('Rough estimate from RSSI. Walls and transmitter power can greatly affect it. '
+                 'Choose Distance… to switch between metres and feet, calibrate or turn estimates off.')
 
 
 def _age(seconds):
@@ -59,20 +70,31 @@ class PointTable(QAbstractTableModel):
         self.rows = []
         self.current = ''
         self.colors = parent.colors
+        self.mode = parent.signal_mode
+        self.unit = parent.distance_unit
+        self.references = parent.references
+        self.radio = None
+        self.now = session_time()
 
     def replace(self, radio, query, band, ssid):
         rows = []
         for p in radio.points if radio else ():
             if ssid is not None and p.ssid != ssid or band and p.band != band:
                 continue
-            fields = (p.name, p.bssid, f'{p.signal}%', p.band, str(channel(p.freq)[1] or '—'), p.security)
-            if query and query not in ' '.join((*fields, p.bssid.replace(':', ''), p.ssid.hex())).casefold():
+            fields = (p.name, p.bssid, p.strength(self.mode), p.band, str(channel(p.freq)[1] or '—'), p.security)
+            if query and query not in ' '.join((*fields, p.strength('both'), p.bssid.replace(':', ''), p.ssid.hex())).casefold():
                 continue
             rows.append((p, fields))
         self.beginResetModel()
+        self.radio, self.now = radio, session_time()
         self.current = radio.active_ap if radio and radio.state == 100 else ''
         self.rows = rows
         self.endResetModel()
+
+    def distance(self, point):
+        if self.unit == 'off' or self.radio is None:
+            return None
+        return distance.estimate(point, self.now, self.references.get(distance.reference_key(self.radio, point)))
 
     def rowCount(self, parent=QModelIndex()):
         return 0 if parent.isValid() else len(self.rows)
@@ -81,7 +103,13 @@ class PointTable(QAbstractTableModel):
         return 0 if parent.isValid() else len(HEADERS)
 
     def headerData(self, section, orientation, role=ROLE.DisplayRole):
-        if orientation == Qt.Orientation.Horizontal and role == ROLE.DisplayRole:
+        if orientation != Qt.Orientation.Horizontal or not 0 <= section < len(HEADERS):
+            return None
+        if role == ROLE.ToolTipRole:
+            return {2: MEASUREMENT_NOTE, 7: DISTANCE_NOTE}.get(section)
+        if role == ROLE.DisplayRole:
+            if section == 2:
+                return {'percent': 'Signal', 'dbm': 'RSSI', 'both': 'Signal / RSSI'}[self.mode]
             return HEADERS[section]
 
     def data(self, index, role=ROLE.DisplayRole):
@@ -92,18 +120,27 @@ class PointTable(QAbstractTableModel):
         if role == ROLE.UserRole:
             return point
         if role == SORT:
+            if column == 7:
+                return self.distance(point)
+            if column == 2 and self.mode == 'dbm':
+                return point.dbm
             return (point.name.casefold(), point.bssid, point.signal, point.freq, channel(point.freq)[1],
                     point.security, point.seen)[column]
         if role == ROLE.DisplayRole:
+            if column == 7:
+                return distance.display(self.distance(point), self.unit)
             if column == 6:
                 return _age(session_time() - point.seen) if point.seen >= 0 else '—'
             return '●  ' + point.name if active and not column else values[column]
         if role == ROLE.AccessibleTextRole and not column:
             return ('Connected to ' if active else '') + point.name
         if role == ROLE.ToolTipRole:
+            if column == 7:
+                return DISTANCE_NOTE
             return ('<span>' + ('Active access point<br>' if active else '') + escape(point.name) +
-                    f'<br>{point.bssid}  ·  {point.freq} MHz<br>{point.signal}%  ·  {point.security}</span>')
-        if role == ROLE.TextAlignmentRole and column == 2:
+                    f'<br>{point.bssid}  ·  {point.freq} MHz<br>{point.strength("both")}  ·  {point.security}' +
+                    ('<br>' + MEASUREMENT_NOTE if column == 2 else '') + '</span>')
+        if role == ROLE.TextAlignmentRole and column in (2, 7):
             return Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
         if role == ROLE.ForegroundRole:
             if active and not column:
@@ -112,23 +149,38 @@ class PointTable(QAbstractTableModel):
                 return QColor(self.colors.warn)
             if column == 6 or not point.recent(session_time()) and not active:
                 return QColor(self.colors.muted)
-        if role == ROLE.FontRole and column in (1, 2):
+        if role == ROLE.FontRole and column in (1, 2, 7):
             return mono()
+
+
+class PointProxy(QSortFilterProxyModel):
+    def lessThan(self, left, right):
+        if left.column() == 7 or left.column() == 2 and self.sourceModel().mode == 'dbm':
+            a, b = left.data(SORT), right.data(SORT)
+            if a is None or b is None:
+                # Put missing measurements last in either direction.
+                return a is not b and (a is None) == (self.sortOrder() == Qt.SortOrder.DescendingOrder)
+            return a < b
+        return super().lessThan(left, right)
 
 
 class SignalDelegate(QStyledItemDelegate):
     def paint(self, painter, option, index):
         super().paint(painter, option, index)
         p = index.data(ROLE.UserRole)
-        if not p or option.rect.width() < 87:
+        if not p or option.rect.width() < QFontMetrics(mono()).horizontalAdvance(index.data()) + 54:
             return
         model = index.model().sourceModel()
+        if model.mode == 'dbm' and p.dbm is None:
+            return
         c = model.colors
         fill = c.good if p.path == model.current else c.rx or c.accent
+        level = p.dbm if model.mode == 'dbm' else p.signal
+        thresholds = (-151, -85, -75, -65, -55) if model.mode == 'dbm' else (0, 20, 40, 60, 80)
         painter.save()
-        for i in range(5):
+        for i, threshold in enumerate(thresholds):
             h = 4 + 3 * i
-            colour = fill if p.signal > 20 * i else tint(c.panel, c.muted, .31)
+            colour = fill if level > threshold else tint(c.panel, c.muted, .31)
             painter.fillRect(option.rect.x() + 9 + i * 7, option.rect.center().y() + 8 - h, 5, h, QColor(colour))
         painter.restore()
 
@@ -137,55 +189,97 @@ class SignalPlot(QWidget):
     def __init__(self, owner):
         super().__init__()
         self.owner = owner
-        self.values = ()
-        self.setMinimumSize(212, 70)
-        self.setMaximumHeight(88)
+        self.values = self.power = ()
+        self.setMinimumSize(212, 76)
+        self.setMaximumHeight(92)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        self.setToolTip('Most recent 24 observations for this BSSID. Each sample has equal width. Scale 0–100%.')
+        self.setToolTip('Last 24 observations for this BSSID, equally spaced. '
+                        'The two scales are 0–100% and −100 to −20 dBm RSSI. Gaps indicate missing power readings.')
 
-    def present(self, points):
-        self.values = tuple(points)
-        self.setAccessibleName('Signal history in percent  ' + ', '.join(str(s) for s in points))
+    def present(self, samples):
+        self.values = tuple(percent for _, percent, _ in samples)
+        self.power = tuple(dbm for _, _, dbm in samples)
+        series = []
+        if self.owner.signal_mode != 'dbm':
+            series.append('Percent  ' + ', '.join(str(v) for v in self.values))
+        if self.owner.signal_mode != 'percent':
+            series.append('RSSI dBm  ' + ', '.join(f'{v:.0f}' if v is not None else 'missing' for v in self.power))
+        self.setAccessibleName('Signal history  ' + '  '.join(series))
         self.update()
+
+    def _draw(self, painter, rect, values, low, high, ink):
+        c = self.owner.colors
+        painter.setPen(QColor(c.border))
+        for y in (rect.top(), rect.center().y(), rect.bottom()):
+            painter.drawLine(rect.left(), y, rect.right(), y)
+        if not any(v is not None for v in values):
+            if values:
+                painter.setPen(QColor(c.muted))
+                painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, 'No dBm reading')
+            return
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(QPen(ink, 2))
+        painter.setBrush(ink)
+        last = None
+        for i, value in enumerate(values):
+            if value is None:
+                last = None
+                continue
+            fraction = max(0, min(1, (value - low) / (high - low)))
+            point = QPointF(rect.right() - (len(values)-1-i)*rect.width()/max(5, len(values)-1),
+                            rect.bottom() - fraction * (rect.height()-1))
+            if last is not None:
+                painter.drawLine(last, point)
+            painter.drawEllipse(point, 2, 2)
+            last = point
+        painter.restore()
 
     def paintEvent(self, event):
         painter = QPainter(self)
-        c = self.owner.colors
-        r = self.rect().adjusted(8, 25, -10, -6)
+        c, mode = self.owner.colors, self.owner.signal_mode
         painter.setFont(mono(11))
-        painter.setPen(QColor(c.muted))
-        painter.drawText(8, 15, 'SIGNAL  ·  0–100%')
-        for y in (r.top(), r.center().y(), r.bottom()):
-            painter.setPen(QColor(c.border))
-            painter.drawLine(r.left(), y, r.right(), y)
-        if self.values:
-            ink = QColor(c.rx or c.accent)
-            painter.setPen(ink)
-            delta = self.values[-1] - self.values[0]
-            caption = (f'{delta:+} pts' if len(self.values) > 1 else 'First sample')
-            painter.drawText(r.right()-painter.fontMetrics().horizontalAdvance(caption), 15, caption)
-            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-            path = QPolygonF([QPointF(r.right() - (len(self.values)-1-i)*r.width()/max(5, len(self.values)-1),
-                                      r.bottom()-s*(r.height()-1)/100) for i, s in enumerate(self.values)])
-            painter.setPen(QPen(ink, 2))
-            painter.drawPolyline(path)
-            painter.setBrush(ink)
-            for p in path:
-                painter.drawEllipse(p, 2, 2)
-            if len(path) == 1:
+        series = ((self.values, 0, 100, '0–100%', QColor(c.rx or c.accent)),
+                  (self.power, -100, -20, '−100…−20 dBm', QColor(c.tx or c.accent)))
+        if mode == 'both':
+            half = self.height() // 2
+            for i, (values, low, high, _, ink) in enumerate(series):
+                top = i * half
+                painter.setPen(ink)
+                value = f'{values[-1]:.0f}' if values and values[-1] is not None else '—'
+                painter.drawText(8, top + half//2 + 4, value + (' dBm' if i else '%'))
+                rect = self.rect().adjusted(72, top+5, -10, top+half-self.height()-5)
+                self._draw(painter, rect, values, low, high, ink)
+        else:
+            power = mode == 'dbm'
+            values, low, high, scale, ink = series[power]
+            rect = self.rect().adjusted(8, 25, -10, -6)
+            painter.setPen(QColor(c.muted))
+            painter.drawText(8, 15, ('RSSI  ·  ' if power else 'SIGNAL  ·  ') + scale)
+            if len(values) > 1 and values[0] is not None and values[-1] is not None:
+                caption = f'{values[-1] - values[0]:+.0f}' + (' dB' if power else ' pts')
+                painter.setPen(ink)
+                painter.drawText(rect.right() - painter.fontMetrics().horizontalAdvance(caption), 15, caption)
+            self._draw(painter, rect, values, low, high, ink)
+            if len(values) == 1 and values[0] is not None:
                 painter.setPen(QColor(c.muted))
-                painter.drawText(r, Qt.AlignmentFlag.AlignCenter, 'Scan again to compare')
+                painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, 'Scan again to compare')
         painter.end()
 
 
 class WifiWindow(QDialog):
     access_changed = Signal()
+    signal_changed = Signal(str)
+    distance_changed = Signal(str)
 
     def __init__(self, parent, theme, colors):
         super().__init__(parent)
         self.setWindowTitle('Wi-Fi networks · LinkWatch')
         self.setWindowFlag(Qt.WindowType.WindowMinMaxButtonsHint, True)
         self.theme, self.colors = theme, colors
+        self.signal_mode = getattr(getattr(parent, 'settings', None), 'wifi_signal', 'percent')
+        self.distance_unit = getattr(getattr(parent, 'settings', None), 'wifi_distance', 'm')
+        self.references = OrderedDict()
         self.devices, self.radio = (), None
         self.history = OrderedDict()
         self.same_ssid = None
@@ -196,13 +290,14 @@ class WifiWindow(QDialog):
         self.dialog = self.menu = None
         self.timer = QTimer(self)
         self.timer.setSingleShot(True)
+        self.timer.setTimerType(Qt.TimerType.PreciseTimer)
         self.timer.timeout.connect(self._repeat)
         self.ticker = QTimer(self)
         self.ticker.setInterval(5000)
         self.ticker.timeout.connect(self._ages)
         self.repeating = False
         self.setMinimumSize(700, 455)
-        self.resize(QSize(985, 615).boundedTo(self.screen().availableGeometry().size() - QSize(30, 66)))
+        self.resize(QSize(1080, 635).boundedTo(self.screen().availableGeometry().size() - QSize(30, 66)))
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         self.canvas = QWidget()
@@ -235,8 +330,9 @@ class WifiWindow(QDialog):
         self.link.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         bar.addWidget(self.link, 1)
         self.repeat = TraceChoice()
-        self.repeat.setAccessibleName('Interval after starting a scan')
-        for sec in (0, 15, 30, 60):
+        self.repeat.setAccessibleName('Delay after each completed scan')
+        self.repeat.setToolTip('Choose an interval, then start scans. NetworkManager can limit scan frequency.')
+        for sec in (0, 5, 15, 30, 60):
             self.repeat.addItem(f'Every {sec} s' if sec else 'Scan once', sec)
         self.repeat.currentIndexChanged.connect(self._interval)
         bar.addWidget(self.repeat)
@@ -262,13 +358,21 @@ class WifiWindow(QDialog):
             self.band.addItem(band, band)
         self.band.currentIndexChanged.connect(self._filter)
         filters.addWidget(self.band)
+        self.units = TraceChoice()
+        self.units.setAccessibleName('Signal display')
+        self.units.setToolTip(MEASUREMENT_NOTE)
+        for mode, label in zip(WIFI_SIGNAL_MODES, ('%', 'dBm', 'Both')):
+            self.units.addItem('Signal · ' + label, mode)
+        self.units.setCurrentIndex(self.units.findData(self.signal_mode))
+        self.units.currentIndexChanged.connect(self._units)
+        filters.addWidget(self.units)
         self.count = _text('', 'muted')
         filters.addWidget(self.count)
         self.stack = QStackedLayout()
         body.addLayout(self.stack, 1)
         self.table = QTableView()
         self.model = PointTable(self)
-        self.proxy = QSortFilterProxyModel(self)
+        self.proxy = PointProxy(self)
         self.proxy.setSortRole(SORT)
         self.proxy.setSourceModel(self.model)
         self.table.setModel(self.proxy)
@@ -286,6 +390,7 @@ class WifiWindow(QDialog):
         self.table.verticalHeader().hide()
         self.table.verticalHeader().setDefaultSectionSize(33)
         header = self.table.horizontalHeader()
+        header.moveSection(7, 3)
         header.setMinimumSectionSize(55)
         header.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
@@ -318,7 +423,14 @@ class WifiWindow(QDialog):
         self.edit = _button('Edit configuration…', lambda: self._open('Edit'))
         self.connect_button = _button('Connect…', self._primary)
         self.connect_button.setObjectName('tracePrimary')
+        self.export = _button('Export CSV…', self._export)
+        self.export.setToolTip('Save visible rows with SSIDs, BSSIDs, both signal units and any distance estimates. '
+                               'These identifiers can reveal your location.')
+        self.distance = _button('Distance…', self._distance)
+        self.distance.setToolTip(DISTANCE_NOTE)
         actions.addWidget(self.copy)
+        actions.addWidget(self.export)
+        actions.addWidget(self.distance)
         actions.addStretch()
         for button in (self.forget, self.edit, self.connect_button):
             actions.addWidget(button)
@@ -327,7 +439,8 @@ class WifiWindow(QDialog):
         self.status.setMinimumHeight(23)
         self.status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         layout.addWidget(self.status)
-        for key, callback in (('Ctrl+F', self._focus_search), ('F5', self.refresh), ('Ctrl+C', self._copy)):
+        for key, callback in (('Ctrl+F', self._focus_search), ('F5', self.refresh),
+                              ('Ctrl+E', self.export.click), ('Ctrl+C', self._copy)):
             shortcut = QShortcut(QKeySequence(key), self.table if key == 'Ctrl+C' else self)
             if key == 'Ctrl+C':
                 shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
@@ -341,6 +454,7 @@ class WifiWindow(QDialog):
         axi = bool(colors.ink) and self.parentWidget().ui_style == 'Trace'
         self.panel.ground = colors.bg if axi else ''
         self.glyph.setPixmap(icon('wifi', colors.accent, 21, axi=axi).pixmap(21, 21))
+        self._columns()
         self.table.viewport().update()
         self.plot.update()
         self._link()
@@ -364,9 +478,68 @@ class WifiWindow(QDialog):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         if hasattr(self, 'table'):
-            self.table.setColumnHidden(6, self.width() < 900)
-            self.table.setColumnHidden(4, self.width() < 804)
-            self.table.setColumnHidden(3, self.width() < 755)
+            self._columns()
+
+    def _columns(self):
+        text = {'percent': '100%', 'dbm': '-100 dBm', 'both': '100% · -100 dBm'}[self.signal_mode]
+        show_distance = self.distance_unit != 'off'
+        compact = show_distance and self.width() < 825
+        width = max(108, QFontMetrics(mono()).horizontalAdvance(text) + (14 if compact else 61))
+        heading = self.table.horizontalHeader().fontMetrics()
+        extra = max(110, heading.horizontalAdvance(HEADERS[7]) + 28)
+        self.table.setColumnWidth(1, 166 if compact else 177)
+        self.table.setColumnWidth(2, width)
+        self.table.setColumnWidth(5, 118 if compact else 134)
+        self.table.setColumnWidth(7, extra)
+        self.table.setColumnHidden(7, not show_distance)
+        available = self.width() - (width - 108) - (extra if show_distance else 0)
+        self.table.setColumnHidden(6, available < 900)
+        self.table.setColumnHidden(4, available < 804)
+        self.table.setColumnHidden(3, available < 755)
+
+    def _units(self):
+        self.model.mode = self.signal_mode = self.units.currentData()
+        self.model.headerDataChanged.emit(Qt.Orientation.Horizontal, 2, 2)
+        self._columns()
+        self._filter()
+        self.signal_changed.emit(self.signal_mode)
+
+    def set_distance(self, unit):
+        self.model.unit = self.distance_unit = unit
+        if unit == 'off':
+            self.references.clear()
+            if self.table.horizontalHeader().sortIndicatorSection() == 7:
+                self.table.sortByColumn(2, Qt.SortOrder.DescendingOrder)
+        self._columns()
+        self._filter()
+
+    def _distance(self):
+        if self.dialog or self.job.isActive() or not self.isVisible():
+            return
+        self.timer.stop()
+        point = self._selected()
+        key = distance.reference_key(self.radio, point) if self.radio and point else None
+        self.dialog = dialog = DistanceDialog(self, point, self.references.get(key))
+        self._controls()
+        try:
+            if not dialog.exec() or not self.isVisible():
+                return
+            if key is not None:
+                if dialog.calibration:
+                    self.references[key] = dialog.calibration
+                    self.references.move_to_end(key)
+                    if len(self.references) > 256:
+                        self.references.popitem(last=False)
+                else:
+                    self.references.pop(key, None)
+            self.set_distance(dialog.unit)
+            self.distance_changed.emit(self.distance_unit)
+        finally:
+            self.dialog = None
+            dialog.deleteLater()
+            if self.repeating and self.isVisible() and not self.isMinimized():
+                self.timer.start(self.repeat.currentData() * 1000)
+            self._controls()
 
     def changeEvent(self, event):
         super().changeEvent(event)
@@ -389,6 +562,7 @@ class WifiWindow(QDialog):
             self.menu.close()
         self.radio, self.devices = None, ()
         self.history.clear()
+        self.references.clear()
         self.same_ssid = None
         self.same.setChecked(False)
         self.search.clear()
@@ -405,7 +579,8 @@ class WifiWindow(QDialog):
 
     def _ages(self):
         if self.model.rows:
-            self.model.dataChanged.emit(self.model.index(0, 6), self.model.index(len(self.model.rows)-1, 6))
+            self.model.now = session_time()
+            self.model.dataChanged.emit(self.model.index(0, 6), self.model.index(len(self.model.rows)-1, 7))
         self._controls()
 
     def _focus_search(self):
@@ -485,8 +660,10 @@ class WifiWindow(QDialog):
                 key = (new.path, point.key)
                 samples = self.history.setdefault(key, deque(maxlen=24))
                 if not samples or samples[-1][0] < point.seen:
-                    samples.append((point.seen, point.signal))
+                    samples.append((point.seen, point.signal, point.dbm))
                     self.history.move_to_end(key)
+                elif samples[-1][0] == point.seen and samples[-1][2] is None and point.dbm is not None:
+                    samples[-1] = (point.seen, point.signal, point.dbm)
                 if len(self.history) > 512:
                     self.history.popitem(last=False)
         self._filter()
@@ -579,9 +756,12 @@ class WifiWindow(QDialog):
     def _link(self):
         current = self.radio.current if self.radio else None
         if current and self.radio.state == 100:
-            self.link.setText(f'●  {current.name}   ·   {current.signal}%')
+            strength = current.strength(self.signal_mode)
+            space = self.link.width() - self.link.fontMetrics().horizontalAdvance('●     ·   ' + strength) - 4
+            name = self.link.fontMetrics().elidedText(current.name, Qt.TextElideMode.ElideRight, max(0, space))
+            self.link.setText(f'●  {name}   ·   {strength}' if name else strength)
             self.link.setStyleSheet(f'color: {self.colors.good}; font-weight: 600;')
-            self.link.setToolTip(escape(current.name + '  ·  ' + current.bssid))
+            self.link.setToolTip(escape(current.name + '  ·  ' + current.bssid + '  ·  ' + strength))
         else:
             self.link.setText('Disconnected' if self.radio and self.radio.state == 30 else '')
             self.link.setToolTip('')
@@ -594,11 +774,13 @@ class WifiWindow(QDialog):
         available = bool(radio and not radio.unavailable)
         self.interfaces.setEnabled(not busy and bool(self.devices))
         self.reload.setEnabled(not busy)
+        self.distance.setEnabled(not busy)
         self.scan.setEnabled(available and (not busy or self.repeating))
         self.scan.setText('Stop scans' if self.repeating else 'Start scans' if self.repeat.currentData() else 'Scan now')
         self.repeat.setEnabled(available and not busy)
         self.same.setEnabled(self.same.isChecked() or bool(p and any(p.ssid)))
         self.copy.setEnabled(bool(p))
+        self.export.setEnabled(bool(radio and self.proxy.rowCount()) and not busy)
         connected = bool(p and radio and p.path == radio.active_ap and radio.state == 100)
         self.connect_button.setText('Disconnect…' if connected else 'Connect…')
         ready = available and not busy and bool(p)
@@ -616,16 +798,56 @@ class WifiWindow(QDialog):
         rate = f'  ·  Up to {p.max_rate/1000:g} Mb/s' if p.max_rate else ''
         note = ('Connected  ·  ' if connected else '') + p.name
         title = self.info.fontMetrics().elidedText(note, Qt.TextElideMode.ElideRight, max(210, self.info.width()-10))
-        self.info.setText(f'{title}\n{p.bssid}   ·   {p.signal}%  ·  {p.security}\n'
+        self.info.setText(f'{title}\n{p.bssid}   ·   {p.strength(self.signal_mode)}  ·  {p.security}\n'
                           f'{p.freq} MHz  ·  Ch {channel(p.freq)[1] or "—"}{rate}')
-        self.info.setToolTip(escape(note + '  ·  ' + p.bssid))
-        self.plot.present(tuple(value for _, value in self.history.get((radio.path, p.key), ())))
+        self.info.setToolTip(escape(note + '  ·  ' + p.bssid + '  ·  ' + p.strength('both') + '  ·  ' + p.security))
+        if self.distance_unit != 'off':
+            metres = self.model.distance(p)
+            calibrated = distance.reference_key(radio, p) in self.references
+            source = 'Calibrated' if calibrated else 'Indoor model'
+            reading = 'RSSI ' + p.strength('dbm') + '  ·  ' if self.signal_mode == 'percent' and p.dbm is not None else ''
+            if metres is None:
+                source = 'No RSSI' if p.dbm is None else 'Scan again' if not p.recent(self.model.now) else 'Outside model'
+            self.info.setText(self.info.text() + f'\n{reading}Est. distance {distance.display(metres, self.distance_unit)}  ·  {source}')
+            self.info.setToolTip(self.info.toolTip() + '\n' + DISTANCE_NOTE)
+        self.plot.present(self.history.get((radio.path, p.key), ()))
 
     def _copy(self):
         point = self._selected()
         if point:
             QApplication.clipboard().setText(point.bssid)
             self._status('Copied the selected access point’s BSSID.')
+
+    def _export(self):
+        if not self.export.isEnabled() or not self.isVisible():
+            return
+        # Freeze this view before entering the nested file-dialog event loop.
+        self.timer.stop()
+        points = tuple(self.proxy.index(i, 0).data(ROLE.UserRole) for i in range(self.proxy.rowCount()))
+        data = csv_snapshot(self.radio, points, self.distance_unit, self.references)
+        self.dialog = dialog = QFileDialog(self, 'Export visible Wi-Fi access points', str(Path.home()),
+                                          'CSV files (*.csv)')
+        dialog.setAcceptMode(QFileDialog.AcceptMode.AcceptSave)
+        dialog.setDefaultSuffix('csv')
+        dialog.selectFile(datetime.now().strftime('linkwatch-wifi-%Y%m%d-%H%M%S.csv'))
+        self._controls()
+        try:
+            if not dialog.exec() or not self.isVisible() or not dialog.selectedFiles():
+                return
+            output = QSaveFile(dialog.selectedFiles()[0])
+            owner = QFileDevice.Permission.ReadOwner | QFileDevice.Permission.WriteOwner
+            if (not output.open(QFileDevice.OpenModeFlag.WriteOnly) or not output.setPermissions(owner)
+                    or output.write(data) != len(data) or not output.commit()):
+                self._status('Could not save the CSV. Check the destination and available space.', True)
+                return
+            count = len(points)
+            self._status(f'Saved {count} access point' + ('s' if count != 1 else '') + ' to CSV.')
+        finally:
+            self.dialog = None
+            dialog.deleteLater()
+            if self.repeating and self.isVisible() and not self.isMinimized():
+                self.timer.start(self.repeat.currentData() * 1000)
+            self._controls()
 
     def _context(self, where):
         index = self.table.indexAt(where)

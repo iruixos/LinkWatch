@@ -12,13 +12,28 @@ LinkWatch includes a firewall front end. It starts **off**. Turning it on adds a
 
 ## Read and edit rules
 
-Open **Firewall** to see what the system permits your account to read. Check which manager and view you are looking at. The **Rules** table lists actions and match criteria. **Policies** shows defaults and scopes. **Ctrl+F** filters the current view. **Refresh** drops editing access and reads the current view again.
+Open **Firewall** to see what the system permits your account to read. Check which manager and view you are looking at. The **Rules** table lists actions and match criteria. **Policies** shows defaults and scopes. **Ctrl+F** filters the current view. **Refresh** reads the current view again without extending an unlock.
 
 ![An illustrative UFW rule inventory and policy controls in LinkWatch](firewall.png)
 
-**Admin…** asks the system to authorise a fresh read and enables editing of supported entries for up to five minutes. Use the desktop authentication prompt. Never run the AppImage as root. LinkWatch uses the system’s [polkit launcher](https://polkit.pages.freedesktop.org/polkit/pkexec.1.html) for specific native firewall commands. It does not collect or store credentials. System policy can deny access or request authentication again for preflight reads, writes and verification. A desktop polkit agent and `pkexec` are required for protected operations. No privileged LinkWatch daemon is installed.
+### When does an Admin session end?
 
-Choose **Lock**, refresh, switch views or leave the tab to end editing. Hiding or minimising the dashboard also ends the session. A command that has reached the system can still complete. Check the live firewall if a request is interrupted.
+Choose **Admin…** and approve the desktop prompt to start one session for the selected manager. The countdown on **Lock** starts after approval and lasts **up to five minutes**. Activity does not extend it. Time spent suspended counts. The dashboard’s **App session** clock and the snapshot setting **Session only** are separate.
+
+| What you do | Effect on Admin |
+| --- | --- |
+| Switch between Rules, Policies, Alerts, firewalld zones or live and saved views | The same session continues, even if a view is empty. |
+| Refresh rules or lists, review a change, verify, undo or restore | The same deadline applies. Each change still needs Review. |
+| Switch to another application while LinkWatch remains visible | The session continues. |
+| Choose Lock, leave Firewall, hide or minimise the dashboard, enter compact mode or quit | Access ends. Returning starts in read-only mode. |
+| Open Wi-Fi controls or apply a Wi-Fi change, change firewall managers, disable Firewall or change whether domain checks are enabled | Access ends. A different set of permissions requires a new unlock. |
+| The timer runs out or the helper exits | Editing stops. Choose Admin again yourself to unlock. |
+
+A request already accepted by the system can still finish after locking. Check the live firewall if a request is interrupted. **Verify status…** in Preferences can use an existing unlock for the same manager. Otherwise it asks separately for a status read only.
+
+Use the desktop authentication prompt. Never run the AppImage as root. **Admin** needs a desktop polkit agent, [pkexec](https://polkit.pages.freedesktop.org/polkit/pkexec.1.html) and the host’s Python 3.10 or newer, even with the portable edition. The prompt can name the system Python interpreter and `LinkWatch-Firewall`. Approve only a request you started. Missing tools or a denied request leave monitoring available.
+
+The desktop app runs as your regular user. It passes a sealed copy of the small helper to the isolated system interpreter. The helper accepts only structured requests for the chosen manager over a private connection. It checks the deadline and re-reads the rules before a change. It cannot reconnect after the session ends. LinkWatch saves no password, installs no privileged service and makes no change to system authentication policies.
 
 ### Which changes are supported?
 
@@ -42,7 +57,7 @@ Check direction before selecting the service port. An inbound match uses the loc
 2. Compare **Current** and **Proposed**. Pay attention to the affected direction, address family and lifetime. Check overlap and order against existing rules. A change to the default policy may affect every unmatched connection.
 3. Higher-risk changes require typing **APPLY** and clicking the final button. LinkWatch checks for broad ranges, local addresses, gateways, DNS and DHCP servers, known remote-session endpoints, important ports and other hazards. It also warns when it lacks a complete local view. `0.0.0.0/0` and `::/0` cover an entire address family. LinkWatch never edits static routes.
 4. LinkWatch rechecks the displayed inventory and local network information, then records a recovery snapshot. A changed inventory, expired admin session or failed snapshot stops the request. Some edits require adding a rule and removing the original. If a later step fails, both rules may remain.
-5. After a single change, choose **Verify change…** before leaving the tab. LinkWatch compares a new read with the reviewed result. If a safe inverse can be built, **Review undo…** offers a new, independently reviewed change. An accepted command alone does not verify connectivity.
+5. After a single change, LinkWatch compares a fresh read with Review automatically. **Verify change…** repeats this check while the session is open. If a safe inverse can be built, **Review undo…** offers a new, independently reviewed change. An accepted command alone does not verify connectivity.
 
 ![Side-by-side firewall change with a warning about blocking the local gateway and DNS](firewall-review.png)
 
@@ -81,6 +96,8 @@ Select one or more sources under **Preferences → Firewall**. Each is optional.
 - A recent readable live inventory can suggest an explicit allow or block. Direction, other chains, rule order, zones, state and interface conditions can change the actual result. **Rules unverified** and **No explicit block seen** both warrant investigation. Neither proves a packet passed.
 - **Include blocked traffic** also shows likely block matches and supported new kernel block log messages. This needs existing logging and journal access for the log evidence. LinkWatch leaves logging alone unless you explicitly review and change UFW logging.
 - LinkWatch keeps the latest 100 alerts in memory, limits repeat observations for five minutes and sends at most one generic tray notification per minute when desktop notifications are enabled. Click a recent notification to open Alerts. **Clear alerts** clears the session list. Other system logs and normal LinkWatch event retention are independent.
+
+The system prompt **“Authentication is required to dump cache”** in Beta 13 came from inspecting local DNS answers. The list downloads use ordinary HTTPS. LinkWatch now requests a [non-interactive cache read](https://github.com/systemd/systemd/blob/main/src/resolve/resolvectl.c#L2390-L2405) during socket checks. If the system restricts this read, an existing Admin session with domain checks enabled can supply it. Locking discards the protected cache associations and late replies. If access is unavailable, the status explains the limitation. IP lists and names you explicitly looked up still work. Refreshing a list never opens an Admin session.
 
 Treat matches as leads to investigate. LinkWatch never changes rules automatically in response to a list.
 

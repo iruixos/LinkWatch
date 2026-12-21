@@ -8,7 +8,7 @@ import time
 from PySide6.QtCore import QObject, QTimer, Signal
 
 from .firewall import FirewallError
-from .firewall_access import execute, inspect
+from .firewall_access import CACHE_READ, execute, inspect
 from .jobs import Request
 from .threats import (DAY, FEEDS, Alert, Feed, assess, blocked_record, cache_matches, canonical,
                       domain, listed, load, socket_draft)
@@ -18,8 +18,12 @@ def _boot_time():
     return time.clock_gettime(time.CLOCK_BOOTTIME)
 
 
-def _local_cache(entries):
-    code, text = execute('resolvectl', ('--no-pager', '--json=short', 'show-cache'))
+def _local_cache(entries, session=None):
+    # show-cache is a polkit operation in its own right. A background observation
+    # must never request interactive authentication, even after a list refresh.
+    code, text = execute('resolvectl', CACHE_READ)
+    if code and session is not None and session.alive and session.domains:
+        code, text = session.cache()
     if code:
         raise FirewallError('Local cache unavailable.')
     return cache_matches(text, frozenset().union(*(feed.entries for feed in entries)), _boot_time())
@@ -33,6 +37,8 @@ class ThreatWatch(QObject):
         super().__init__(parent)
         self.requests = {key: Request(self) for key in FEEDS}
         self.resolver = Request(self)
+        self.session = None
+        self.lookup_generation = 0
         self.reader = Request(self)
         self.backend = 'auto'
         self.evidence = {}
@@ -74,6 +80,7 @@ class ThreatWatch(QObject):
     def stop(self):
         self.cancel.set()
         self.selected = ()
+        self.set_session(None)
         self.clock.stop()
         self.feeds.clear()
         self.next_check.clear()
@@ -160,23 +167,36 @@ class ThreatWatch(QObject):
         return tuple(self.feeds[k] for k in self.selected if k.endswith(suffix)
                      and k in self.feeds and self.feeds[k].usable(now))
 
+    def set_session(self, session):
+        if self.session is session:
+            return
+        self.session = session
+        self.lookup_generation += 1
+        self.names.clear()
+        self.next_lookup = 0.
+        self.cache_status = ''
+        self.changed.emit()
+
     def _lookup(self, now, domains):
         if not domains or now < self.next_lookup or self.resolver.isActive():
             return
         self.next_lookup = now + 15
-        cancel = self.cancel
+        cancel, session, generation = self.cancel, self.session, self.lookup_generation
 
         def done(matches, error):
-            if cancel.is_set() or any(self.feeds.get(feed.kind) is not feed for feed in domains):
+            if (cancel.is_set() or generation != self.lookup_generation or session and not session.alive
+                    or any(self.feeds.get(feed.kind) is not feed for feed in domains)):
                 return
             self.names = matches or {}
-            self.cache_status = ('DNS cache unavailable · manual lookups only' if error else
-                                 'Local DNS cache available · shared IPs may produce false matches')
             if error:
+                self.cache_status = ('DNS cache unavailable · manual lookups only' if session else
+                                     'DNS cache unavailable · use manual lookups or choose Admin to retry')
                 self.next_lookup = _boot_time() + 300
+            else:
+                self.cache_status = 'Local DNS cache available · shared IPs may produce false matches'
             self.changed.emit()
 
-        self.resolver.submit(lambda: _local_cache(domains), done)
+        self.resolver.submit(lambda: _local_cache(domains, session), done)
 
     def reverse(self, address, name):
         """Only names returned by a lookup that the user requested."""

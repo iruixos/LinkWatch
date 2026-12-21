@@ -5,9 +5,9 @@ from collections import Counter
 from dataclasses import dataclass, field, replace
 from ipaddress import IPv4Address, IPv6Address
 import itertools
-import unicodedata
 
 from .routes import Route
+from .systemtools import plain
 
 
 TABLES = (('TCP', 4), ('TCP', 6), ('UDP', 4), ('UDP', 6))
@@ -19,12 +19,6 @@ TCP_STATES = {
     9: 'Last ACK', 10: 'Listening', 11: 'Closing', 12: 'SYN received',
     13: 'Bound',
 }
-
-
-def plain(text: str, limit: int = 80) -> str:
-    """Bound text from procfs and DNS, including bidi and terminal controls."""
-    return ''.join(c if c.isprintable() and unicodedata.category(c) != 'Cf'
-                   else ' ' for c in text[:limit]).strip()
 
 
 @dataclass(frozen=True, slots=True)

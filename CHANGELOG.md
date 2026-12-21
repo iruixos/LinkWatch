@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.1.0-beta.15 · December 21, 2026
+
+- **Wi-Fi** identifies the driver’s measured signal as RSSI in dBm. The percentage still comes from NetworkManager.
+- Compare a rough **Est. distance** for each access point. Choose **Distance…** for metres, feet or Off. Metres are the default. Missing or stale readings leave a gap.
+- Calibrate one access point using a recent RSSI reading at a known distance. This reference stays in memory until you close the Wi-Fi window or turn distance off. Walls and differences in transmit power can make estimates unreliable.
+- **Export CSV…** keeps the original signal fields and adds the distance estimate, unit and whether the reference was assumed or calibrated.
+
+## 1.1.0-beta.14 · December 21, 2026
+
+- **Firewall** now uses one system approval for up to five minutes on the tab. Refreshing rules, switching views, reviewing changes, verifying results and restoring snapshots share that deadline. Every write still needs Review. Locking, leaving the tab, hiding the dashboard or opening Wi-Fi ends the unlock.
+- **Alerts** no longer asks for a password to dump the DNS cache during monitoring or list refreshes. Protected cache reads can use a current Admin session when a domain list is selected. IP checks and explicit name lookups remain available without it.
+- **Wi-Fi** remembers whether to show NetworkManager’s percentage, measured dBm or both. A dash marks unavailable power readings. The history keeps gaps when a reading is missing.
+- Choose **Every 5 s** for repeat scans. **Scan once** remains the default. NetworkManager can limit scan frequency.
+- **Export CSV…** saves the visible access points in their current order, including SSIDs, BSSIDs and separate percentage and dBm columns. Saved profiles and passwords stay out of the export.
+
 ## 1.1.0-beta.13 · December 21, 2026
 
 **The Big One** brings Wi-Fi access point selection and optional firewall management to LinkWatch.

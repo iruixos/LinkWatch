@@ -210,8 +210,8 @@ class ReviewDialog(SystemDialog):
             self.body.addWidget(warnings)
         if not restore:
             self.body.addWidget(_label('  →  '.join(s.label for s in proposal.steps), 'settingsCaption'))
-        self.body.addWidget(_label(report.note + '  The system may ask for permission to recheck the rules '
-                                   'and for each action. You apply changes at your own risk. Keep a way '
+        self.body.addWidget(_label(report.note + '  This change uses your current Admin session. '
+                                   'You apply changes at your own risk. Keep a way '
                                    'to restore access locally.'))
         self.body.addStretch()
         self.confirmation = QLineEdit()

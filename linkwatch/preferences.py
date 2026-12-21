@@ -540,8 +540,8 @@ class SettingsDialog(QDialog):
         self.verify = _button('Verify status…', 'verifyFirewall')
         self.verify.setToolTip('Read current system status with administrator authorization. No changes.')
         system.addWidget(self.verify)
-        system.addWidget(_text('Verify asks for system authorization to read protected rules. '
-                               'It does not unlock editing.'))
+        system.addWidget(_text('Verify reads status only. It uses an open Admin session for this manager '
+                               'or asks for a separate, one-time read.'))
         self.firewall_request = Request(self)
         self.verify.clicked.connect(lambda: self._check_firewall(True))
         self.manager.currentIndexChanged.connect(lambda: self._check_firewall())
@@ -565,8 +565,8 @@ class SettingsDialog(QDialog):
                                'new ones in memory.'))
         feeds = _card(page)
         feeds.addWidget(_text('Threat alerts', 'settingsHeading'))
-        feeds.addWidget(_text('After Save, selected lists download from GitHub daily. Addresses are checked '
-                              'locally. LinkWatch never sends peers to the lists or blocks matches automatically.'))
+        feeds.addWidget(_text('Selected lists refresh daily. Checks run locally. Background checks never ask for a '
+                              'password. Protected DNS data is available only during an Admin session.'))
         feeds.addWidget(_text('IP address lists', 'settingsCaption'))
         self.feed_ips = _check(feeds, 'IPsum · level 3', self.draft.threat_ips,
                                'IPs reported by at least three sources.')
@@ -604,19 +604,27 @@ class SettingsDialog(QDialog):
         key = self.manager.currentData()
         self.verify.setEnabled(False)
         self.manager.setEnabled(False)
-        self.manager_state.setText('Waiting for system authorization…' if admin else 'Checking status…')
+        page = getattr(self.parent(), 'firewall_page', None)
+        session = page.session if (admin and page and page.authorized
+                                   and key in (page.backend, page.session.manager)) else None
+        self.manager_state.setText('Waiting for system authorization…' if admin and not session else 'Checking status…')
 
         def finish(report, failure):
             self.verify.setEnabled(True)
             self.manager.setEnabled(True)
-            if self.manager.currentData() != key:
+            if self.manager.currentData() != key or (session and not session.alive):
                 self._check_firewall()
             elif failure:
                 self.manager_state.setText(failure)
             else:
                 self.manager_state.setText(report.title + '  ·  ' + (report.conflict or report.note))
 
-        self.firewall_request.submit(lambda: inspect_firewall(key, admin=admin), finish)
+        def read():
+            if session:
+                return inspect_firewall(session.manager, admin=True, run=session.read)
+            return inspect_firewall(key, admin=admin)
+
+        self.firewall_request.submit(read, finish)
 
     def _about_page(self):
         page = self._page('About', 'Network monitoring, Wi-Fi and optional firewall management for Linux.')

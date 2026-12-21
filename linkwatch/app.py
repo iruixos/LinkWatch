@@ -1083,12 +1083,21 @@ class MainWindow(QMainWindow):
         self.show_adapter(self.focus_choice.itemData(index))
 
     def open_wifi(self, interface=''):
-        if self.firewall_page.unlocked:
-            self.firewall_page.refresh()
+        if self.firewall_page.session:
+            self.firewall_page.lock()
         if self.wifi_window is None:
             self.wifi_window = WifiWindow(self, self.settings.theme, self.colors)
-            self.wifi_window.access_changed.connect(self.trace.access_label)
+            self.wifi_window.access_changed.connect(self._wifi_access)
+            self.wifi_window.signal_changed.connect(
+                lambda mode: self.persist_settings(replace(self.settings, wifi_signal=mode)))
+            self.wifi_window.distance_changed.connect(
+                lambda unit: self.persist_settings(replace(self.settings, wifi_distance=unit)))
         self.wifi_window.show_for(interface or self.settings.interface)
+
+    def _wifi_access(self):
+        if self.wifi_window.mutating and self.firewall_page.session:
+            self.firewall_page.lock()
+        self.trace.access_label()
 
     def _overview_focus(self, name):
         self.show_adapter(name)
@@ -1954,6 +1963,11 @@ class MainWindow(QMainWindow):
         if new != self.settings:
             old = self.settings
             self.settings = new
+            if self.wifi_window and new.wifi_signal != old.wifi_signal:
+                units = self.wifi_window.units
+                units.setCurrentIndex(units.findData(new.wifi_signal))
+            if self.wifi_window and new.wifi_distance != old.wifi_distance:
+                self.wifi_window.set_distance(new.wifi_distance)
             self._configure_firewall()
             if new.tunnel_modes != old.tunnel_modes:
                 self.network_generation += 1

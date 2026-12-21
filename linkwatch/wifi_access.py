@@ -12,6 +12,7 @@ import pwd
 import re
 
 from .systemtools import RequestError, installed, run_system, session_time
+from .wifi_signal import measured
 from .wifi import (CHANGED, MALFORMED, NM, PROFILE, ROOT, SECURITY, WIFI, WIRELESS,
                    Config, Profile, Target, WifiError, radios, require, saved_profile, valid_path)
 
@@ -104,8 +105,9 @@ class Network:
         require(len(data) == 1 and isinstance(data[0], dict))
         return data[0]
 
-    def read(self):
-        return radios(self._objects())
+    def read(self, *, signals=True):
+        devices = radios(self._objects())
+        return measured(devices, self.cancel) if signals else devices
 
     @staticmethod
     def _pick(devices, radio):
@@ -114,7 +116,7 @@ class Network:
         return item
 
     def scan(self, selected):
-        current = self._pick(self.read(), selected)
+        current = self._pick(self.read(signals=False), selected)
         require(not current.unavailable, current.unavailable)
         require(valid_path(current.path, 'Devices'))
         self._call(current.path, WIRELESS, 'RequestScan', ('a{sv}', '0'), write=True,
@@ -140,6 +142,7 @@ class Network:
         objects = self._objects()
         latest = self._pick(radios(objects), radio)
         require(latest.identity == radio.identity, CHANGED)
+        latest, = measured((latest,), self.cancel)
         point = latest.select(point)
         matches = []
         incomplete = False
@@ -220,7 +223,7 @@ class Network:
         deadline = start + (90 if connection else 15)
         seen = False
         while session_time() < deadline and not self.cancel.wait(.6):
-            current = self._pick(self.read(), radio)
+            current = self._pick(self.read(signals=False), radio)
             if not connection:
                 if current.connection != radio.connection:
                     if current.current:

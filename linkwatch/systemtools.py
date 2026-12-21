@@ -8,6 +8,7 @@ import stat
 import subprocess
 from threading import Thread
 import time
+import unicodedata
 
 SYSTEM_PATH = '/usr/sbin:/usr/bin:/sbin:/bin'
 OUTPUT_LIMIT = 4 * 1024 * 1024
@@ -17,6 +18,12 @@ class RequestError(ValueError):
     """A short, safe message for a native operation."""
 
 
+def plain(text: str, limit: int = 80) -> str:
+    """Bound text from procfs and DNS, including bidi and terminal controls."""
+    return ''.join(c if c.isprintable() and unicodedata.category(c) != 'Cf'
+                   else ' ' for c in text[:limit]).strip()
+
+
 def session_time():
     # Suspend time counts against the short UI authorization window.
     return time.clock_gettime(time.CLOCK_BOOTTIME)
@@ -24,7 +31,7 @@ def session_time():
 
 def installed(name):
     """Never use the caller's PATH, AppDir, or a user-writable system tool."""
-    if name not in ('ufw', 'nft', 'firewall-cmd', 'nmcli', 'pkexec', 'systemctl', 'resolvectl', 'busctl'):
+    if name not in ('ufw', 'nft', 'firewall-cmd', 'nmcli', 'pkexec', 'python3', 'systemctl', 'resolvectl', 'busctl'):
         return None
     for folder in SYSTEM_PATH.split(':'):
         try:

@@ -175,6 +175,35 @@ class Evidence(unittest.TestCase):
 
 
 @unittest.skipIf(QApplication is None, 'Requires PySide6')
+class SilentCache(unittest.TestCase):
+    def test_observation_never_requests_authorization_and_disallows_unscoped_helpers(self):
+        command=('--no-ask-password','--no-pager','--json=short','show-cache')
+        for session in (None,Mock(alive=False,domains=True),Mock(alive=True,domains=False)):
+            with patch.object(threatwatch,'execute',return_value=(1,'Authorization required')) as run:
+                with self.assertRaises(FirewallError):
+                    threatwatch._local_cache((),session)
+                run.assert_called_once_with('resolvectl',command)
+                if session:
+                    session.cache.assert_not_called()
+                    session.start.assert_not_called()
+
+    def test_unprivileged_first_then_same_active_session_no_prompt_or_retry(self):
+        session=Mock(alive=True,domains=True)
+        session.cache.return_value=(0,'[]')
+        with patch.object(threatwatch,'execute',side_effect=[(0,'[]'),(1,''),(1,'')]) as run:
+            self.assertEqual(threatwatch._local_cache((),session),{})
+            session.cache.assert_not_called()
+            self.assertEqual(threatwatch._local_cache((),session),{})
+            session.cache.assert_called_once()
+            session.cache.return_value=(1,'Access denied')
+            with self.assertRaises(FirewallError):
+                threatwatch._local_cache((),session)
+            self.assertEqual(session.cache.call_count,2)
+            self.assertTrue(all('--no-ask-password' in c.args[1] for c in run.call_args_list))
+            session.start.assert_not_called()
+
+
+@unittest.skipIf(QApplication is None, 'Requires PySide6')
 class SessionChecks(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -281,6 +310,35 @@ class SessionChecks(unittest.TestCase):
         self.watch.observe(sample(example()))
         self.assertFalse(self.watch.history)
         threatwatch._local_cache.assert_called_once()
+
+    def test_list_refresh_and_lock_cannot_reopen_or_keep_a_protected_lookup(self):
+        watch=self.watch
+        watch.configure(Settings(firewall_enabled=True,threat_domains=True,activity_mode='background'))
+        self.drain()
+        session=Mock(alive=True,domains=True)
+        watch.set_session(session)
+        names={ip_address('203.0.113.4'):('bad.example',threatwatch._boot_time()+30)}
+        threatwatch._local_cache.side_effect=lambda *_: names.copy()
+        for _ in range(2):
+            watch.check(True)
+            self.drain()
+            watch.observe(sample(example()))
+            self.drain()
+            self.assertEqual(watch.names,names)
+            self.assertIs(threatwatch._local_cache.call_args.args[1],session)
+        self.assertEqual(threatwatch._local_cache.call_count,2)
+        watch.next_lookup=0
+        watch.observe(sample(example()))
+        watch.set_session(None)
+        self.drain()
+        self.assertFalse(watch.names or watch.cache_status)
+        threatwatch._local_cache.side_effect=FirewallError('Unavailable')
+        watch.observe(sample(example()))
+        self.drain()
+        self.assertIsNone(threatwatch._local_cache.call_args.args[1])
+        self.assertIn('DNS cache unavailable', watch.cache_status)
+        self.assertFalse(watch.names)
+        session.start.assert_not_called()
 
     def test_latest_observations_only_and_rate_limited(self):
         config=Settings(firewall_enabled=True,threat_ips=True,threat_hagezi_ips=True)

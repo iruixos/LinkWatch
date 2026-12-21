@@ -1,7 +1,7 @@
-"""Small process boundary for the host's native firewall tools.
+"""Host manager status, preflight, recovery and execution of reviewed plans.
 
-Only explicit Admin, Verify status and Apply actions may ask polkit to authorise
-a host command. No executable in the AppImage or user profile gets elevated.
+The separate status check authorises only a single fixed read. Admin sessions
+use a private helper. Code shared with that helper has no GUI dependencies.
 """
 from __future__ import annotations
 
@@ -12,14 +12,12 @@ from pathlib import Path
 
 from . import firewall_parse
 from .systemtools import RequestError, installed, run_system, session_time
-from .core import list_adapters, read_text
 from .firewall import MANAGERS, FirewallError, Host, Report, plan, require, risks, verify
-from .firewall_history import restore_plans
-from .networkinfo import LocalReader, link_details, system_resolvers
 
 TOOLS = {'ufw': 'ufw', 'firewalld': 'firewall-cmd', 'nftables': 'nft'}
 MAX_RULES = 5000
 ADMIN_SECONDS = 300
+CACHE_READ = ('--no-ask-password', '--no-pager', '--json=short', 'show-cache')
 
 
 def execute(name, args, elevated=False, *, cancel=None, expires=None):
@@ -27,6 +25,10 @@ def execute(name, args, elevated=False, *, cancel=None, expires=None):
     require(path, 'A required system tool is unavailable or has unsafe permissions.')
     cmd = [path, *args]
     if elevated:
+        # Verify status… in Preferences. No individual write can request elevation.
+        require(any(name == tool and tuple(args) == _reading(manager, view)
+                    for manager, tool in TOOLS.items() for view in range(4)),
+                'Use an unlocked firewall session to make changes.')
         auth = installed('pkexec')
         require(auth and name in TOOLS.values(), 'Admin needs polkit (pkexec) and a desktop authentication agent.')
         cmd[:0] = [auth, '--disable-internal-agent']
@@ -63,7 +65,10 @@ def _firewalld_state(run):
 
 
 def _ufw_config():
-    value = read_text(Path('/etc/ufw/ufw.conf')) or ''
+    try:
+        value = Path('/etc/ufw/ufw.conf').read_text()
+    except (OSError, UnicodeError):
+        return 'unknown'
     for line in value.splitlines():
         if line.strip().lower() in ('enabled=yes', 'enabled=no'):
             return 'enabled' if line.strip().lower().endswith('yes') else 'disabled'
@@ -130,6 +135,9 @@ def inspect(backend='auto', view=0, admin=False, *, run=execute, cancel=None):
 
 def surroundings():
     """Re-use monitor sources for this review only, including other adapters and VPNs."""
+    from .core import list_adapters
+    from .networkinfo import LocalReader, link_details, system_resolvers
+
     links = link_details(list_adapters(), LocalReader())
     gateways = {str(ip) for src in links.values() for ip in src.gateways}
     local = {str(addr.ip) for src in links.values() for addr in src.addresses}
@@ -167,9 +175,9 @@ def _snapshot(history, report, source):
         raise FirewallError('Snapshot failed. No change submitted. Check storage and snapshot preferences.') from exc
 
 
-def commit(proposal, host, confirmed, expires, cancel, *, run=execute, history=None):
+def commit(proposal, host, confirmed, expires, cancel, *, run=execute, history=None, session=None):
     """Only invoked after Review. Re-derive the plan and fail closed on any stale input."""
-    run = _guard(run, cancel, expires)
+    run = session.read if session else _guard(run, cancel, expires)
     before = proposal.before
     require(plan(before, proposal.change) == proposal, 'The requested operation changed. Review it again.')
     require(not risks(proposal, host) or confirmed == 'APPLY', 'Type APPLY to confirm this risk.')
@@ -181,7 +189,11 @@ def commit(proposal, host, confirmed, expires, cancel, *, run=execute, history=N
     _check(expires, cancel)
     if history is not None:
         _snapshot(history, before, 'Before ' + proposal.change.operation.lower())
-    _submit(proposal, expires, cancel, run)
+    if session:
+        _check(expires, cancel)
+        session.apply(proposal, confirmed)
+    else:
+        _submit(proposal, expires, cancel, run)
     return 'System request accepted. Verify the result before leaving this tab to check for an exact undo.'
 
 
@@ -210,9 +222,11 @@ def _submit(proposal, expires, cancel, run):
             raise
 
 
-def restore(history, entry, proposals, host, confirmed, expires, cancel, *, run=execute):
+def restore(history, entry, proposals, host, confirmed, expires, cancel, *, run=execute, session=None):
     """A reviewed sequence with verification between writes. No whole-ruleset imports."""
-    run = _guard(run, cancel, expires)
+    from .firewall_history import restore_plans
+
+    run = session.read if session else _guard(run, cancel, expires)
     require(confirmed == 'APPLY' and proposals, 'Type APPLY to confirm this restore.')
     _check(expires, cancel)
     require(history.read(entry.name) == entry, 'The snapshot changed. Review the restore again.')
@@ -230,7 +244,11 @@ def restore(history, entry, proposals, host, confirmed, expires, cancel, *, run=
             if not done:
                 _check(expires, cancel)
                 _snapshot(history, current, 'Before restore')
-            _submit(next_plan, expires, cancel, run)
+            if session:
+                _check(expires, cancel)
+                session.apply(next_plan, confirmed)
+            else:
+                _submit(next_plan, expires, cancel, run)
             _check(expires, cancel)
             current = _read_live(current, run)
             verify(next_plan, current)

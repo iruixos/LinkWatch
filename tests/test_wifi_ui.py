@@ -1,5 +1,8 @@
 """Offline Wi-Fi integration with the real dashboard and native Qt widgets."""
 from contextlib import ExitStack
+import csv
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from dataclasses import replace
 import os
 from threading import Event
@@ -10,11 +13,11 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 try:
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QApplication, QDialog
+    from PySide6.QtWidgets import QApplication, QDialog, QFileDialog
     from linkwatch import wifi_access
     from linkwatch.wifi import ROOT, WifiError
     from linkwatch.wifi_access import Choice, Network
-    from linkwatch.wifi_editor import WifiEditor, WifiReview
+    from linkwatch.wifi_editor import DistanceDialog, WifiEditor, WifiReview
     from test_multimonitor import dashboard, settings
     from test_wifi import A, B, MAC, sample
 except ModuleNotFoundError as exc:
@@ -110,15 +113,222 @@ class WifiInterface(unittest.TestCase):
         self.assertIsNone(p.same_ssid)
         self.assertEqual(p.search.text(), '')
 
+    def test_display_modes_sort_missing_last_without_losing_selection_or_scanning(self):
+        a,b = self.radio.points
+        c = replace(b,path=B+'8',bssid='02:16:11:A3:8F:22',signal=94)
+        measured = replace(self.radio, points=(replace(a,dbm=-31),replace(b,dbm=-56),c))
+        self.read.return_value=(measured,)
+        p=self.open()
+        self.assertEqual(p.units.currentData(),'percent')
+        self.assertIn('53%',p.link.text())
+        p.units.setCurrentIndex(p.units.findData('dbm'))
+        self.assertEqual(p._selected().path,A)
+        self.assertEqual(self.w.settings.wifi_signal,'dbm')
+        self.assertIn('-31 dBm',p.link.text())
+        self.assertIn('-31 dBm',p.info.text())
+        self.assertNotIn('%',p.info.text())
+        self.assertEqual(p.plot.power,(-31,))
+        self.assertEqual([p.proxy.index(i,2).data() for i in range(3)],['-31 dBm','-56 dBm','— dBm'])
+        p.table.sortByColumn(2,Qt.SortOrder.AscendingOrder)
+        self.assertEqual([p.proxy.index(i,2).data() for i in range(3)],['-56 dBm','-31 dBm','— dBm'])
+        p.table.selectRow(0)
+        p.units.setCurrentIndex(p.units.findData('both'))
+        self.assertEqual(self.w.settings.wifi_signal,'both')
+        self.assertEqual(p._selected().path,B)
+        self.assertIn('85% · -56 dBm',p.info.text())
+        self.assertIn('53% · -31 dBm',p.link.text())
+        self.assertIn('dBm',p.plot.accessibleName())
+        p.close()
+        p=self.open()
+        self.assertEqual(p.units.currentData(),'both')
+        self.scan.assert_not_called()
+        self.write.assert_not_called()
+        self.client.assert_not_called()
+
+    def test_distance_sort_units_missing_and_age_keep_selection(self):
+        a, b = self.radio.points
+        c = replace(b,path=B+'7',bssid='02:16:11:A3:8F:22',signal=91)
+        measured = replace(self.radio,points=(replace(a,dbm=-41),replace(b,dbm=-78),c))
+        self.read.return_value=(measured,)
+        p = self.open()
+        self.assertEqual(p.distance_unit,'m')
+        self.assertIn('RSSI -41 dBm',p.info.text())
+        self.assertFalse(p.table.isColumnHidden(7))
+        self.assertEqual(p.table.horizontalHeader().visualIndex(7),3)
+        p.units.setCurrentIndex(p.units.findData('dbm'))
+        self.assertEqual(p.model.headerData(2,Qt.Orientation.Horizontal),'RSSI')
+        p.units.setCurrentIndex(p.units.findData('both'))
+        self.assertIn('RSSI',p.model.headerData(2,Qt.Orientation.Horizontal))
+        p.table.sortByColumn(7,Qt.SortOrder.AscendingOrder)
+        self.assertEqual([p.proxy.index(i,1).data() for i in range(3)], [a.bssid,b.bssid,c.bssid])
+        p.table.sortByColumn(7,Qt.SortOrder.DescendingOrder)
+        self.assertEqual([p.proxy.index(i,1).data() for i in range(3)], [b.bssid,a.bssid,c.bssid])
+        self.assertEqual(p.proxy.index(2,7).data(),'—')
+        self.assertEqual(p._selected().bssid,a.bssid)
+        self.assertTrue(p.proxy.index(0,7).data().endswith(' m'))
+        p.set_distance('ft')
+        self.assertTrue(p.proxy.index(0,7).data().endswith(' ft'))
+        self.assertIn(' ft',p.info.text())
+        with patch('linkwatch.wifiview.session_time',return_value=max(a.seen,b.seen)+121):
+            p._ages()
+            self.assertEqual([p.proxy.index(i,7).data() for i in range(3)], ['—']*3)
+            self.assertIn('Scan again',p.info.text())
+        p.set_distance('off')
+        self.assertTrue(p.table.isColumnHidden(7))
+        self.assertEqual(p.table.horizontalHeader().sortIndicatorSection(),2)
+        self.assertNotIn('Est. distance',p.info.text())
+        self.scan.assert_not_called()
+        self.write.assert_not_called()
+
+    def test_calibration_converts_units_rejects_bad_or_old_input_and_keeps_reference(self):
+        a,b = self.radio.points
+        point = replace(a,dbm=-55.25)
+        p = self.open()
+        d = DistanceDialog(p,point,None)
+        d.basis.setCurrentIndex(d.basis.findData('calibrate'))
+        for invalid in ('', '1 m', 'nan', '-1', '0', '301', '1e2'):
+            d.known.setText(invalid)
+            self.assertFalse(d.next.isEnabled(),invalid)
+        d.known.setText('3,048')
+        self.assertTrue(d.next.isEnabled())
+        d.units.setCurrentIndex(d.units.findData('ft'))
+        self.assertEqual(d.suffix.text(),'Distance (ft)')
+        self.assertAlmostEqual(float(d.known.text()),10)
+        self.assertIn('≈ 10 ft',d.preview.text())
+        self.assertAlmostEqual(d.calibration.metres,3.048)
+        self.assertEqual(d.calibration.dbm,-55.25)
+        with patch('linkwatch.wifi_editor.session_time',return_value=a.seen+31):
+            d.next.click()
+            self.assertFalse(d.next.isEnabled())
+            self.assertEqual(d.result(),QDialog.DialogCode.Rejected)
+            self.assertIn('expired',d.hint.text())
+        d.reject()
+        for unavailable in (b, replace(point, seen=-1),replace(point, freq=58320),None):
+            d = DistanceDialog(p,unavailable,None)
+            self.assertEqual(d.basis.findData('calibrate'),-1)
+            self.assertTrue(d.next.isEnabled())
+            d.reject()
+
+    def test_distance_dialog_cancel_save_removal_restart_and_automatic_scan_pause(self):
+        a,b = self.radio.points
+        measured = replace(self.radio,points=(replace(a,dbm=-53),replace(b,dbm=-71)))
+        self.read.return_value=self.scan.return_value=(measured,)
+        p = self.open()
+        p.repeat.setCurrentIndex(p.repeat.findData(5))
+        p.scan.click()
+        self.wait()
+
+        def set_feet(d):
+            self.assertFalse(p.timer.isActive())
+            self.assertFalse(p.export.isEnabled())
+            d.units.setCurrentIndex(d.units.findData('ft'))
+            d.basis.setCurrentIndex(d.basis.findData('calibrate'))
+            d.known.setText('12')
+            d.next.click()
+            return d.result()
+
+        with patch.object(DistanceDialog,'exec',set_feet):
+            p._distance()
+        self.assertTrue(p.timer.isActive())
+        self.assertEqual(p.timer.interval(),5000)
+        self.assertEqual(p.distance_unit,'ft')
+        self.assertEqual(self.w.settings.wifi_distance,'ft')
+        self.assertEqual(len(p.references),1)
+        self.assertIn('≈ 12 ft',p.info.text())
+        self.assertIn('Calibrated',p.info.text())
+        self.assertEqual(p._selected().path,A)
+        self.assertEqual(p.model.index(0,7).data(),'≈ 12 ft')
+        p.scan.click()
+        def cancel(d):
+            self.assertEqual(d.basis.currentData(),'keep')
+            d.units.setCurrentIndex(d.units.findData('off'))
+            return QDialog.DialogCode.Rejected
+        with patch.object(DistanceDialog,'exec',cancel):
+            p._distance()
+        self.assertTrue(p.references and p.distance.isEnabled())
+        self.assertEqual(p.distance_unit,'ft')
+        def reset(d):
+            d.basis.setCurrentIndex(d.basis.findData('auto'))
+            d.next.click()
+            return d.result()
+        with patch.object(DistanceDialog,'exec',reset):
+            p._distance()
+        self.assertFalse(p.references)
+        self.assertIn('Indoor model',p.info.text())
+        with patch.object(DistanceDialog,'exec',set_feet):
+            p._distance()
+        self.assertTrue(p.references)
+        p.close()
+        self.assertFalse(p.references)
+        p=self.open()
+        self.assertEqual(p.distance_unit,'ft')
+        self.assertFalse(p.references)
+        self.assertIn('Indoor model',p.info.text())
+        self.scan.assert_called_once()
+        self.write.assert_not_called()
+        self.client.assert_not_called()
+
+    def test_export_snapshot_uses_filtered_proxy_order_and_pauses_timer(self):
+        p=self.open()
+        self.assertTrue(p.export.isEnabled())
+        p.repeat.setCurrentIndex(p.repeat.findData(5))
+        p.scan.click()
+        self.wait()
+        self.assertTrue(p.timer.isActive())
+        with TemporaryDirectory() as folder:
+            path=Path(folder)/'wireless.csv'
+            def accept(dialog):
+                self.assertFalse(p.timer.isActive())
+                self.assertFalse(p.export.isEnabled())
+                self.assertEqual(dialog.defaultSuffix(),'csv')
+                self.assertEqual(dialog.acceptMode(),QFileDialog.AcceptMode.AcceptSave)
+                dialog.selectFile(str(path))
+                return QDialog.DialogCode.Accepted
+            with patch.object(QFileDialog,'exec',accept):
+                p.export.click()
+                self.assertTrue(p.timer.isActive())
+                self.assertEqual(p.timer.interval(),5000)
+                self.assertIn('Saved 2',p.status.text())
+                with path.open() as data:
+                    self.assertEqual([r['bssid'] for r in csv.DictReader(data)],[MAC,self.radio.current.bssid])
+                self.assertEqual(path.stat().st_mode&0o777,0o600)
+                p.table.sortByColumn(2,Qt.SortOrder.AscendingOrder)
+                p.export.click()
+                with path.open() as data:
+                    self.assertEqual([r['bssid'] for r in csv.DictReader(data)],[self.radio.current.bssid,MAC])
+                p.search.setText(MAC)
+                p.export.click()
+                with path.open() as data:
+                    self.assertEqual([r['bssid'] for r in csv.DictReader(data)],[MAC])
+                p.search.setText('Nothing to see')
+                self.assertFalse(p.export.isEnabled())
+            p.search.clear()
+            with patch.object(QFileDialog,'exec',return_value=QDialog.DialogCode.Rejected), \
+                    patch('linkwatch.wifiview.QSaveFile') as writer:
+                p.export.click()
+                writer.assert_not_called()
+            self.assertTrue(p.timer.isActive())
+            with patch.object(QFileDialog,'exec',accept),patch.object(QFileDialog,'selectedFiles',
+                    return_value=[str(path/'not-a-directory.csv')]):
+                p.export.click()
+                self.assertIn('Could not save',p.status.text())
+                self.assertTrue(path.is_file())
+        self.scan.assert_called_once()
+        self.write.assert_not_called()
+        self.client.assert_not_called()
+
     def test_repeat_is_explicit_and_stops_on_cancel_switch_error_minimize_and_close(self):
         p = self.open()
-        p.repeat.setCurrentIndex(1)
+        self.assertEqual([p.repeat.itemData(i) for i in range(p.repeat.count())],[0,5,15,30,60])
+        p.repeat.setCurrentIndex(p.repeat.findData(5))
         self.assertFalse(p.timer.isActive())
         self.scan.assert_not_called()
         p.scan.click()
         self.wait()
         self.assertTrue(p.timer.isActive())
         self.assertEqual(p.scan.text(), 'Stop scans')
+        self.assertEqual(p.timer.interval(),5000)
+        self.assertEqual(p.timer.timerType(),Qt.TimerType.PreciseTimer)
         p.scan.click()
         self.assertFalse(p.timer.isActive())
         p.scan.click()
@@ -267,6 +477,7 @@ class WifiInterface(unittest.TestCase):
 
     def test_small_windows_across_themes_and_styles(self):
         p = self.open()
+        p.units.setCurrentIndex(p.units.findData('both'))
         for theme in ('Dark','The Developer','Skyline'):
             for style in ('Trace','Legacy'):
                 with self.subTest(theme=theme, style=style):
@@ -279,6 +490,9 @@ class WifiInterface(unittest.TestCase):
                     self.assertLess(p.scan.geometry().right(),p.width())
                     self.assertTrue(p.table.isColumnHidden(6))
                     self.assertTrue(p.edit.isVisible())
+                    self.assertTrue(p.export.isVisible())
+                    self.assertLess(p.copy.geometry().right(),p.export.x())
+                    self.assertLess(p.export.geometry().right(),p.forget.x())
         self.w.hide()
         self.assertFalse(p.isVisible())
         self.assertFalse(p.history)
