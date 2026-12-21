@@ -8,11 +8,12 @@ from html import escape
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, QEvent, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QIcon, QKeySequence, QPainter, QPixmap, QShortcut
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QCheckBox,
-    QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
+    QDialog, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
     QPushButton, QSizePolicy, QTableView, QVBoxLayout)
 
 from .activity import plain
 from .trafficgraph import format_rate
+from .traceaxi import TraceChoice, TracePanel
 from .tracewidgets import Inspector, icon, mono, status_color, tint
 from .activitycontroller import ActivityController, ReverseNames, ViewState
 from .activitystore import UsageWorker
@@ -67,15 +68,19 @@ def _pid(socket):
 
 
 @lru_cache(maxsize=128)
-def _initial(letter, ink, panel):
+def _initial(letter, ink, panel, outline=''):
     # Cache a single glyph, never a process name, address or owner record.
     pix = QPixmap(42, 42)
     pix.fill(Qt.GlobalColor.transparent)
     p = QPainter(pix)
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
     p.setPen(Qt.PenStyle.NoPen)
-    p.setBrush(QColor(tint(panel, ink, .14)))
-    p.drawRoundedRect(pix.rect(), 6, 6)
+    if outline:
+        p.fillRect(pix.rect(), QColor(outline))
+        p.fillRect(pix.rect().adjusted(6, 6, -6, -6), QColor(panel))
+    else:
+        p.setBrush(QColor(tint(panel, ink, .14)))
+        p.drawRoundedRect(pix.rect(), 6, 6)
     p.setPen(QColor(ink))
     p.setFont(mono(25))
     p.drawText(pix.rect(), Qt.AlignmentFlag.AlignCenter, letter)
@@ -137,11 +142,13 @@ class SocketModel(QAbstractTableModel):
             c = self.colors
             if col == 0:
                 name = row.socket.application
+                if c.ink:
+                    return _initial(name[:1].upper(), c.fg if row.socket.owners else c.muted, c.card, c.ink)
                 inks = (c.accent, c.tx, c.warn, c.rx or c.muted)
                 ink = inks[sum(map(ord, name)) % len(inks)] if row.socket.owners else c.muted
                 return _initial(name[:1].upper(), ink, c.panel)
             if col == 6 and row.socket.route.vpn:
-                return icon('vpn', c.accent, 15)
+                return icon('vpn', c.accent, 15, axi=bool(c.ink))
         if role == Qt.ItemDataRole.ToolTipRole:
             if col == (5 if self.listening and not self.trace else 6):
                 return _tooltip(row.socket.route.detail)
@@ -439,7 +446,7 @@ class SocketInspector(Inspector):
         self.present(item.application, fields, note, changed=changed, colors=c)
 
 
-class ActivityPage(QFrame):
+class ActivityPage(TracePanel):
     clear_failed = Signal()
 
     def __init__(self, boot, parent=None, *, data_path=None):
@@ -492,7 +499,7 @@ class ActivityPage(QFrame):
         bar = QHBoxLayout()
         self.filters = bar
         bar.setSpacing(6)
-        self.scope = QComboBox()
+        self.scope = TraceChoice()
         self.scope.setAccessibleName('Adapter and VPN filter')
         self.scope.setToolTip('Filter this network namespace by local route estimate, explicit binding or local address. '
                               'VPN routes requires a kernel route estimate. The dashboard option follows the selected adapter.')
@@ -511,10 +518,10 @@ class ActivityPage(QFrame):
         self.search.setClearButtonEnabled(True)
         self.search.setMinimumWidth(85)
         bar.addWidget(self.search, 1)
-        self.protocol = QComboBox()
+        self.protocol = TraceChoice()
         self.protocol.setAccessibleName('Protocol')
         self.protocol.addItems(['All protocols', 'TCP', 'UDP'])
-        self.family = QComboBox()
+        self.family = TraceChoice()
         self.family.setAccessibleName('Address family')
         self.family.addItems(['Any IP', 'IPv4', 'IPv6'])
         self.hide_loopback = QCheckBox('Hide loopback')
@@ -625,7 +632,7 @@ class ActivityPage(QFrame):
 
     def _pause_icon(self):
         if self.model.trace and self.model.colors:
-            self.pause.setIcon(icon('play' if self.controller.paused else 'pause', self.model.colors.muted, 14))
+            self.pause.setIcon(icon('play' if self.controller.paused else 'pause', self.model.colors.muted, 14, axi=bool(self.model.colors.ink)))
         else:
             self.pause.setIcon(QIcon())
 

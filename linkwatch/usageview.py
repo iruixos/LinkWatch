@@ -7,12 +7,13 @@ from html import escape
 
 from PySide6.QtCore import QAbstractItemModel, QModelIndex, Qt, QTimer, Signal
 from PySide6.QtGui import QColor
-from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QHeaderView, QHBoxLayout,
+from PySide6.QtWidgets import (QAbstractItemView, QHeaderView, QHBoxLayout,
     QLabel, QPushButton, QSizePolicy, QStyle, QStyledItemDelegate, QTableWidget,
     QTableWidgetItem, QTreeView, QVBoxLayout, QWidget)
 
 from .activitystore import Query, RETENTION
 from .core import byte_rates
+from .traceaxi import TraceChoice
 from .usage import DAY, midnight, period_dates
 
 ROLE = Qt.ItemDataRole
@@ -360,7 +361,7 @@ class UsageView(QWidget):
         layout.setSpacing(5)
         bar = QHBoxLayout()
         bar.setSpacing(6)
-        self.period = QComboBox()
+        self.period = TraceChoice()
         self.period.setAccessibleName('Usage period')
         for name, key in (('Today', 'day'), ('This week', 'week'), ('This month', 'month')):
             self.period.addItem(name, key)

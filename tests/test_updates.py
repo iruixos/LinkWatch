@@ -152,7 +152,8 @@ class ReleaseTests(unittest.TestCase):
             self.assertTrue(self.release()[0].url.endswith('/latest/download/' + self.target['name']))
 
     def test_prerelease_order_and_channel(self):
-        versions = ['1.0.0', '1.0.1alpha2', '1.0.1-alpha.10', '1.0.1beta1', '1.0.1-rc.2', '1.0.1', '1.0.10']
+        versions = ['1.0.0', '1.0.1alpha2', '1.0.1-alpha.10', '1.0.1beta1', '1.0.1-rc.2', '1.0.1', '1.0.10',
+                    '1.1.0-beta.9', '1.1.0-beta.10', '1.1.0-rc.1', '1.1.0']
         numbers = [releases.order(v, 1) for v in versions]
         self.assertEqual(numbers, sorted(set(numbers)))
         self.assertEqual(releases.channel_for(versions[1]), 'preview')

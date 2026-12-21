@@ -210,6 +210,36 @@ def _city():
     return QImage(str(Path(__file__).with_name('skyline.png')))
 
 
+def trace_skyline(painter, available, ground):
+    """Let the existing waterfront recede into the spare space after the title."""
+    h = available.height() - 1  # keep the header rule continuous
+    if h < 12 or available.width() < 86:
+        return
+    city = _city()
+    if city.isNull():
+        return
+    width = min(available.width(), h * 10)
+    dest = QRectF(available.right()+1-width, available.top(), width, h)
+    # Hold the central spire in view when a long device name or the pinned
+    # chart leaves room for only a slice of the skyline.
+    span = min(city.width(), width/h*370)
+    source = QRectF((city.width()-span)*.59, 278, span, 384)
+    painter.save()
+    painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+    painter.setOpacity(.52)
+    painter.drawImage(dest, city, source)
+    painter.setOpacity(1)
+    sky = QLinearGradient(dest.topLeft(), dest.bottomLeft())
+    for position, opacity in ((0, 255), (.45, 120), (.83, 0), (1, 46)):
+        sky.setColorAt(position, _ink(ground, opacity))
+    painter.fillRect(dest, sky)
+    mist = QLinearGradient(dest.topLeft(), dest.topRight())
+    for position, opacity in ((0, 255), (.23, 0), (.84, 0), (1, 255)):
+        mist.setColorAt(position, _ink(ground, opacity))
+    painter.fillRect(dest, mist)
+    painter.restore()
+
+
 def _skyline(p, w, h, reserved, colors):
     """Keep the skyline between the two white faces, clear of both lockups."""
     p.fillRect(0, 0, w, h, Qt.GlobalColor.white)

@@ -10,6 +10,9 @@ from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton,
                                QScrollArea, QSizePolicy, QVBoxLayout, QWidget)
 
+from . import traceaxi
+from .header_art import trace_skyline
+
 # The 24-unit vector artwork from the LinkWatch Trace mockup. No desktop
 # icon pack, web engine, icon font or external assets are required.
 _SHAPES = {
@@ -62,14 +65,16 @@ def tint(base, ink, weight=.13):
 
 
 @lru_cache(maxsize=256)
-def icon(name, ink, size=17, selected=''):
+def icon(name, ink, size=17, selected='', *, axi=False):
     result = QIcon()
     for color, mode in ((ink, QIcon.Mode.Normal), (selected, QIcon.Mode.Selected)):
         if not color:
             continue
+        shape = traceaxi.SHAPES[name] if axi else _SHAPES[name]
+        stroke = ('stroke-linecap="butt" stroke-linejoin="miter" stroke-width="3"' if axi else
+                  'stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75"')
         svg = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
-               f'stroke="{color}" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75">'
-               + _SHAPES[name].replace('currentColor', color) + '</svg>')
+               f'stroke="{color}" {stroke}>' + shape.replace('currentColor', color) + '</svg>')
         # Downsample from a 2x master, including on fractional-scale displays.
         pix = QPixmap(size*2, size*2)
         pix.fill(Qt.GlobalColor.transparent)
@@ -94,7 +99,14 @@ def mark(colors, lamp):
     <path d="M7.5 10H27.5V21H22V26H13V21H7.5ZM12 10V15M15.7 10V15M19.4 10V15M23 10V15"
         stroke="{colors.ink or colors.bg}" stroke-width="2.1" stroke-linejoin="round" fill="none"/>
     <circle cx="30.5" cy="30" r="4.6" fill="{lamp}" stroke="{colors.panel}" stroke-width="2.1"/></svg>"""
-    pix = QPixmap(64, 64)
+    if colors.ink:
+        # Keep the network jack upright inside Axi's diamond.
+        art = f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40">
+        <path d="M20 2L38 20 20 38 2 20Z" fill="{a}" stroke="{colors.ink}" stroke-width="2.5"/>
+        <path d="M12.5 15.5h15v8h-4v3h-7v-3h-4zM17.5 16v4m5-4v4"
+              fill="none" stroke="{colors.ink}" stroke-width="2.5"/>
+        <path d="M32 25l6 6-6 6-6-6z" fill="{lamp}" stroke="{colors.ink}" stroke-width="2.5"/></svg>"""
+    pix = QPixmap(80, 80) if colors.ink else QPixmap(64, 64)
     pix.fill(Qt.GlobalColor.transparent)
     painter = QPainter(pix)
     QSvgRenderer(art.encode()).render(painter)
@@ -116,6 +128,33 @@ def text(value='', name='', *, stretch=False):
     item.setObjectName(name)
     item.setText(value)
     return item
+
+
+class AdapterTitle(QLabel):
+    """Keep the full device name accessible while fitting a single header line."""
+    skyline = ''
+
+    def __init__(self):
+        super().__init__()
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.setStyleSheet('font-size: 15px; font-weight: 600;')
+
+    def setText(self, text):
+        super().setText(text)
+        self.setToolTip(f'<span>{escape(text)}</span>')
+        self.setAccessibleName(text)
+
+    def paintEvent(self, _event):
+        bounds = self.contentsRect()
+        display = self.fontMetrics().elidedText(self.text(), Qt.TextElideMode.ElideRight, bounds.width())
+        painter = QPainter(self)
+        if self.skyline:
+            gap = self.fontMetrics().horizontalAdvance(self.text()) + 12
+            trace_skyline(painter, bounds.adjusted(gap, 0, 0, 0), self.skyline)
+        painter.setPen(self.palette().color(self.foregroundRole()))
+        painter.drawText(bounds, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, display)
+        painter.end()
 
 
 class ElidingLabel(QLabel):
@@ -159,7 +198,7 @@ def paint_tools(widget, colors):
     for button in widget.findChildren(QPushButton):
         glyph = button.property('glyph')
         if glyph:
-            button.setIcon(icon(glyph, colors.muted, 17, colors.accent))
+            button.setIcon(icon(glyph, colors.muted, 17, colors.ink or colors.accent, axi=bool(colors.ink)))
 
 
 def status_color(label, ink=''):
@@ -168,16 +207,23 @@ def status_color(label, ink=''):
         label.setStyleSheet(style)
 
 
-def badge(label, value, ink, panel):
-    if label.text() != value or label.property('ink') != (ink + panel):
-        label.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
-        label.setText(value)
-        label.setProperty('ink', ink + panel)
-        label.setStyleSheet(f'color: {ink}; background: {tint(panel, ink, .09)}; '
+def badge(label, value, ink, colors):
+    if colors.ink:
+        value = value.upper()
+    key = ink + colors.panel + colors.ink
+    if label.text() == value and label.property('ink') == key:
+        return
+    label.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+    label.setText(value)
+    label.setProperty('ink', key)
+    if colors.ink:
+        label.setStyleSheet(traceaxi.chip(colors, ink))
+    else:
+        label.setStyleSheet(f'color: {ink}; background: {tint(colors.panel, ink, .09)}; '
                             'font-size: 12px; font-weight: 600; border-radius: 3px; padding: 3px 8px;')
 
 
-def spark(painter, bounds, values, ink):
+def spark(painter, bounds, values, ink, *, axi=False):
     """Never connect a gap to its neighbours or draw it as zero traffic."""
     if bounds.width() < 14:
         return
@@ -187,13 +233,13 @@ def spark(painter, bounds, values, ink):
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
     painter.setBrush(Qt.BrushStyle.NoBrush)
     if not any(v is not None for v in values):
-        painter.setPen(QPen(QColor(ink), 1, Qt.PenStyle.DashLine))
+        painter.setPen(QPen(QColor(ink), 2 if axi else 1, Qt.PenStyle.SolidLine if axi else Qt.PenStyle.DashLine))
         painter.drawLine(QPointF(bounds.left(), bounds.center().y()), QPointF(bounds.right(), bounds.center().y()))
     else:
         step = bounds.width() / max(1, len(values)-1)
         fill = QColor(ink)
         fill.setAlpha(25)
-        painter.setPen(QPen(QColor(ink), 1.45))
+        painter.setPen(QPen(QColor(ink), 2.5 if axi else 1.45))
         path = None
         for i, v in enumerate([*values, None]):
             if v is not None:
@@ -208,14 +254,15 @@ def spark(painter, bounds, values, ink):
                 if path.elementCount() == 1:
                     painter.drawPoint(path.currentPosition())
                 painter.drawPath(path)
-                path.lineTo(path.currentPosition().x(), bounds.bottom())
-                path.lineTo(start, bounds.bottom())
-                painter.fillPath(path, fill)
+                if not axi:
+                    path.lineTo(path.currentPosition().x(), bounds.bottom())
+                    path.lineTo(start, bounds.bottom())
+                    painter.fillPath(path, fill)
                 path = None
     painter.restore()
 
 
-class Inspector(QFrame):
+class Inspector(traceaxi.TracePanel):
     """A bounded, keyboard-accessible detail pane shared by the live lists."""
     def __init__(self, title, table):
         super().__init__()
@@ -318,6 +365,8 @@ class Inspector(QFrame):
 
 def trace_style(p, squared=False):
     """Scope tighter spacing to the dashboard, leaving native dialogs unchanged."""
+    if p.ink:
+        return traceaxi.style(p)
     active = tint(p.panel, p.accent, .12)
     hover = tint(p.panel, p.fg, .055)
     rule = tint(p.panel, p.border, .61)

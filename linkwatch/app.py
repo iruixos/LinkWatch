@@ -22,12 +22,12 @@ from PySide6.QtGui import (QColor, QDesktopServices, QIcon, QPainter, QPalette, 
                            QPixmap, QPainterPath, QLinearGradient, QBrush, QKeySequence)
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
-    QGridLayout, QLabel, QPushButton, QComboBox, QLineEdit, QDialog,
+    QGridLayout, QLabel, QPushButton, QLineEdit, QDialog,
     QFrame, QTableWidget, QTableWidgetItem,
     QHeaderView, QAbstractItemView, QPlainTextEdit, QSystemTrayIcon, QMenu,
     QMessageBox, QFileDialog, QScrollArea, QSizePolicy, QTabWidget)
 
-from .appearance import AXI_INK, AXI_PANEL, AXI_OFFSET, appearance, stylesheet
+from .appearance import AXI_CONTROL, AXI_INK, AXI_PANEL, AXI_OFFSET, AXI_RULE, appearance, stylesheet
 from .activityview import ActivityPage
 from .adapterview import AdaptersPage, GeneralPage
 from .networkinfo import LinkInfo
@@ -38,7 +38,8 @@ from .monitor import DeviceWatch
 from .traffic import TrafficClassifier
 from .trafficgraph import TrafficGraph
 from .trace import TraceDashboard
-from .tracewidgets import trace_style
+from .tracewidgets import AdapterTitle, trace_style
+from .traceaxi import TraceChoice, TracePanel, TraceTabBar
 from .brandcredit import BrandCredit, VersionButton
 from .brandheader import BrandHeader
 from .header_art import brand_icon
@@ -113,28 +114,6 @@ def label(text: str = '', role: str = '') -> QLabel:
     return item
 
 
-class AdapterTitle(QLabel):
-    """Keep the full device name accessible while fitting a single header line."""
-    def __init__(self):
-        super().__init__()
-        self.setTextFormat(Qt.TextFormat.PlainText)
-        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        self.setStyleSheet('font-size: 15px; font-weight: 600;')
-
-    def setText(self, text):
-        super().setText(text)
-        self.setToolTip(f'<span>{escape(text)}</span>')
-        self.setAccessibleName(text)
-
-    def paintEvent(self, _event):
-        bounds = self.contentsRect()
-        display = self.fontMetrics().elidedText(self.text(), Qt.TextElideMode.ElideRight, bounds.width())
-        painter = QPainter(self)
-        painter.setPen(self.palette().color(self.foregroundRole()))
-        painter.drawText(bounds, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, display)
-        painter.end()
-
-
 class DashboardPage(QWidget):
     def heightForWidth(self, width):
         # QScrollArea otherwise scrolls to accommodate the table's preferred
@@ -143,12 +122,16 @@ class DashboardPage(QWidget):
 
 
 class DashboardTabs(QTabWidget):
+    def __init__(self):
+        super().__init__()
+        self.setTabBar(TraceTabBar())
+
     def paintEvent(self, event):
         super().paintEvent(event)
         if self.objectName() == 'traceTabs':
             painter = QPainter(self)
-            painter.fillRect(0, 0, self.width(), self.tabBar().height()-1,
-                             self.palette().color(QPalette.ColorRole.Window))
+            role = QPalette.ColorRole.Base if self.tabBar().axi else QPalette.ColorRole.Window
+            painter.fillRect(0, 0, self.width(), self.tabBar().height()-1, self.palette().color(role))
             painter.end()
 
     def heightForWidth(self, width):
@@ -352,6 +335,8 @@ class JournalReader(QObject):
 
 class OutageChart(QWidget):
     """Rolling equal-width hourly/daily buckets of recorded link-down events."""
+    outlined = False
+
     def __init__(self):
         super().__init__()
         self.setMinimumHeight(88)
@@ -373,7 +358,7 @@ class OutageChart(QWidget):
 
     def paintEvent(self, event):
         p=QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, not self.outlined)
         w,h=self.width(),self.height()
         font = self.font()
         font.setPointSize(9)
@@ -381,10 +366,15 @@ class OutageChart(QWidget):
         p.setPen(QColor(self.colors.muted))
         p.drawText(QRectF(4,0,w-8,17),Qt.AlignmentFlag.AlignLeft,'Recorded link losses · '+('hourly' if self.days==1 else 'daily')+' buckets')
         if self.counts:
+            if self.outlined:
+                p.fillRect(0, 18, w, h-37, QColor(self.colors.ink))
+                p.fillRect(AXI_CONTROL, 18+AXI_CONTROL, w-2*AXI_CONTROL, h-37-2*AXI_CONTROL, QColor(self.colors.bg))
             peak=max(1,max(self.counts)); step=(w-24)/len(self.counts)
             for i,value in enumerate(self.counts):
-                x=12+i*step; barh=(h-58)*value/peak
-                p.fillRect(QRectF(x+2,h-22-max(1,barh),max(1,step-4),max(1,barh)),QColor(self.colors.accent if value else self.colors.border))
+                x = 12+i*step
+                barh = max(AXI_RULE if self.outlined else 1, (h-58)*value/peak)
+                p.fillRect(QRectF(x+2, h-22-barh, max(1, step-4), barh),
+                           QColor(self.colors.accent if value else self.colors.border))
                 if value:
                     p.setPen(QColor(self.colors.fg)); p.drawText(QRectF(x,h-38-barh,step,16),Qt.AlignmentFlag.AlignHCenter,str(value))
             p.setPen(QColor(self.colors.muted)); p.drawText(QRectF(12,h-18,w-24,16),Qt.AlignmentFlag.AlignLeft,f'{self.days*24}h ago')
@@ -492,7 +482,7 @@ class MainWindow(QMainWindow):
         toolbar.setSpacing(12)
         self.adapter_caption = label('MONITORED ADAPTER', 'section')
         toolbar.addWidget(self.adapter_caption)
-        self.focus_choice = QComboBox()
+        self.focus_choice = TraceChoice()
         self.focus_choice.setAccessibleName('Dashboard adapter')
         self.focus_choice.setToolTip('Switch the dashboard while all checked adapters continue monitoring.')
         self.focus_choice.setMinimumContentsLength(8)
@@ -597,11 +587,11 @@ class MainWindow(QMainWindow):
         self.all_events.toggled.connect(self.invalidate_history)
         bar.addWidget(self.all_events)
         bar.addStretch()
-        self.scope = QComboBox()
+        self.scope = TraceChoice()
         self.scope.addItems(['This boot', 'All boots'])
-        self.severity = QComboBox()
+        self.severity = TraceChoice()
         self.severity.addItems(['All severities', 'Critical', 'Warning', 'Info'])
-        self.source = QComboBox()
+        self.source = TraceChoice()
         self.source.addItems(['All sources', 'Kernel', 'Sampled', 'Monitor', 'Hardware', 'LLDP', 'VPN'])
         self.search = QLineEdit()
         self.search.setPlaceholderText('Search events…')
@@ -698,14 +688,15 @@ class MainWindow(QMainWindow):
         self.search.textChanged.connect(self.invalidate_history)
 
     def build_outages(self):
-        panel = QWidget()
+        panel = TracePanel()
+        panel.setObjectName('tracePage')
         layout = QVBoxLayout(panel)
         layout.setContentsMargins(10,8,10,8)
         row = QHBoxLayout()
         self.outage_title = label('KERNEL OUTAGES  ·  RELATED OBSERVATIONS', 'section')
         row.addWidget(self.outage_title)
         row.addStretch()
-        self.outage_scope = QComboBox()
+        self.outage_scope = TraceChoice()
         self.outage_scope.addItems(['24 hours', '7 days', 'This boot', 'All retained'])
         self.outage_scope.currentIndexChanged.connect(self.invalidate_outages)
         row.addWidget(self.outage_scope)
@@ -741,7 +732,8 @@ class MainWindow(QMainWindow):
         return panel
 
     def build_hardware(self):
-        panel = QWidget()
+        panel = TracePanel()
+        panel.setObjectName('tracePage')
         layout = QVBoxLayout(panel)
         layout.setContentsMargins(10,8,10,8)
         bar = QHBoxLayout()
@@ -1017,10 +1009,12 @@ class MainWindow(QMainWindow):
             (role.Link, colors.accent), (role.PlaceholderText, colors.muted),
         ):
             native.setColor(key, QColor(value))
+        trace = self.ui_style == 'Trace'
+        self.trace.prepare_style(trace, theme)
         app.setPalette(native)
         css = stylesheet(theme, colors)
-        if self.ui_style == 'Trace':
-            css += trace_style(colors, theme in ('Retro Terminal', 'The Developer'))
+        if trace:
+            css += trace_style(colors, theme == 'Retro Terminal')
         app.setStyleSheet(css)
         for card in self.findChildren(DashboardCard):
             card.developer = theme == 'The Developer'
@@ -1035,7 +1029,7 @@ class MainWindow(QMainWindow):
         self.outage_chart.colors = self.colors
         self.outage_chart.update()
         self.activity.set_appearance(self.colors)
-        self.trace.apply(self.ui_style == 'Trace')
+        self.trace.apply(trace)
         self.restore_display()
         # Severity colours are stored in table items. Reapply them at the next
         # visible history refresh, even if there are no new events.
@@ -1059,6 +1053,7 @@ class MainWindow(QMainWindow):
                 button.setProperty('reduceMotion', reduce)
             self.brand_credit.update_lid()
             self.version_label.update_motion()
+        self.trace.update_motion()
 
     def drain_counters(self):
         for watch in self.watches.values():

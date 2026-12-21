@@ -14,7 +14,7 @@ PROGRAM_FILES = ('__init__.py', '__main__.py', 'core.py', 'startup.py', 'updates
                  'activity.py', 'socketdiag.py', 'activitycontroller.py', 'activityview.py',
                  'monitor.py', 'adapterview.py', 'networkinfo.py', 'tunnels.py', 'routes.py', 'usage.py', 'activitystore.py', 'usageview.py',
                  'brandheader.py', 'header_art.py', 'appearance.py', 'preferences.py', 'preference_widgets.py',
-                 'trace.py', 'tracegraph.py', 'tracewidgets.py', 'tracepages.py',
+                 'trace.py', 'traceaxi.py', 'tracegraph.py', 'tracewidgets.py', 'tracepages.py',
                  'traffic.py', 'trafficgraph.py', 'discovery.py', 'hardware.py', 'neighbors.py', 'icon.svg',
                  'brand-cube.svg', 'brand-wordmark.svg', 'network-hardware.svg', 'skyline.png')
 SUPPORT_FILES = ('README.md', 'CHANGELOG.md', 'RELEASE_NOTES.md', 'TESTING.md', 'LICENSE',

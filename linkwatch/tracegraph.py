@@ -7,10 +7,11 @@ import time
 
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPolygonF
-from PySide6.QtWidgets import (QComboBox, QFrame, QHBoxLayout, QMessageBox, QSizePolicy,
-                               QTabBar, QToolTip, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QHBoxLayout, QMessageBox, QSizePolicy,
+                               QToolTip, QVBoxLayout, QWidget)
 
-from .appearance import appearance
+from .appearance import AXI_CONTROL, AXI_RULE, appearance
+from .traceaxi import TraceChoice, TracePanel, TraceTabBar
 from .core import duration
 from .traffic import HELPER_SETUP_STATUSES
 from .trafficgraph import _helper_instructions, _readout, format_rate
@@ -71,6 +72,7 @@ class TracePlot(QWidget):
 
     def __init__(self):
         super().__init__()
+        self.setObjectName('tracePlot')
         self.setAccessibleName('Traffic history. Receive above zero, send below zero.')
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setMouseTracking(True)
@@ -162,8 +164,12 @@ class TracePlot(QWidget):
 
     def paintEvent(self, _):
         c, frame = self.colors, self.frame
+        outlined = bool(c.ink)
         painter = QPainter(self)
-        painter.setFont(mono(11))
+        axis = mono(11)
+        if outlined:
+            axis.setBold(True)
+        painter.setFont(axis)
         span = self.count * frame.interval
         since = frame.end - span
         indices = [i for i, stamp in enumerate(frame.times) if since < stamp <= frame.end]
@@ -182,16 +188,29 @@ class TracePlot(QWidget):
             return rect.right() - rect.width() * (frame.end-stamp) / span
 
         self.times = [(x_at(frame.times[i]) - step*.5, i) for i in indices]
-        grid = QColor(tint(c.bg, c.border, .78))
+        grid = QColor(tint(c.bg, c.border, .47 if outlined else .78))
+        faint = QColor(c.control if outlined else c.muted)
+        grid_pen = QPen(grid, AXI_RULE if outlined else 1)
+        baseline = QPen(QColor(c.border), AXI_RULE) if outlined else QPen(faint)
+        if outlined:
+            # The chart is inset in a raised panel, with an opaque neutral
+            # band underneath each recorded outage. Leave live samples visible.
+            painter.fillRect(rect.adjusted(-AXI_CONTROL, -AXI_CONTROL, AXI_CONTROL, AXI_CONTROL), QColor(c.ink))
+            painter.fillRect(rect, QColor(c.bg))
+            for loss in frame.losses:
+                if loss.start >= since:
+                    x = x_at(loss.start)
+                    end = min(rect.right(), max(x+5, x_at(loss.end or loss.start)))
+                    painter.fillRect(QRectF(x, rect.top(), end-x, rect.height()), QColor(c.card))
         column_count = 6 if rect.width() > 640 else 4 if rect.width() > 360 else 2
         for j in range(column_count+1):
             x = rect.left()+rect.width()*j/column_count
-            painter.setPen(grid)
+            painter.setPen(grid_pen)
             painter.drawLine(QPointF(x, rect.top()), QPointF(x, rect.bottom()))
             stamp = since + span*j/column_count
             shown = 'Now' if j == column_count and not self.paused else clock(stamp)
             w = fm.horizontalAdvance(shown)
-            painter.setPen(QColor(c.muted))
+            painter.setPen(faint)
             painter.drawText(QPointF(max(left, min(x-w/2, rect.right()-w)), self.height()-5), shown)
         ticks = [upper, 0, -lower]
         if zero-rect.top() >= 46:
@@ -201,9 +220,9 @@ class TracePlot(QWidget):
         for v in ticks:
             y = zero-v*yscale
             printer = _axis(abs(v))
-            painter.setPen(grid if v else QColor(c.muted))
+            painter.setPen(grid_pen if v else baseline)
             painter.drawLine(QPointF(rect.left(), y), QPointF(rect.right(), y))
-            painter.setPen(QColor(c.muted))
+            painter.setPen(faint)
             painter.drawText(QPointF(rect.left()-9-fm.horizontalAdvance(printer), y+4), printer)
         painter.drawText(QPointF(0, self.height()-5), unit)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -214,7 +233,8 @@ class TracePlot(QWidget):
             for side in (0, 1):
                 overlay = len(self.groups) > 1
                 ink = QColor(inks[g if overlay else side])
-                ink.setAlphaF(.96 if side else .90)
+                if not outlined:
+                    ink.setAlphaF(.96 if side else .90)
                 path = QPainterPath()
                 last = None
                 for x, i in self.times:
@@ -234,14 +254,21 @@ class TracePlot(QWidget):
                     elif pair[side] > 0:
                         height = max(.7, abs(y-zero)-1.3)
                         width = max(1.1, step*.64)
-                        painter.setPen(Qt.PenStyle.NoPen)
-                        painter.setBrush(ink)
-                        painter.drawRoundedRect(QRectF(x-width/2, zero+1 if side else zero-1-height,
-                                                       width, height), .75, .75)
+                        bar = QRectF(x-width/2, zero+1 if side else zero-1-height, width, height)
+                        if outlined:
+                            # Outline columns only where an edge fits without
+                            # swallowing a small reading or changing its length.
+                            if width >= 6 and height >= 5:
+                                painter.fillRect(bar.adjusted(-1, -1, 1, 1), QColor(c.ink))
+                            painter.fillRect(bar, ink)
+                        else:
+                            painter.setPen(Qt.PenStyle.NoPen)
+                            painter.setBrush(ink)
+                            painter.drawRoundedRect(bar, .75, .75)
                 if overlay:
                     painter.setBrush(Qt.BrushStyle.NoBrush)
-                    painter.setPen(QPen(ink, 1.8 if g else 2.3,
-                                       Qt.PenStyle.DashLine if side else Qt.PenStyle.SolidLine))
+                    painter.setPen(QPen(ink, (2 if g else 3) if outlined else (1.8 if g else 2.3),
+                                       Qt.PenStyle.DashLine if side and not outlined else Qt.PenStyle.SolidLine))
                     painter.drawPath(path)
         painter.restore()
         self.markers = []
@@ -253,6 +280,16 @@ class TracePlot(QWidget):
             # An unpaired loss is a point in time, not proof of ongoing downtime.
             end = min(rect.right(), max(x+5, x_at(loss.end or loss.start)))
             self.markers.append((x, end, loss))
+            if outlined:
+                painter.setPen(QPen(QColor(c.bad), AXI_RULE))
+                painter.drawLine(QPointF(x, rect.top()), QPointF(x, rect.bottom()))
+                if label_until < x < rect.right()-84 and rect.height() > 100:
+                    label = QRectF(x, rect.top(), 78, 19)
+                    painter.fillRect(label, QColor(c.bad))
+                    painter.setPen(QColor(c.ink))
+                    painter.drawText(label, Qt.AlignmentFlag.AlignCenter, 'LINK LOST')
+                    label_until = x + 83
+                continue
             fill = QColor(c.bad)
             fill.setAlpha(34)
             painter.fillRect(QRectF(x, rect.top(), end-x, rect.height()), fill)
@@ -274,7 +311,7 @@ class TracePlot(QWidget):
             painter.setPen(QColor(c.muted))
             painter.drawText(rect.adjusted(10, 0, -10, 0), flags, message)
         if self.cursor_x is not None:
-            painter.setPen(QPen(QColor(c.fg), 1, Qt.PenStyle.DotLine))
+            painter.setPen(QPen(QColor(c.fg), AXI_RULE) if outlined else QPen(QColor(c.fg), 1, Qt.PenStyle.DotLine))
             painter.drawLine(QPointF(self.cursor_x, rect.top()), QPointF(self.cursor_x, rect.bottom()))
         if self.hasFocus():
             painter.setBrush(Qt.BrushStyle.NoBrush)
@@ -283,7 +320,7 @@ class TracePlot(QWidget):
         painter.end()
 
 
-class TraceTraffic(QFrame):
+class TraceTraffic(TracePanel):
     """One chart shared by General, the pinned view and compact monitor."""
     def __init__(self):
         super().__init__()
@@ -307,7 +344,7 @@ class TraceTraffic(QFrame):
         self.rates.setTextFormat(Qt.TextFormat.RichText)
         self.rates.setMinimumHeight(30)
         self.header.addWidget(self.rates, 1)
-        self.scopes = QTabBar()
+        self.scopes = TraceTabBar()
         self.scopes.setObjectName('traceScope')
         self.scopes.setAccessibleName('Traffic scope')
         self.scopes.setDrawBase(False)
@@ -319,7 +356,7 @@ class TraceTraffic(QFrame):
         self.legend.setTextFormat(Qt.TextFormat.RichText)
         self.legend.setToolTip('Solid lines show receive rates. Dashed lines show send rates.')
         self.header.addWidget(self.legend)
-        self.period = QComboBox()
+        self.period = TraceChoice()
         self.period.setAccessibleName('Traffic time window')
         self._set_period(2)
         self.header.addWidget(self.period)
@@ -347,6 +384,16 @@ class TraceTraffic(QFrame):
 
     def set_appearance(self, colors):
         self.plot.colors = colors
+        self.scopes.axi = colors if colors.ink else None
+        self.scopes.update()
+        self.legend.setToolTip('Receive above zero, send below. Each scope has its own line colour.'
+                               if colors.ink else 'Solid lines show receive rates. Dashed lines show send rates.')
+        if colors.ink:
+            self.layout().setContentsMargins(10, 4, 10, 6)
+            self.layout().setSpacing(3)
+        else:
+            self.layout().setContentsMargins(14, 9, 14, 10)
+            self.layout().setSpacing(6)
         self._refresh()
 
     def set_mode(self, mode, compact=False):
@@ -383,17 +430,19 @@ class TraceTraffic(QFrame):
         plot.paused = paused
         plot.count = 90 if self.compact else self.period.currentData()
         plot.groups = (0,) if self.compact else (0,1,2) if self.overlay else (self.scopes.currentIndex(),)
-        self.title.setText('Ⅱ  PAUSED' if paused else '▪  LIVE TRAFFIC')
+        self.title.setText('Ⅱ  PAUSED' if paused else '◆  LIVE TRAFFIC' if c.ink else '▪  LIVE TRAFFIC')
         self.title.setToolTip('Only this chart is frozen. All monitors are still running.' if paused
                               else 'Receive above zero, send below. Use the arrow keys to explore samples.')
         tip = 'Resume chart' if paused else 'Freeze chart · monitoring continues'
         self.pause.setToolTip(tip)
         self.pause.setAccessibleName(tip)
-        self.pause.setIcon(icon('play' if paused else 'pause', c.accent if paused else c.muted))
+        self.pause.setIcon(icon('play' if paused else 'pause', (c.ink or c.accent) if paused else c.muted,
+                                axi=bool(c.ink)))
         self.setup.setVisible(not self.compact and frame.status in HELPER_SETUP_STATUSES)
         self.setup.setToolTip(frame.status + ' Open helper setup.')
-        self.setup.setIcon(icon('info', c.warn))
-        self.legend.setText('&nbsp;&nbsp; '.join(f'<span style="color:{ink}">● {name}</span>'
+        self.setup.setIcon(icon('info', c.warn, axi=bool(c.ink)))
+        key = '◆' if c.ink else '●'
+        self.legend.setText('&nbsp;&nbsp; '.join(f'<span style="color:{ink}">{key} {name}</span>'
                                                    for name, ink in zip(('All', 'Local', 'Internet'), plot.series())))
         sample = frame.samples[-1] if frame.samples else (None, None, None)
         for i, scope in enumerate(SCOPES):
@@ -411,6 +460,7 @@ class TraceTraffic(QFrame):
         width = self.rates.width()
         show_names = width >= 404 or self.compact and width >= 362
         size = 19 if self.compact or width >= 430 else 16 if width >= 280 else 13
+        emphasis = 'font-weight:800;' if c.ink else ''
         parts = []
         for i, (name, arrow, ink) in enumerate((('Receive', '↙', c.rx or c.accent), ('Send', '↗', c.tx))):
             value = pair[i] if pair else None
@@ -418,7 +468,7 @@ class TraceTraffic(QFrame):
             number, _, unit = rate.partition(' ')
             parts.append(f'<span style="font-size:{size}px; color:{ink}">{arrow}</span> '
                          f'<span style="font-size:12px; color:{c.muted}">{name if show_names else ""}</span> '
-                         f'<span style="font-family:monospace; font-size:{size}px; color:{ink}">{number}</span>'
+                         f'<span style="{emphasis}font-family:monospace; font-size:{size}px; color:{ink}">{number}</span>'
                          f'<span style="font-size:11px; color:{c.muted}"> {unit}</span>')
         self.rates.setText((' &nbsp; &nbsp; ' if width >= 280 else ' &nbsp; ').join(parts))
 

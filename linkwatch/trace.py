@@ -4,18 +4,20 @@ from __future__ import annotations
 from html import escape
 import time
 
-from PySide6.QtCore import QObject, QPointF, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QIcon, QKeySequence, QPainter, QPen, QShortcut
-from PySide6.QtWidgets import (QAbstractButton, QAbstractItemView, QApplication, QComboBox, QDialog,
+from PySide6.QtCore import QObject, QPointF, QRect, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QIcon, QKeySequence, QPainter, QPen, QShortcut
+from PySide6.QtWidgets import (QAbstractButton, QAbstractItemView, QApplication, QBoxLayout, QDialog,
     QDialogButtonBox, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QMenu, QMessageBox,
-    QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy, QTableWidget, QTableWidgetItem,
-    QVBoxLayout, QWidget)
+    QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy, QTableView, QTableWidget, QTableWidgetItem,
+    QTreeView, QVBoxLayout, QWidget)
 
-from .appearance import appearance
+from . import traceaxi
+from .appearance import (AXI_CONTROL_OFFSET, AXI_HOVER_OFFSET, AXI_OFFSET,
+                         AXI_PANEL, AXI_RULE, appearance)
 from .core import LABELS, duration, local_time, sampled_uptime
 from .tracegraph import TraceTraffic, clock
 from .tracepages import AdapterDetails, Facts, HardwareCards, OutageSummary
-from .tracewidgets import Inspector, badge, icon, mark, mono, paint_tools, spark, text, tint, tool
+from .tracewidgets import AdapterTitle, Inspector, badge, icon, mark, mono, paint_tools, spark, text, tint, tool
 from .trafficgraph import _readout
 
 PAGES = ('General', 'Events', 'Outages && stability', 'Hardware diagnostics', 'Network activity', 'Adapters && VPN')
@@ -81,6 +83,10 @@ class AdapterCard(QAbstractButton):
             return
         c = self.colors
         p = QPainter(self)
+        if c.ink:
+            self._paint_outlined(p, c)
+            p.end()
+            return
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         active = self.isChecked()
         tiny = self.height() < 44
@@ -89,8 +95,7 @@ class AdapterCard(QAbstractButton):
         p.setPen(QPen(QColor(border), 2 if self.hasFocus() else 1))
         p.setBrush(QColor(bg))
         w, h = self.width(), self.height()
-        corner = 0 if c.ink else 4
-        p.drawRoundedRect(QRectF(.5, .5, w-1, h-1), corner, corner)
+        p.drawRoundedRect(QRectF(.5, .5, w-1, h-1), 4, 4)
         if active and not tiny:
             p.fillRect(QRectF(1.5, 1.5, 3, h-3), QColor(c.accent))
         p.setPen(Qt.PenStyle.NoPen)
@@ -133,6 +138,78 @@ class AdapterCard(QAbstractButton):
                 p.drawText(end, int(h/2)-19+i*19, 65, 19,
                            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, f'{sign} {value}')
         p.end()
+
+    def _paint_outlined(self, p, c):
+        active = self.isChecked()
+        tiny = self.height() < 44
+        hover = self.underMouse() and not self.isDown()
+        lift = 3 if hover and not self.window().trace.reduce_motion else 0
+        if tiny:
+            r = self.rect().adjusted(0, 0, -AXI_CONTROL_OFFSET, -AXI_CONTROL_OFFSET)
+            inner = traceaxi.block(p, r, c.selected if active else c.card if hover else c.panel, c.ink,
+                                   offset=AXI_CONTROL_OFFSET if active or lift else 0)
+            if self.hasFocus():
+                p.setPen(QColor(c.fg))
+                p.drawRect(r.adjusted(0, 0, -1, -1))
+            x, y = inner.left()+10, inner.center().y()
+            p.save()
+            p.translate(x, y)
+            p.rotate(45)
+            traceaxi.block(p, QRect(-5, -5, 10, 10), self.ink, c.ink, AXI_RULE)
+            p.restore()
+            p.setFont(mono(11))
+            p.setPen(QColor(c.ink if active else c.fg))
+            area = inner.adjusted(21, 0, -3, 0)
+            p.drawText(area, Qt.AlignmentFlag.AlignVCenter,
+                       p.fontMetrics().elidedText(self.name, Qt.TextElideMode.ElideRight, area.width()))
+            return
+
+        # The card and its hit target stay put in the rail. Only its painted
+        # face lifts. A selected glyph identifies focus independently of status.
+        r = self.rect().adjusted(3, 3, -AXI_OFFSET-1, -AXI_OFFSET-1).translated(-lift, -lift)
+        inner = traceaxi.block(p, r, c.card if hover else c.panel, c.ink, AXI_PANEL,
+                               AXI_HOVER_OFFSET if lift else AXI_OFFSET)
+        if self.hasFocus():
+            p.setPen(QPen(QColor(c.accent), AXI_RULE))
+            p.drawRect(inner.adjusted(1, 1, -1, -1))
+        cx = inner.left() + (10 if inner.width() >= 230 else 5)
+        cy = inner.y() + inner.height()//2
+        size = 36 if inner.height() >= 49 else 30
+        glyph = QRect(cx, cy-size//2, size, size)
+        traceaxi.block(p, glyph, c.selected if active else c.bg, c.ink)
+        inset = (size-20)//2
+        icon(self.glyph, c.ink if active else c.muted, 20, axi=True).paint(
+            p, glyph.adjusted(inset, inset, -inset, -inset))
+
+        left = glyph.right() + 9
+        room = inner.right()-left-5
+        label = self.font()
+        label.setPixelSize(14 if size > 30 else 13)
+        label.setWeight(QFont.Weight.ExtraBold)
+        p.setFont(label)
+        p.setPen(QColor(c.fg))
+        name = p.fontMetrics().elidedText(self.name, Qt.TextElideMode.ElideRight, room)
+        width = p.fontMetrics().horizontalAdvance(name)
+        p.drawText(left, cy-20, room, 20, Qt.AlignmentFlag.AlignVCenter, name)
+        label.setPixelSize(10)
+        p.setFont(label)
+        status = p.fontMetrics().elidedText(self.state.upper(), Qt.TextElideMode.ElideRight, room-14)
+        chip = QRect(left, cy, p.fontMetrics().horizontalAdvance(status)+14, 20)
+        traceaxi.block(p, chip, self.ink if self.ink != c.muted else c.card, c.ink)
+        p.setPen(QColor(c.ink if self.ink != c.muted else c.muted))
+        p.drawText(chip, Qt.AlignmentFlag.AlignCenter, status)
+        start = left + max(chip.width(), width) + 9
+        right = inner.right()-9
+        if right-start >= 91:
+            p.setFont(mono(12))
+            right -= 63
+            for i, (glyph, ink) in enumerate((('rx', c.accent), ('tx', c.tx))):
+                y = cy-19+i*19
+                icon(glyph, ink, 14, axi=True).paint(p, right+4, y+2, 14, 14)
+                p.setPen(QColor(ink))
+                p.drawText(right+19, y, 44, 18, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+                           _rate_number(self.rates[i] if self.rates else None))
+        spark(p, QRectF(start, cy-12, right-start, 24), self.series, c.accent if active else c.control, axi=True)
 
 
 class AdapterRail(QWidget):
@@ -209,7 +286,7 @@ class AdapterRail(QWidget):
             self.present()
 
 
-class RecentEvents(QFrame):
+class RecentEvents(traceaxi.TracePanel):
     open_event = Signal(object)
 
     def __init__(self):
@@ -278,7 +355,7 @@ class RecentEvents(QFrame):
             elif row['severity'] != 'info':
                 glyph, ink = 'alert', c.bad if row['severity'] == 'critical' else c.warn
             else:
-                glyph, ink = 'info', c.rx or c.accent
+                glyph, ink = 'info', c.meta or c.rx or c.accent
             name = LABELS.get(kind, kind)
             tip = f'<span>{escape(local_time(row["timestamp"]))} · {escape(row["source"])}<br>{escape(row["message"])}</span>'
             for j, value in enumerate((clock(row['timestamp']), name, row['message'].replace('\n', ' '), '')):
@@ -288,11 +365,11 @@ class RecentEvents(QFrame):
                     item.setFont(mono(12))
                     item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
                 if j == 1:
-                    item.setIcon(icon(glyph, ink, 16))
+                    item.setIcon(icon(glyph, ink, 16, axi=bool(c.ink)))
                 else:
                     item.setForeground(QColor(c.muted))
                 if j == 3:
-                    item.setIcon(icon('right', c.muted, 14))
+                    item.setIcon(icon('right', c.muted, 14, axi=bool(c.ink)))
                 self.table.setItem(i, j, item)
         self.table.setUpdatesEnabled(True)
 
@@ -304,7 +381,7 @@ class RecentEvents(QFrame):
         self.table.verticalHeader().setDefaultSectionSize(28 if self.dense else 35 if self.height() < 275 else 41)
 
 
-class LinkInspector(QFrame):
+class LinkInspector(traceaxi.TracePanel):
     """A compact view of General's transient fields. Clear both views together."""
     def __init__(self, window):
         super().__init__()
@@ -338,7 +415,7 @@ class LinkInspector(QFrame):
         self.scroll.setWidgetResizable(True)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.scroll.setMinimumHeight(80)
-        contents = QWidget()
+        contents = traceaxi.Readout()
         grid = QGridLayout(contents)
         grid.setContentsMargins(0, 0, 9, 0)
         grid.setHorizontalSpacing(8)
@@ -364,6 +441,13 @@ class LinkInspector(QFrame):
         self.copy.setEnabled(False)
         window.general.link_changed.connect(self.sync_fields)
 
+    def set_outlined(self, enabled):
+        contents = self.scroll.widget()
+        contents.line = self.w.colors.border if enabled else ''
+        contents.layout().setVerticalSpacing(AXI_RULE if enabled else 0)
+        contents.update()
+        self._fit_rows(self.height())
+
     def sync_fields(self):
         g = self.w.general
         self.copy.setEnabled(g.copy.isEnabled())
@@ -377,8 +461,8 @@ class LinkInspector(QFrame):
     def present(self, name, glyph, state, ink):
         w = self.w
         self.name.setText(name)
-        self.symbol.setPixmap(icon(glyph, w.colors.fg, 18).pixmap(QSize(18, 18), self.devicePixelRatioF()))
-        badge(self.state, state, ink, w.colors.panel)
+        self.symbol.setPixmap(icon(glyph, w.colors.fg, 18, axi=bool(w.colors.ink)).pixmap(QSize(18, 18), self.devicePixelRatioF()))
+        badge(self.state, state, ink, w.colors)
         s = w.current
         self.fields['Interface'].setText(s.interface)
         self.fields['Link speed'].setText(w.metrics['speed'][0].text() if s.interface not in w.tunnels else '—')
@@ -388,14 +472,25 @@ class LinkInspector(QFrame):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        height = event.size().height()
-        row_height = 21 if height >= 325 else 18
+        self._fit_rows(event.size().height())
+
+    def _fit_rows(self, height):
+        if self.scroll.widget().line:
+            # Prefer the last resolver row to a duplicate of the adapter
+            # name and status from the header on shorter dashboards.
+            count = len(self.fields)
+            identity = height >= 110 + count * (18+AXI_RULE)
+            space = height - (110 if identity else 80)
+            row_height = min(23, max(18, space//count-AXI_RULE))
+        else:
+            identity = height >= 294
+            row_height = 21 if height >= 325 else 18
         for value in self.fields.values():
             value.setMinimumHeight(row_height)
         for i in range(self.identity.count()):
             widget = self.identity.itemAt(i).widget()
             if widget:
-                widget.setVisible(height >= 294)
+                widget.setVisible(identity)
 
     def _write_report(self):
         w = self.w
@@ -431,7 +526,7 @@ class LinkInspector(QFrame):
             dialog.deleteLater()
 
 
-class Metrics(QFrame):
+class Metrics(traceaxi.TracePanel):
     def __init__(self, window):
         super().__init__()
         self.setObjectName('traceCard')
@@ -462,7 +557,39 @@ class Metrics(QFrame):
             self.items.append((caption, number, button))
         self.known = '—'
         self.known_note = 'Insufficient samples'
+        self.outlined = self.stacked = False
         self.reset()
+
+    def set_outlined(self, enabled):
+        if self.outlined == enabled:
+            return
+        self.outlined = enabled
+        layout = self.layout()
+        layout.setContentsMargins(*((8, 5, 8, 5) if enabled else (0, 8, 0, 8)))
+        layout.setSpacing(8 if enabled else 0)
+        for item in self.findChildren(QFrame, 'traceRule'):
+            item.setVisible(not enabled)
+        for _, _, button in self.items:
+            button.setObjectName('traceStat' if enabled else 'traceLink')
+
+    def fit(self, w, short):
+        self.setFixedHeight((56 if short else 74) if self.outlined else 45 if short else 52)
+        stacked = self.outlined and not short
+        if self.stacked == stacked:
+            return
+        self.stacked = stacked
+        for caption, number, button in self.items:
+            line = button.layout()
+            if self.stacked:
+                line.setDirection(QBoxLayout.Direction.BottomToTop)
+                line.setSpacing(0)
+                line.setStretch(0, 0)
+            else:
+                line.setDirection(QBoxLayout.Direction.LeftToRight)
+                line.setSpacing(5)
+                line.setStretch(0, 1)
+        if w.watches:
+            self.present(w)
 
     def reset(self):
         self.next_uptime = 0.
@@ -485,18 +612,21 @@ class Metrics(QFrame):
                       'Protocol', 'Interruptions', 'Downtime')
         data = [values['speed'], (tunnel.protocol, tunnel.evidence) if tunnel else (self.known, self.known_note),
                 values['outages'], values['downtime']]
-        small = self.width() < 1010
+        small = (w.width() if self.outlined else self.width()) < 1010
         for (caption, number, button), title, (value, note) in zip(self.items, titles, data):
-            if caption.text() != title:
-                caption.setText(title)
+            label = title.upper() if self.stacked else title
+            if caption.text() != label:
+                caption.setText(label)
             button.setToolTip(f'<span>{escape(f"{title} · {value} · {note}")}<br>'
                               f'{button.accessibleDescription()}</span>')
             button.setAccessibleName(f'{title} · {value}')
             number.setText(value)
             number.setAccessibleName(f'{title} · {value}')
-            gap = 8 if small else 17
+            gap = 8 if small else 12 if self.outlined else 17
             button.layout().setContentsMargins(gap, 0, gap, 0)
             px = 12 if small and len(value) > 8 else 14 if small else 16
+            if self.stacked:
+                px = 19 if small else 21
             ink = w.colors.warn if title == 'Negotiated' and w.low_speed else w.colors.fg
             if title == 'Interface':
                 ink = w.colors.state_ink(value)
@@ -530,12 +660,15 @@ class RateButton(QAbstractButton):
     def paintEvent(self, event):
         c = self.colors
         p = QPainter(self)
-        if self.hasFocus() or self.underMouse() or self.isChecked():
+        if c.ink:
+            traceaxi.block(p, self.rect(), c.card if self.isChecked() else c.bg,
+                           c.accent if self.hasFocus() or self.isChecked() else c.border if self.underMouse() else c.ink)
+        elif self.hasFocus() or self.underMouse() or self.isChecked():
             p.setPen(QPen(QColor(c.accent if self.hasFocus() else c.border)))
             p.setBrush(QColor(c.card))
             p.drawRoundedRect(self.rect().adjusted(0, 0, -1, -1), 3, 3)
         if self.width() >= 235:
-            spark(p, QRectF(7, 6, self.width()-207, 20), self.values, c.rx or c.accent)
+            spark(p, QRectF(7, 6, self.width()-207, 20), self.values, c.rx or c.accent, axi=bool(c.ink))
         p.setFont(mono())
         gigabit = self.rates and max(self.rates) >= 1000
         for i, (sign, ink) in enumerate((('↙', c.rx or c.accent), ('↗', c.tx))):
@@ -549,12 +682,14 @@ class RateButton(QAbstractButton):
         p.setPen(QColor(c.muted))
         p.drawText(self.width()-65, 0, 40, self.height(), Qt.AlignmentFlag.AlignVCenter,
                    'Gb/s' if gigabit else 'Mb/s')
-        icon('pin', c.accent if self.isChecked() else c.muted).paint(p, self.width()-22, 7, 16, 16)
+        icon('pin', c.accent if self.isChecked() else c.muted, axi=bool(c.ink)).paint(p, self.width()-22, 7, 16, 16)
         p.end()
 
 
 class TraceDashboard(QObject):
     """Switch presentation without replacing a sampler, tab, controller or updater."""
+    reduce_motion = False
+
     def __init__(self, window):
         super().__init__(window)
         self.w = w = window
@@ -573,6 +708,8 @@ class TraceDashboard(QObject):
         self.events.actions.addWidget(self.open_pair)
         w.event_content.addWidget(self.events)
         self._secondary_pages()
+        self._markers = {view: traceaxi.RowMarker(view) for view in w.tabs.findChildren(QAbstractItemView)
+                         if isinstance(view, (QTableView, QTreeView)) and view.itemDelegateForColumn(0) is None}
         self.reset()
 
     def _header(self):
@@ -599,12 +736,14 @@ class TraceDashboard(QObject):
             bar.insertWidget(bar.indexOf(w.prefs), item)
         self.more = tool('more', 'More options', self.menu)
         bar.addWidget(self.more)
-        self.header_widgets = (self.brand, self.divider, self.state, self.clock_icon, self.clock,
-                               self.mini_button, self.pin, self.more)
+        # Let show_page and fit own the pin and clock. Briefly showing both
+        # on theme changes can leave the scroll area measuring a wide header.
+        self.header_widgets = (self.brand, self.divider, self.state, self.mini_button, self.more)
 
     def _footer(self):
         w = self.w
         foot = w.footer.layout()
+        w.read_only.setObjectName('traceReadOnly')
         self.journal = QPushButton()
         self.journal.setObjectName('traceLink')
         self.journal.clicked.connect(self.journal_info)
@@ -648,6 +787,7 @@ class TraceDashboard(QObject):
         w.outer.insertWidget(w.outer.indexOf(w.tabs), self.notice)
 
         self.mini = QWidget()
+        self.mini.setObjectName('traceMini')
         self.mini.hide()
         w.outer.addWidget(self.mini, 1)
         panel = QVBoxLayout(self.mini)
@@ -656,12 +796,16 @@ class TraceDashboard(QObject):
         head = QHBoxLayout()
         self.mini_mark = QLabel()
         head.addWidget(self.mini_mark)
-        head.addWidget(text('LinkWatch', 'traceHeading'), 1)
+        self.mini_title = AdapterTitle()
+        self.mini_title.setObjectName('traceHeading')
+        self.mini_title.setStyleSheet('')
+        self.mini_title.setText('LinkWatch')
+        head.addWidget(self.mini_title, 1)
         self.back = tool('expand', 'Return to dashboard (Ctrl+M)', lambda: self.set_compact(False))
         head.addWidget(self.back)
         panel.addLayout(head)
         focus = QHBoxLayout()
-        self.mini_focus = QComboBox()
+        self.mini_focus = traceaxi.TraceChoice()
         self.mini_focus.setObjectName('traceFocus')
         self.mini_focus.setMaximumWidth(166)
         self.mini_focus.setAccessibleName('Compact monitor adapter')
@@ -777,9 +921,7 @@ class TraceDashboard(QObject):
         for button, shape in ((w.hardware_refresh, 'refresh'), (w.hardware_export, 'export'),
                               (w.outage_export, 'export'), (w.event_export, 'export'),
                               (self.copy_event, 'copy')):
-            button.setIcon(icon(shape, c.muted, 15) if enabled else QIcon())
-        for title in (w.hardware_title, w.outage_title, w.event_title):
-            title.setObjectName('traceTitle' if enabled else '')
+            button.setIcon(icon(shape, c.muted, 15, axi=bool(c.ink)) if enabled else QIcon())
         w.event_title.setText('Event history' if enabled else 'EVENT HISTORY')
         w.search.setMaximumWidth(16777215 if enabled else 210)
         w.event_bar.removeWidget(w.search)
@@ -891,24 +1033,51 @@ class TraceDashboard(QObject):
         else:
             self.journal_info()
 
-    def apply(self, enabled):
+    def prepare_style(self, enabled, theme):
+        """Set selectors before Qt resolves styles for these widgets and their children."""
         w = self.w
         c = w.colors
-        changed = self.enabled != enabled
         if self.compact and not enabled:
             self.set_compact(False)
-        self.enabled = enabled
-        w.banner.setVisible(not enabled)
-        w.legacy_summary.setVisible(not enabled)
-        w.general.legacy.setVisible(not enabled)
-        self.home.setVisible(enabled)
         w.header.setObjectName('traceHeader' if enabled else 'legacyHeader')
         w.footer.setObjectName('traceFooter' if enabled else 'legacyFooter')
         w.tabs.setObjectName('traceTabs' if enabled else '')
         w.tabs.tabBar().setObjectName('traceNav' if enabled else '')
         w.focus_choice.setObjectName('traceFocus' if enabled else '')
         w.prefs.setObjectName('traceTool' if enabled else '')
-        w.prefs.setIcon(icon('settings', c.muted, 19) if enabled else QIcon())
+        for title in (w.hardware_title, w.outage_title, w.event_title):
+            title.setObjectName('traceTitle' if enabled else '')
+        city = c.panel if enabled and theme == 'Skyline' else ''
+        w.adapter_title.skyline = self.mini_title.skyline = city
+        axi = enabled and bool(c.ink)
+        w.outage_chart.outlined = axi
+        self.metrics.set_outlined(axi)
+        w.tabs.tabBar().axi = c if axi else None
+        for view, marker in self._markers.items():
+            marker.edge = c.accent
+            view.setItemDelegateForColumn(0, marker if axi else None)
+        for choice in w.findChildren(traceaxi.TraceChoice):
+            choice.caret = c.accent if axi else ''
+        for panel in w.findChildren(traceaxi.TracePanel):
+            nested = panel.parentWidget().objectName() in ('activityPane', 'panel', 'tracePage', 'traceGap')
+            panel.ground = (c.panel if nested else c.bg) if axi else ''
+
+    def apply(self, enabled):
+        w = self.w
+        c = w.colors
+        changed = self.enabled != enabled
+        self.enabled = enabled
+        axi = enabled and bool(c.ink)
+        self.brand.setIconSize(QSize(39, 39) if axi else QSize(29, 29))
+        self.divider.setFixedWidth(AXI_RULE if axi else 1)
+        self.inspector.set_outlined(axi)
+        self.home.layout().setSpacing(7 if axi else 10)
+        self.recent.open_log.setText('OPEN LOG  →' if axi else 'Open log  →')
+        w.banner.setVisible(not enabled)
+        w.legacy_summary.setVisible(not enabled)
+        w.general.legacy.setVisible(not enabled)
+        self.home.setVisible(enabled)
+        w.prefs.setIcon(icon('settings', c.muted, 19, axi=bool(c.ink)) if enabled else QIcon())
         w.prefs.setIconSize(QSize(19, 19))
         w.prefs.setText('' if enabled else 'Preferences')
         if enabled:
@@ -925,7 +1094,7 @@ class TraceDashboard(QObject):
         for item in self.header_widgets:
             item.setVisible(enabled)
         if enabled:
-            self.clock_icon.setPixmap(icon('clock', c.muted, 14).pixmap(QSize(14, 14), w.devicePixelRatioF()))
+            self.clock_icon.setPixmap(icon('clock', c.muted, 14, axi=bool(c.ink)).pixmap(QSize(14, 14), w.devicePixelRatioF()))
             paint_tools(w, c)
         else:
             w.header.setMinimumHeight(0)
@@ -941,11 +1110,11 @@ class TraceDashboard(QObject):
             for position, item in enumerate((w.brand_credit, w.version_label)):
                 foot.removeWidget(item)
                 foot.insertWidget(-1 if enabled else 2+position, item)
-        w.read_only.setText('Read-only' if enabled else '·  read-only monitoring')
+        w.read_only.setText('READ-ONLY' if axi else 'Read-only' if enabled else '·  read-only monitoring')
         for shortcut in self.shortcuts:
             shortcut.setEnabled(enabled)
         for i, glyph in enumerate(GLYPHS):
-            w.tabs.setTabIcon(i, icon(glyph, c.muted, 17, c.accent) if enabled else QIcon())
+            w.tabs.setTabIcon(i, icon(glyph, c.muted, 17, c.ink or c.accent, axi=bool(c.ink)) if enabled else QIcon())
             w.tabs.setTabToolTip(i, PAGES[i].replace('&&', '&') if enabled else '')
         w.tabs.setIconSize(QSize(17, 17))
         w.activity.set_trace(enabled)
@@ -956,12 +1125,25 @@ class TraceDashboard(QObject):
         if w.watches:
             w._set_adapter_title()
             self._focus_icons()
-        # A style change can coincide with an unchanged palette. Re-polish
-        # the renamed controls so the new selectors apply immediately.
-        for widget in (w.header, w.footer, w.tabs, w.tabs.tabBar(), w.focus_choice, w.prefs):
-            widget.style().unpolish(widget)
-            widget.style().polish(widget)
         self.show_page()
+
+    def update_motion(self):
+        w = self.w
+        if not (self.enabled and w.colors.ink):
+            return
+        reduced = not w.brand_credit.allows_motion()
+        if self.reduce_motion == reduced:
+            return
+        self.reduce_motion = reduced
+        for bar in (w.tabs.tabBar(), self.traffic.scopes):
+            bar.reduce_motion = reduced
+            bar.update()
+        body = w.tabs.parentWidget()
+        body.setProperty('reduceMotion', reduced)
+        for button in body.findChildren(QPushButton):
+            button.style().unpolish(button)
+            button.style().polish(button)
+            button.update()
 
     def set_density(self, dense):
         w = self.w
@@ -993,7 +1175,7 @@ class TraceDashboard(QObject):
             glyph = connection(watch, w.tunnels.get(name), w.colors)[0] if self.enabled else ''
             if self.glyphs.get(name) != glyph:
                 self.glyphs[name] = glyph
-                symbol = icon(glyph, w.colors.muted, 18) if glyph else QIcon()
+                symbol = icon(glyph, w.colors.muted, 18, axi=bool(w.colors.ink)) if glyph else QIcon()
                 w.focus_choice.setItemIcon(i, symbol)
                 self.mini_focus.setItemIcon(i, symbol)
 
@@ -1032,18 +1214,21 @@ class TraceDashboard(QObject):
 
     def fit(self):
         w = self.w
+        axi = self.enabled and bool(w.colors.ink)
         small = w.width() < 1010
+        narrow_tabs = small or (axi and w.width() < w.tabs.tabBar().full_width(PAGES) + 30)
         short = w.height() < 760
-        for i, name in enumerate(SHORT if self.enabled and small else PAGES):
+        for i, name in enumerate(SHORT if self.enabled and narrow_tabs else PAGES):
             if w.tabs.tabText(i) != name:
                 w.tabs.setTabText(i, name)
+        self.clock_icon.setVisible(self.enabled and not small)
+        self.clock.setVisible(self.enabled and not small)
         if self.enabled:
             w.header.setFixedHeight(46 if short else 54)
-            self.clock_icon.setVisible(not small)
-            self.clock.setVisible(not small)
             self.pin.setFixedWidth(202 if small else 255)
-            self.rail.setFixedHeight(52 if short else 65 if w.height() < 860 else 77)
-            self.metrics.setFixedHeight(45 if short else 52)
+            rail_height = 52 if short else 65 if w.height() < 860 else 77
+            self.rail.setFixedHeight(max(62, rail_height) if axi else rail_height)
+            self.metrics.fit(w, short or (axi and w.height() < 810))
             if self.compact:
                 self.traffic.setMinimumHeight(140)
                 self.traffic.setMaximumHeight(16777215)
@@ -1051,6 +1236,10 @@ class TraceDashboard(QObject):
                 self.traffic.setFixedHeight(max(154, min(230, round(w.height()*.23))))
             else:
                 base = round(w.height()*.31) - 20 - (26 if self.notice.isVisible() else 0)
+                if axi:
+                    # Retain the inspector rows when the stat tiles gain a
+                    # second line, without shrinking wide maximised charts.
+                    base -= min(34, max(0, (1040-w.height())//4))
                 self.traffic.setFixedHeight(max(162, min(410, base)))
             w.read_only.setVisible(not small)
         else:
@@ -1121,15 +1310,15 @@ class TraceDashboard(QObject):
         self.mini_mark.setPixmap(brand.pixmap(QSize(26, 26), w.devicePixelRatioF()))
         shown_state = 'Link ' + state.lower() if state in ('Up', 'Down') else state
         for label in (self.state, self.mini_state):
-            badge(label, '▪  ' + shown_state, ink, c.panel)
+            badge(label, shown_state if c.ink else '▪  ' + shown_state, ink, c)
             label.setToolTip(escape(w.metrics['link'][1].text()))
         self.clock.setText(clock(time.time()))
         self.frequency.setText(f'{len(w.watches)} monitored     Every {s.interval} s')
         status = {'live':'Journal live', 'checking':'Checking journal', 'unavailable':'Sampled mode'}[w.journal_state]
-        self.journal.setText('●  ' + status)
+        self.journal.setText(status.upper() if c.ink else '●  ' + status)
         self.journal.setToolTip(escape(w.journal_label.text()))
         color = c.good if w.journal_state == 'live' else c.warn
-        style = f'color: {color}; font-size: 11px;'
+        style = traceaxi.chip(c, color) if c.ink else f'color: {color}; font-size: 11px;'
         if self.journal.styleSheet() != style:
             self.journal.setStyleSheet(style)
         is_home = w.tabs.currentWidget() is w.general
@@ -1138,7 +1327,11 @@ class TraceDashboard(QObject):
         self.notice.setVisible(bool(notice))
         if notice:
             self.notice.setText(notice.replace('&', '&&'))
-            style = f'color: {c.warn}; background: {tint(c.bg,c.warn,.07)}; border: 0; padding: 5px;'
+            if c.ink:
+                style = (f'color: {c.warn}; background: {c.panel}; border: {AXI_PANEL}px solid {c.ink}; '
+                         'padding: 4px; font-weight: 750;')
+            else:
+                style = f'color: {c.warn}; background: {tint(c.bg,c.warn,.07)}; border: 0; padding: 5px;'
             if self.notice.styleSheet() != style:
                 self.notice.setStyleSheet(style)
         if changed:
@@ -1219,10 +1412,10 @@ class TraceDashboard(QObject):
                 item.setText(clock(row['timestamp']))
         elif column == 1:
             glyph, color = {'critical': ('lost', c.bad), 'warning': ('alert', c.warn)}.get(
-                row['severity'], ('info', c.rx or c.accent))
+                row['severity'], ('info', c.meta or c.rx or c.accent))
             if row['kind'] in ('link_up', 'observed_up', 'vpn_restored', 'tunnel_up'):
                 glyph, color = 'link', c.good
-            item.setIcon(icon(glyph, color, 15))
+            item.setIcon(icon(glyph, color, 15, axi=bool(c.ink)))
         elif column == 4:
             item.setForeground(QColor(c.muted))
         elif column == 5:

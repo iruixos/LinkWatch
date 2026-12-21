@@ -5,17 +5,18 @@ from html import escape
 
 from PySide6.QtCore import QRectF, QSize, Qt
 from PySide6.QtGui import QColor
-from PySide6.QtWidgets import (QAbstractItemView, QFrame, QGridLayout, QHBoxLayout,
+from PySide6.QtWidgets import (QAbstractItemView, QGridLayout, QHBoxLayout,
     QHeaderView, QLabel, QLineEdit, QPushButton, QStyledItemDelegate, QTableWidget,
     QTableWidgetItem, QVBoxLayout, QWidget)
 
 from .core import duration, local_time
 from .hardware import SUMMARY
+from .traceaxi import TracePanel
 from .tracewidgets import icon, mono, spark, status_color, text
 from .tracegraph import clock
 
 
-class Facts(QFrame):
+class Facts(TracePanel):
     """A scrollable two-column card. Never force the window to fit a device name."""
     def __init__(self, caption, glyph):
         super().__init__()
@@ -52,7 +53,7 @@ class Facts(QFrame):
         if self.last == (pairs, c):
             return
         self.last = (pairs, c)
-        self.symbol.setPixmap(icon(self.glyph, c.accent, 17).pixmap(QSize(17, 17), self.devicePixelRatioF()))
+        self.symbol.setPixmap(icon(self.glyph, c.accent, 17, axi=bool(c.ink)).pixmap(QSize(17, 17), self.devicePixelRatioF()))
         self.table.setRowCount(len(pairs))
         for i, pair in enumerate(pairs):
             for j, value in enumerate(pair):
@@ -150,7 +151,7 @@ class HardwareCards(QWidget):
         self.module.present(module, c)
 
 
-class OutageSummary(QFrame):
+class OutageSummary(TracePanel):
     """Counts refer to the selected journal period. Tunnel counts refer to this session."""
     def __init__(self, window):
         super().__init__()
@@ -211,10 +212,10 @@ class HistoryDelegate(QStyledItemDelegate):
         if watch:
             bounds = QRectF(option.rect).adjusted(9, 9, -9, -9)
             spark(painter, bounds, [v[0][0] if v[0] else None for v in list(watch.history)[-36:]],
-                  c.rx or c.accent)
+                  c.rx or c.accent, axi=bool(c.ink))
 
 
-class AdapterDetails(QFrame):
+class AdapterDetails(TracePanel):
     """Compact hardware and tunnel evidence for the selected comparison row."""
     def __init__(self, window):
         super().__init__()

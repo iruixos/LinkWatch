@@ -25,6 +25,8 @@ In **Network activity**, choose a connection or listening port to inspect its en
 
 ![General with sample local addresses in the Skyline theme](general.png)
 
+In Trace, Skyline fits the waterfront beside the device name when space allows. [The Developer](developer-dashboard.png) uses the highlight for selections and receive bars. Green marks healthy links and a live journal. A red marker in the chart opens the corresponding link loss.
+
 **General** shows the following details from local Linux configuration. Values are selectable. **Refresh** requests another read, and **Copy details** puts the visible fields on the system clipboard. Check the contents before sharing them.
 
 | Field | Meaning |
@@ -101,6 +103,6 @@ All of these features run as the desktop user. Basic monitoring works without th
 - LinkWatch uses local kernel state, `ip`, `nmcli`, `busctl`, `resolvectl`, `wg` and readable system files when available. Helpers share a bounded background time budget. No VPN client commands, configuration-file imports, password prompts or public connectivity probes are used.
 - General details and route estimates are transient. Copying details uses the system clipboard. LinkWatch retains checked interfaces, identities, aliases, speed profiles and detection choices with settings. Tunnel events use interface names and fixed evidence labels. No peer keys, VPN profile names or endpoint lists are added to those events. Review existing system journal messages and manually exported files before sharing them.
 - Route estimation runs only for live socket views, with a limited lookup budget. Permission errors and timeouts leave partial evidence. **Look up name** remains a separate, explicit request to the system resolver. [Usage storage choices](../README.md#usage) are independent.
-- Returning to an older version can hide the new preferences. An older build may drop them the next time it saves settings. Review the layout, monitored group and VPN choices after returning to Beta 9. Profiles without a saved UI Style open in Trace with their existing colours.
+- Returning to an older version can hide the new preferences. An older build may drop them the next time it saves settings. Review the layout, monitored group and VPN choices after returning to Beta 10. Profiles without a saved UI Style open in Trace with their existing colours.
 
 For implementation details see [NetworkManager active VPN state](https://networkmanager.dev/docs/api/latest/gdbus-org.freedesktop.NetworkManager.VPN.Connection.html), [VPN state values](https://networkmanager.dev/docs/api/latest/nm-vpn-dbus-types.html), [nmcli](https://networkmanager.dev/docs/api/latest/nmcli.html), [WireGuard’s wg utility](https://man7.org/linux/man-pages/man8/wg.8.html) and [Linux routing queries](https://man7.org/linux/man-pages/man8/ip-route.8.html).

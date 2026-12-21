@@ -6,12 +6,13 @@ import time
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor, QIcon
-from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QFrame, QGridLayout,
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QFrame, QGridLayout,
     QHBoxLayout, QHeaderView, QLabel, QPushButton, QScrollArea, QSizePolicy,
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from .tracepages import HistoryDelegate
 from .tracewidgets import icon
+from .traceaxi import TraceChoice, TracePanel
 from .trafficgraph import format_rate
 
 
@@ -138,7 +139,7 @@ class GeneralPage(QFrame):
         self.link_changed.emit()
 
 
-class AdaptersPage(QFrame):
+class AdaptersPage(TracePanel):
     focus_requested = Signal(str)
     manage_requested = Signal()
     history_requested = Signal()
@@ -154,7 +155,7 @@ class AdaptersPage(QFrame):
         layout.setContentsMargins(11, 7, 11, 7)
         layout.setSpacing(6)
         header = QHBoxLayout()
-        self.filter = QComboBox()
+        self.filter = TraceChoice()
         self.filter.setAccessibleName('Adapter list filter')
         self.filter.addItems(('Monitored', 'VPNs and tunnels', 'All adapters'))
         self.filter.currentIndexChanged.connect(self._refilter)
@@ -316,7 +317,7 @@ class AdaptersPage(QFrame):
                     if self.trace:
                         glyph = (('vpn' if tunnel.vpn else 'tunnel') if tunnel else
                                  'wifi' if device and device.wireless else 'ethernet')
-                        item.setIcon(icon(glyph, colors.accent if name == self.focused else colors.muted))
+                        item.setIcon(icon(glyph, colors.accent if name == self.focused else colors.muted, axi=bool(colors.ink)))
                     elif not item.icon().isNull():
                         item.setIcon(QIcon())
                     font = item.font()

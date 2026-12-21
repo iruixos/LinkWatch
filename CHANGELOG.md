@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.1.0-beta.10 · December 20, 2026
+
+**The Developer now brings Axi to the Trace dashboard.** Choose **Preferences → Appearance → Trace → The Developer** to see the same square controls, dark outlines and offset panels as in Preferences.
+
+- Your highlight marks the active tab, selected adapter and traffic scope. Link up, Connected and Journal live stay green. Warnings and failures keep their own colours.
+- Read receive and send rates above and below zero. The Developer uses solid bars and lines, a quieter grid and a labelled marker for each link loss when space allows.
+- The same styling carries through to the compact monitor, event log, hardware readings, network activity and adapter comparison. Narrow windows keep the four summary readings on one line.
+
+**Skyline** adds a subtle waterfront in the spare space of the Trace header and compact monitor. Long adapter names keep priority.
+
+Your saved theme, highlight and layout stay in place. New profiles still open in Trace with iruixos Dark. Legacy remains available in Appearance.
+
 ## 1.1.0-beta.9 · December 20, 2026
 
 **Trace is the new dashboard.** New profiles open in Trace with iruixos Dark and the Pink accent. Updates keep your existing colours. Choose **Preferences → Appearance → UI Style → Legacy** to return to the banner, metric cards and line graph.

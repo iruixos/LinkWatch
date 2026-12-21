@@ -31,6 +31,9 @@ AXI_INK = '#0c0e12'
 AXI_PANEL = 4
 AXI_OFFSET = 6
 AXI_CONTROL = 3
+AXI_CONTROL_OFFSET = 3
+AXI_HOVER_OFFSET = 10
+AXI_CONTROL_HOVER = 6
 AXI_RULE = 2
 
 
@@ -139,7 +142,7 @@ def _developer(highlight):
     text = _readable_tint(highlight, .32)
     palette = _PALETTES['The Developer']
     # Accent plus neutrals. Keep three distinct series even if the chosen
-    # colour matches a neutral exactly. RX/TX also use solid/dashed lines.
+    # colour matches a neutral exactly. Legacy also uses solid/dashed lines.
     neutrals = (palette.muted, palette.fg, _readable_tint(palette.control, .32))
     tx, total = [ink for ink in neutrals if ink != text][:2]
     return replace(palette, accent=text, selected=fill, brand=(fill,) * 3, tx=tx,

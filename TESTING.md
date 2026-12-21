@@ -1,4 +1,4 @@
-# Verifying LinkWatch 1.1.0-beta.9
+# Verifying LinkWatch 1.1.0-beta.10
 
 ## Automated checks
 
@@ -11,7 +11,7 @@ QT_QPA_PLATFORM=offscreen /usr/bin/python3 -m unittest discover -s tests -v
 (cd dist && sha256sum -c SHA256SUMS)
 ```
 
-The version command should print `1.1.0-beta.9`. The suite exercises the Qt dashboard, adapter discovery, journal parsing, outage timing, SQLite storage, CSV export, installer and traffic counters. LLDP fixtures include multiple neighbors, escaped fields, a port move, repeated observations and missing discovery data.
+The version command should print `1.1.0-beta.10`. The suite exercises the Qt dashboard, adapter discovery, journal parsing, outage timing, SQLite storage, CSV export, installer and traffic counters. LLDP fixtures include multiple neighbors, escaped fields, a port move, repeated observations and missing discovery data.
 
 ## Trace and Legacy
 
@@ -21,12 +21,19 @@ Run the focused checks with synthetic devices and sockets.
 QT_QPA_PLATFORM=offscreen PYTHONPATH=.:tests python3 -B -m unittest -v test_trace
 ```
 
-1. Start with a fresh profile. Check **General**, **Trace**, **iruixos Dark** and **Pink**. Watch for magenta receive bars, orange send bars, green positive states and a labelled warning when journal data is missing. Try an existing Beta 8 profile with a custom accent or Developer highlight. The colour choices, aliases and monitored group must survive the upgrade.
+1. Start with a fresh profile. Check **General**, **Trace**, **iruixos Dark** and **Pink**. Watch for magenta receive bars, orange send bars, green positive states and a labelled warning when journal data is missing. Try an existing Beta 9 profile with a custom accent or Developer highlight. The colour choices, aliases and monitored group must survive the upgrade.
 2. Preview **Legacy** in [Appearance](docs/preferences.png). Check the banner and line graph against [the previous layout](docs/legacy.png). Change each layout’s graph view, density and motion settings. Cancel, try an unwritable preferences file and then save to a writable test profile. Check the original focus, selected event and sample history after each switch. Relaunch after Save.
 3. Freeze Trace, change the time window and inspect adjacent samples using the arrow keys. Verify monitoring continues. Open a loss marker, inspect paired recovery and repeat with an unpaired loss. Check an adapter with no journal records in sampled mode. Unknown downtime and uptime must remain unavailable.
 4. Pin the graph over an event list. Enter [compact mode](docs/monitor.png) with **Ctrl+M**, change adapter and return with **Esc**. Check geometry, selected tab and pin state. Exercise every section with **Alt+1** through **Alt+6** at 840 × 680 and 1360 × 906.
 5. Select a connection and inspect the [wide details pane](docs/socket-inspector.png). Confirm no automatic name lookup. Change rows during a lookup and check that a late answer cannot populate a different row. Repeat at a narrow width with **Details…**. Expand an application and process, then open and copy a socket. A group or stale row must never get a different socket’s data.
 6. Toggle the full hardware report, filter counters and compare tunnel evidence with physical loss totals. Verify that the default live-only mode stops socket sampling and clears displayed addresses when entering compact mode or hiding the window.
+
+## The Developer and Skyline in Trace
+
+- Compare [The Developer](docs/developer-dashboard.png) with Preferences. Check the solid active tab and traffic scope, selected adapter icon, square inset readings, dark offset edges, neutral row hover and highlighted leading edge on a selected row. Try keyboard shortcuts and a pinned chart on each page.
+- Test Axi Gold and a dark custom highlight. Check green positive states, an orange sampled-mode warning and a red loss marker. In Overlay compare the three scopes on both sides of zero. Check the compact monitor and the reduced motion option.
+- Check [Skyline](docs/general.png) at 840 × 680, 1160 × 830 and a maximised desktop. Use a long adapter name and then a short one. Check that the city only occupies the unused header space, including in the compact monitor. Switch to Legacy and back, then cancel a theme preview.
+- Repeat the focused tests with `QT_SCALE_FACTOR` set to 0.8, 1.1, 1.25, 1.35, 1.5 and 2. Exercise repeated dashboard construction and theme switching at 200%.
 
 ## Window state and adapters
 
@@ -111,13 +118,13 @@ The [pilot](tests/upgrade_pilot.py) builds five disposable AppImages with a temp
 
 The simulated GitHub tag is independent of the signed label. Both the app and `sign_updates.py verify --github` must find a stable release under a different tag. Removing its AppImage must produce a specific error and leave the running file intact. Automatic stable checks must skip Atom.
 
-With **Include pre-releases** on, the beta pilot follows the Atom entry for `beta-1.1.0-9` to a signed `1.1.0-beta.9` build. Check that the app retains the existing profile at the original path. Turning off the option must avoid a downgrade. The pilot tests a manual stable replacement and an explicit return through the version picker. It interrupts the feed while browsing, checks the warning and **Retry** action, then restores the feed before choosing stable. It checks that the signed previous AppImage is reused, the regular profile remains intact and the next check stays on stable. After opting in again, the matching final release must replace the candidate, turn off pre-releases and check only stable releases on the following launch. The unit tests also cover malformed XML, unsafe links, modified signatures, numeric version ordering and clearing a pending early build when the user opts out.
+With **Include pre-releases** on, the beta pilot follows the Atom entry for `beta-1.1.0-10` to a signed `1.1.0-beta.10` build. Check that the app retains the existing profile at the original path. Turning off the option must avoid a downgrade. The pilot tests a manual stable replacement and an explicit return through the version picker. It interrupts the feed while browsing, checks the warning and **Retry** action, then restores the feed before choosing stable. It checks that the signed previous AppImage is reused, the regular profile remains intact and the next check stays on stable. After opting in again, the matching final release must replace the candidate, turn off pre-releases and check only stable releases on the following launch. The unit tests also cover malformed XML, unsafe links, modified signatures, numeric version ordering and clearing a pending early build when the user opts out.
 
 The pilot disconnects its local transport, checks for a silent one-minute retry and restores the connection before advancing the timer. It checks the target version in the footer at 0% and 100%, the local publication date in the picker and the absence of date lookups on ordinary checks. The final stable upgrade skips the preview feed.
 
 The pilot checks silent background downloads, a modal restart prompt, opt-out, deferred installation, reuse of the staged file, one startup request pair, version detection, same-path relaunch, settings, SQLite history and the login entry. For each successful restart, it checks that the confirmation shows only the matching changelog entry. Its final signed build passes the version probe and then exits before GUI readiness. Confirm that the previous image restarts, displays the recovery dialog and skips the failed download on the next check.
 
-To test Beta 8 → Beta 9, repeat the opt-in check on a disposable Beta 8 AppImage of each edition. Confirm `beta-1.1.0-9` is offered and all three editions keep their own runtime. To test 1.0.10 → 1.1.0-beta.9, use a disposable writable 1.0.10 AppImage. Confirm **Include pre-releases** off offers only stable versions. Turn it on and confirm **Pre-release 1.1.0-beta.9** before **Restart & install**. Check the release notes, close the confirmation, quit and relaunch at the same path. The regular profile should remain in use. Separately launch a freshly downloaded beta at a different path and confirm an independent instance, login option, settings and event database. The standalone source installer must also leave a regular installation alone.
+To test Beta 9 → Beta 10, repeat the opt-in check on a disposable Beta 9 AppImage of each edition. Confirm `beta-1.1.0-10` is offered and all three editions keep their own runtime. To test 1.0.10 → 1.1.0-beta.10, use a disposable writable 1.0.10 AppImage. Confirm **Include pre-releases** off offers only stable versions. Turn it on and confirm **Pre-release 1.1.0-beta.10** before **Restart & install**. Check the release notes, close the confirmation, quit and relaunch at the same path. The regular profile should remain in use. Separately launch a freshly downloaded beta at a different path and confirm an independent instance, login option, settings and event database. The standalone source installer must also leave a regular installation alone.
 
 On the portable beta, verify that 1.0.10 offers no cross-edition download. On the system Qt and v3 betas, open **Choose version…**. Check **Back** and Escape, preview filtering, expired metadata, missing editions, changing Latest after selection, a damaged local copy and a failed settings save. No download should occur when browsing. Confirm the current and target versions before choosing **Restart & downgrade**. Reopen 1.0.10 at the same path, check the event count and confirm **Include pre-releases** is off. In all themes, test the error buttons and verify no action is clipped at 850 × 680.
 

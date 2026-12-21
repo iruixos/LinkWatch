@@ -4,6 +4,7 @@ from dataclasses import asdict, replace
 from ipaddress import ip_address
 import json
 from pathlib import Path
+import sys
 import tempfile
 import time
 import unittest
@@ -16,6 +17,7 @@ from test_multimonitor import QApplication, dashboard, report, settings
 
 if QApplication is not None:
     from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtGui import QColor, QImage
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QDialog
     from linkwatch import app
@@ -152,6 +154,154 @@ class DashboardStyles(unittest.TestCase):
         self.assertNotIn(c.good, w.trace.traffic.rates.text())
         self.assertIn(c.rx, w.trace.traffic.rates.text())
         self.assertIn(c.tx, w.trace.traffic.rates.text())
+
+    @staticmethod
+    def solid_pixels(widget, colour):
+        image = widget.grab().toImage().convertToFormat(QImage.Format.Format_RGB32)
+        pixel = QColor(colour).rgb().to_bytes(4, sys.byteorder)
+        return bytes(image.constBits()).count(pixel) / image.devicePixelRatio()**2
+
+    def test_developer_trace_uses_opaque_highlights_and_semantic_status_fills(self):
+        w = self.open(replace(settings(), theme='The Developer'))
+        t = w.trace
+        w.journal_state = 'live'
+        self.step()
+        self.step()
+        for highlight in ('#ffc53d', '#812dee', '#ffffff', '#123456'):
+            with self.subTest(highlight=highlight):
+                w.apply_theme('The Developer', highlight)
+                w.refresh()
+                self.settle()
+                c = w.colors
+                for widget in (w.tabs.tabBar(), t.traffic.scopes, t.rail.cards[0]):
+                    self.assertGreater(self.solid_pixels(widget, c.selected), 180)
+                for widget in (t.state, t.inspector.state, t.journal):
+                    self.assertGreater(self.solid_pixels(widget, c.good), 170)
+                self.assertGreater(self.solid_pixels(t.traffic.plot, c.accent), 10)
+                self.assertGreater(self.solid_pixels(t.traffic.plot, c.tx), 10)
+                self.assertEqual(t.traffic.period.caret, c.accent)
+        t.traffic.pause.click()
+        self.assertGreater(self.solid_pixels(t.traffic.pause, c.selected), 120)
+        w.journal_state = 'unavailable'
+        w.refresh()
+        self.settle()
+        self.assertGreater(self.solid_pixels(t.journal, c.warn), 170)
+
+    def test_developer_trace_panel_edges_and_layout_are_scoped_to_the_style(self):
+        w = self.open()
+        t = w.trace
+        original = tuple(w.watches.values())
+        w.apply_theme('The Developer', ui_style='Trace')
+        self.settle()
+        c = w.colors
+        panel = t.traffic
+        image = panel.grab().toImage()
+        scale = image.devicePixelRatio()
+
+        def at(x, y):
+            return image.pixelColor(round(x*scale), round(y*scale)).name()
+
+        # Four-pixel outline and a hard six-pixel offset, with two clear corners.
+        self.assertEqual(at(2, 16), c.ink)
+        self.assertEqual(at(7, 16), c.panel)
+        self.assertEqual(at(panel.width()-3, 2), c.bg)
+        self.assertEqual(at(panel.width()-8, 18), c.ink)
+        self.assertEqual(at(2, panel.height()-3), c.bg)
+        self.assertEqual(at(18, panel.height()-8), c.ink)
+        self.assertTrue(t.metrics.stacked)
+        self.assertGreater(self.solid_pixels(w.read_only, c.meta), 50)
+        bar = w.tabs.tabBar()
+        for width in (1050, 840, 1050, 1160):
+            w.resize(width, 830)
+            self.settle()
+            self.assertTrue(bar.rect().contains(bar.tabRect(bar.count()-1)))
+        self.assertEqual(bar.tabText(3), 'Hardware diagnostics')
+        w.resize(840, 680)
+        self.settle()
+        self.assertFalse(t.metrics.stacked)
+        self.assertTrue(all(b.isVisible() and b.rect().contains(n.geometry()) for _, n, b in t.metrics.items))
+        self.assertTrue(panel.scopes.rect().contains(panel.scopes.tabRect(2)))
+        self.assertEqual(w.width(), 840)
+        w.apply_theme('The Developer', ui_style='Legacy')
+        self.settle()
+        self.assertIsNone(w.tabs.tabBar().axi)
+        self.assertFalse(w.focus_choice.caret)
+        self.assertTrue(w.banner.isVisible())
+        w.apply_theme('Dark', ui_style='Trace')
+        self.settle()
+        self.assertIsNone(w.tabs.tabBar().axi)
+        self.assertIsNone(panel.scopes.axi)
+        self.assertFalse(panel.ground or panel.period.caret)
+        self.assertFalse(t.metrics.outlined)
+        self.assertEqual(t.traffic.plot.series()[:2], ('#ff62bc', '#ff923e'))
+        self.assertEqual(tuple(w.watches.values()), original)
+
+    def test_developer_trace_selected_row_and_keyboard_navigation(self):
+        w = self.open(replace(settings(), theme='The Developer', reduce_motion=True))
+        t = w.trace
+        self.pair(w)
+        bar = w.tabs.tabBar()
+        self.assertTrue(bar.reduce_motion and t.traffic.scopes.reduce_motion)
+        t.traffic.scopes.setFocus()
+        QTest.keyClick(t.traffic.scopes, Qt.Key.Key_Right)
+        self.assertEqual(t.traffic.scopes.currentIndex(), 1)
+        bar.setFocus()
+        QTest.keyClick(bar, Qt.Key.Key_Right)
+        self.settle()
+        self.assertIs(w.tabs.currentWidget(), w.events_page)
+        w.table.selectRow(0)
+        self.settle()
+        image = w.table.viewport().grab().toImage()
+        scale = image.devicePixelRatio()
+        first = round(w.table.rowHeight(0) / 2 * scale)
+        self.assertEqual(image.pixelColor(round(scale), first).name(), w.colors.accent)
+        self.assertEqual(image.pixelColor(round(5*scale), first).name(), w.colors.card)
+        QTest.keyClick(w.table, Qt.Key.Key_Down)
+        self.settle()
+        self.assertEqual(w.table.currentRow(), 1)
+        self.assertTrue(t.events.isVisible())
+        w.apply_theme('Skyline')
+        self.assertIsNone(w.table.itemDelegateForColumn(0))
+        self.assertIsNotNone(w.activity.applications.itemDelegateForColumn(3))
+
+    def test_skyline_trace_uses_free_header_space_and_preserves_long_names(self):
+        w = self.open(replace(settings(), theme='Skyline'))
+        t = w.trace
+
+        def check_waterfront(title):
+            photo = title.grab().toImage()
+            scale = photo.devicePixelRatio()
+            start = round((title.fontMetrics().horizontalAdvance(title.text())+10)*scale)
+            sky = photo.height()*3//4
+            self.assertGreater(len({photo.pixelColor(x, sky).rgb() for x in range(start, photo.width())}), 20)
+            fill = title.skyline
+            title.skyline = ''
+            plain = title.grab().toImage()
+            title.skyline = fill
+            self.assertEqual(photo.copy(0, 0, start, photo.height()), plain.copy(0, 0, start, plain.height()))
+            self.assertNotEqual(photo, plain)
+
+        check_waterfront(w.adapter_title)
+        t.set_compact(True)
+        self.settle()
+        check_waterfront(t.mini_title)
+        t.set_compact(False)
+        w.resize(840, 680)
+        self.settle()
+        name = 'Example wireless network adapter ' * 8
+        title = w.adapter_title
+        title.setText(name)
+        narrow = title.grab().toImage()
+        title.skyline = ''
+        self.assertEqual(narrow, title.grab().toImage())
+        self.assertEqual(title.accessibleName(), name)
+        w.apply_theme('Skyline', ui_style='Legacy')
+        self.settle()
+        self.assertFalse(title.skyline or t.mini_title.skyline)
+        self.assertTrue(w.banner.isVisible())
+        w.apply_theme('Dark', ui_style='Trace')
+        self.settle()
+        self.assertFalse(title.skyline or t.mini_title.skyline)
 
     def test_preview_cancel_restores_layout_options_and_selected_adapter(self):
         w = self.open(replace(settings(), traffic_view='overlay'))

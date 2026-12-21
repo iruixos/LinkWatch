@@ -21,16 +21,16 @@
 
 LinkWatch is a Linux desktop monitor for investigating intermittent network links. It shows carrier state, negotiated speed, the connected switch and port when advertised, and a history of link losses and recoveries. Use it to answer questions such as *When did Ethernet go down?*, *How long did recovery take?* and *Which switch port did the adapter see afterward?*
 
-**1.1.0 Beta 9** introduces [Trace](#using-trace). New profiles open in Trace with **iruixos Dark**. Existing profiles keep their colours. Prefer the previous dashboard? Select **Preferences → Appearance → UI Style → Legacy**. [Release notes](RELEASE_NOTES.md) · [Monitoring guide](docs/monitoring.md)
+**1.1.0 Beta 10** brings Axi’s outlined controls to [The Developer](docs/developer-dashboard.png) and a subtle city view to [Skyline](docs/general.png). New profiles open in [Trace](#using-trace) with **iruixos Dark**. Existing profiles keep their colours and layout. To return to the earlier dashboard, select **Preferences → Appearance → UI Style → Legacy**. [Release notes](RELEASE_NOTES.md) · [Monitoring guide](docs/monitoring.md)
 
 ## Run the AppImage
 
-For most Linux desktops, download **LinkWatch-1.1.0-beta.9-x86_64.AppImage** and its matching `.sha256` from [Beta 9](https://github.com/iruixos/LinkWatch/releases/tag/beta-1.1.0-9). This edition includes Python, Qt 6.8.3 and the tools for signed updates. Save it in a folder you own, separately from stable, and run it as your desktop user.
+For most Linux desktops, download **LinkWatch-1.1.0-beta.10-x86_64.AppImage** and its matching `.sha256` from [Beta 10](https://github.com/iruixos/LinkWatch/releases/tag/beta-1.1.0-10). This edition includes Python, Qt 6.8.3 and the tools for signed updates. Save it in a folder you own, separately from stable, and run it as your desktop user.
 
 ```sh
-sha256sum -c LinkWatch-1.1.0-beta.9-x86_64.AppImage.sha256
-chmod +x LinkWatch-1.1.0-beta.9-x86_64.AppImage
-./LinkWatch-1.1.0-beta.9-x86_64.AppImage
+sha256sum -c LinkWatch-1.1.0-beta.10-x86_64.AppImage.sha256
+chmod +x LinkWatch-1.1.0-beta.10-x86_64.AppImage
+./LinkWatch-1.1.0-beta.10-x86_64.AppImage
 ```
 
 Run one beta edition at a time. Separate beta downloads share a beta profile. For a login shortcut, open **Preferences → Startup**. If you integrate a copy with Gear Lever, replace an existing entry only when you intend to update that installation.
@@ -80,7 +80,7 @@ For an AppImage upgraded in place, click the **version number** at the bottom of
 
 **The portable x86_64 edition starts with Beta 7.** Stable 1.0.10 has no matching portable build. To leave the beta, quit and open a separate compatible stable copy if you have one. In-app switches between editions are unavailable.
 
-For the system Qt and v3 editions, returning from **1.1.0-beta.9** to **1.0.10** preserves the regular profile, login path and event history. Older versions show their original dashboard and use Dark for unsupported themes such as Graphite. Saving there can discard the layout, newer theme, highlight, monitored group and VPN choices. The older release has its original Updates window. Enable **Include pre-releases** there if you want to try the beta again. Automatic checks may offer a newer stable build, and always ask before restarting. To stay on a particular older build without further offers, disable automatic checks.
+For the system Qt and v3 editions, returning from **1.1.0-beta.10** to **1.0.10** preserves the regular profile, login path and event history. Older versions show their original dashboard and use Dark for unsupported themes such as Graphite. Saving there can discard the layout, newer theme, highlight, monitored group and VPN choices. The older release has its original Updates window. Enable **Include pre-releases** there if you want to try the beta again. Automatic checks may offer a newer stable build, and always ask before restarting. To stay on a particular older build without further offers, disable automatic checks.
 
 For a **separate beta**, quit it and open your usual stable copy. Switching that separate AppImage to stable replaces only its executable and opens the regular profile. Close any running stable copy first. The beta profile stays separate.
 
@@ -129,14 +129,14 @@ The supplied installer needs Bash, `/usr/bin/python3` 3.10+ and PySide6 6.4+ wit
 sudo pacman -S --needed python pyside6 qt6-svg unzip
 ```
 
-Download **Source code (zip)** from the [Beta 9 release](https://github.com/iruixos/LinkWatch/releases/tag/beta-1.1.0-9), extract the archive and run `./install.sh` inside the extracted folder as your regular desktop user. The repository root contains the full source.
+Download **Source code (zip)** from the [Beta 10 release](https://github.com/iruixos/LinkWatch/releases/tag/beta-1.1.0-10), extract the archive and run `./install.sh` inside the extracted folder as your regular desktop user. The repository root contains the full source.
 
 If you have the separate maintainer archive and its matching `SHA256SUMS`, you can use these commands. The checksum applies only to that archive. GitHub generates its own source archives with different filenames and bytes.
 
 ```sh
 sha256sum -c SHA256SUMS
-unzip iruixos-linkwatch-1.1.0-beta.9.zip
-cd iruixos-linkwatch-1.1.0-beta.9
+unzip iruixos-linkwatch-1.1.0-beta.10.zip
+cd iruixos-linkwatch-1.1.0-beta.10
 ./install.sh
 ```
 
@@ -274,11 +274,13 @@ Open **Preferences** from the dashboard or tray. Choose a section in the sidebar
 
 **iruixos Dark** has Pink, Coral and Tangerine accents. The default Pink palette pairs magenta and orange rates with green status indicators. **Graphite** uses a charcoal background, blue receive bars and orange send bars.
 
-**Skyline** is LinkWatch’s light theme. In Legacy its link panel uses a stripe for carrier status. Overlay graphs use solid lines for received traffic and dashed lines for transmitted traffic.
+**Skyline** is LinkWatch’s light theme. In Trace the waterfront appears in the spare space after the adapter name and in the compact monitor header. A long name can take the full width. Legacy keeps the panoramic banner and its link panel uses a stripe for carrier status. Overlay graphs use solid lines for received traffic and dashed lines for transmitted traffic.
 
-**The Developer** uses square charcoal panels. Its Legacy header includes a miniature code editor. Choose **Highlight colour** to preview [12 presets](docs/highlights.png) or enter a six-digit hex value, such as `#3B82F6`. **Use colour** keeps the choice in the draft. **Save preferences** applies it. Dark shades are lightened where necessary to keep text readable. **Use default** restores Axi Gold. Earlier saved highlights keep their original hex values. Switching to Dark brings back its own saved accent.
+**The Developer** brings the square charcoal panels and offset shadows from Preferences to the [Trace dashboard](docs/developer-dashboard.png). The selected tab, active adapter icon and traffic scope share your highlight. Green marks positive states, orange marks warnings and red marks failures. In Overlay the lines are solid, with receive above zero and send below. The Legacy header includes a miniature code editor.
 
-The Developer adapts the outlined [Axi design rules](https://github.com/darkharasho/axi-design/blob/c1aee40d7e7cc64ab363607dabdc8ab017ff86d8/docs/RULES.md) and [official accents](https://github.com/darkharasho/axi-design/blob/c1aee40d7e7cc64ab363607dabdc8ab017ff86d8/accents.json) by darkharasho. LinkWatch draws flat panels, solid offset shadows, square controls and diamond details in Qt. The traffic graph pairs the highlight with neutral lines. [Attribution and licence](docs/axi-design.txt)
+Choose **Highlight colour** to preview [12 presets](docs/highlights.png) or enter a six-digit hex value, such as `#3B82F6`. **Use colour** keeps the choice in the draft. **Save preferences** applies it. Dark shades are lightened where necessary to keep text readable. **Use default** restores Axi Gold. Earlier saved highlights keep their original hex values. Switching to Dark brings back its own saved accent.
+
+The Developer adapts the outlined [Axi design rules](https://github.com/darkharasho/axi-design/blob/c1aee40d7e7cc64ab363607dabdc8ab017ff86d8/docs/RULES.md) and [official accents](https://github.com/darkharasho/axi-design/blob/c1aee40d7e7cc64ab363607dabdc8ab017ff86d8/accents.json) by darkharasho. The [Axi gallery](https://darkharasho.github.io/axi-design/gallery/) shows the original components. LinkWatch draws the panels, controls, charts and icons in Qt. [Attribution and licences](docs/axi-design.txt)
 
 **Retro Terminal**, **Aero** and **Vapourwave** are also available in both layouts. Legacy shows each theme’s illustrated header.
 
@@ -355,7 +357,7 @@ The portable AppImage includes a prebuilt counter. Its installer checks the extr
 **AppImage install.** An existing helper works across upgrades. For a first installation, extract the helper files and their license to a new directory. Use the path to your AppImage, including its Gear Lever filename if you integrated it.
 
 ```sh
-./LinkWatch-1.1.0-beta.9-x86_64.AppImage --appimage-extract-and-run --extract-traffic-helper ./LinkWatch-helper && sudo ./LinkWatch-helper/install-traffic-helper.sh
+./LinkWatch-1.1.0-beta.10-x86_64.AppImage --appimage-extract-and-run --extract-traffic-helper ./LinkWatch-helper && sudo ./LinkWatch-helper/install-traffic-helper.sh
 ```
 
 LinkWatch retries automatically and starts drawing the split graphs after a complete sampling interval. Earlier gaps stay blank.
@@ -394,7 +396,7 @@ QT_QPA_PLATFORM=offscreen /usr/bin/python3 -m unittest discover -s tests -v
 /usr/bin/python3 build_release.py
 ```
 
-The build writes `dist/iruixos-linkwatch-1.1.0-beta.9.zip` and `dist/SHA256SUMS`. The repository root contains the official source. Archived development builds and generated release artifacts are excluded from the release payload. [Verification guide](TESTING.md) · [Release notes](RELEASE_NOTES.md) · [Sign and publish an AppImage update](UPDATES.md)
+The build writes `dist/iruixos-linkwatch-1.1.0-beta.10.zip` and `dist/SHA256SUMS`. The repository root contains the official source. Archived development builds and generated release artifacts are excluded from the release payload. [Verification guide](TESTING.md) · [Release notes](RELEASE_NOTES.md) · [Sign and publish an AppImage update](UPDATES.md)
 
 Build AppImages using Python 3.11+ and OpenSSL 3+. Each image includes the public verification key. Run `--update-info` on the finished AppImage to inspect its edition, version, revision and key fingerprint.
 
