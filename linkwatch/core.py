@@ -19,12 +19,13 @@ from operator import itemgetter
 from pathlib import Path
 from typing import TYPE_CHECKING, Iterable
 
+from .firewall import ADMIN_MINUTES, DEFAULT_ADMIN_MINUTES
 from .appearance import ACCENTS, DEFAULT_HIGHLIGHT, THEME_NAMES, UI_STYLES, valid_highlight
 
 if TYPE_CHECKING:
     from .neighbors import NeighborSnapshot
 
-VERSION = '1.1.0-beta.15'
+VERSION = '1.1.0-beta.16'
 IS_BETA = '-beta.' in VERSION
 APP = 'iruixos LinkWatch Beta' if IS_BETA else 'iruixos LinkWatch'
 # A separate beta download has its own settings, event database and login
@@ -162,6 +163,7 @@ class Settings:
     firewall_enabled: bool = False
     firewall_backend: str = 'auto'
     firewall_snapshot_days: int = 7
+    firewall_admin_minutes: int = DEFAULT_ADMIN_MINUTES
     threat_ips: bool = False
     threat_domains: bool = False
     threat_hagezi_ips: bool = False
@@ -185,6 +187,7 @@ class Settings:
 
     def __post_init__(self):
         if (type(self.firewall_snapshot_days) is not int or self.firewall_snapshot_days not in (0, 1, 7, 30, 90)
+                or type(self.firewall_admin_minutes) is not int or self.firewall_admin_minutes not in ADMIN_MINUTES
                 or self.firewall_backend not in ('auto', 'ufw', 'firewalld', 'nftables')
                 or any(type(flag) is not bool for flag in
                        (self.firewall_enabled, self.threat_ips, self.threat_domains,
@@ -324,6 +327,7 @@ class Settings:
                    firewall_enabled=data.get('firewall_enabled', False),
                    firewall_backend=data.get('firewall_backend', 'auto'),
                    firewall_snapshot_days=data.get('firewall_snapshot_days', 7),
+                   firewall_admin_minutes=data.get('firewall_admin_minutes', DEFAULT_ADMIN_MINUTES),
                    threat_ips=data.get('threat_ips', False),
                    threat_domains=data.get('threat_domains', False),
                    threat_hagezi_ips=data.get('threat_hagezi_ips', False),

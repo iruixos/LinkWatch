@@ -20,7 +20,7 @@ from .activitycontroller import ActivityController, ReverseNames, ViewState
 from .activitystore import UsageWorker
 from .core import state_dir
 from .usage import Credit, Interval
-from .usageview import Applications, UsageView
+from .usageview import Applications, UsageView, warning_style
 
 
 def _label(text='', role='', *, selectable=False):
@@ -99,6 +99,9 @@ class SocketModel(QAbstractTableModel):
         self.all_rows = ()
         self.keys = []
         self.records = {}
+        self.findings = {}
+        self.shown_findings = {}
+        self.matches_only = False
         self.listening = False
         self.protocol = self.family = self.query = ''
         self.hide_loopback = False
@@ -137,6 +140,14 @@ class SocketModel(QAbstractTableModel):
             if self.trace and col == 5:
                 return str(_pid(row.socket) or '—')
             return _cells(row, self.listening)[col]
+        hit = self.shown_findings.get(row.key)
+        if hit:
+            if role == Qt.ItemDataRole.AccessibleDescriptionRole:
+                return hit.details
+            if self.colors:
+                style = warning_style(self.colors, role, col, 2 if self.listening else 3)
+                if style is not None:
+                    return style
         if self.trace and role == Qt.ItemDataRole.FontRole and col in (1, 2, 3, 5, 6):
             return mono(12)
         if self.trace and self.colors and role == Qt.ItemDataRole.DecorationRole:
@@ -152,10 +163,12 @@ class SocketModel(QAbstractTableModel):
                 return icon('vpn', c.accent, 15, axi=bool(c.ink))
         if role == Qt.ItemDataRole.ToolTipRole:
             if col == (5 if self.listening and not self.trace else 6):
-                return _tooltip(row.socket.route.detail)
-            if self.trace and col == 5:
-                return _tooltip(_owner_text(row))
-            return _tooltip(_owner_text(row) if col == 0 else _cells(row, self.listening)[col])
+                text = row.socket.route.detail
+            elif col == 0 or self.trace and col == 5:
+                text = _owner_text(row)
+            else:
+                text = _cells(row, self.listening)[col]
+            return _tooltip(hit.details + '\n\n' + text if hit else text)
         if role == Qt.ItemDataRole.ForegroundRole and self.colors:
             if row.missing_since is not None or row.stale:
                 return QColor(self.colors.muted)
@@ -175,7 +188,12 @@ class SocketModel(QAbstractTableModel):
             return False
         if self.hide_loopback and (item.local.loopback or (item.peer and item.peer.loopback)):
             return False
+        finding = self.findings.get(id(item))
+        if self.matches_only and not finding:
+            return False
         if self.query:
+            if finding and self.query in finding.summary.casefold():
+                return True
             text = ' '.join(_cells(row, self.listening)) + ' ' + _owner_text(row)
             return self.query in text.casefold()
         return True
@@ -207,6 +225,8 @@ class SocketModel(QAbstractTableModel):
         rows.sort(key=lambda r: (self._sort_key(r), r.key), reverse=self.descending)
         records = {r.key: r for r in rows}
         desired = list(records)
+        prior = self.shown_findings
+        self.shown_findings = {r.key: hit for r in rows if (hit := self.findings.get(id(r.socket)))}
         removed = []
         for i, key in enumerate(self.keys):
             if key not in records:
@@ -245,7 +265,8 @@ class SocketModel(QAbstractTableModel):
                     previous[key].socket.route != records[key].socket.route or
                     previous[key].stale != records[key].stale or
                     previous[key].missing_since != records[key].missing_since or
-                    previous[key].evidence != records[key].evidence)]
+                    previous[key].evidence != records[key].evidence or
+                    prior.get(key) != self.shown_findings.get(key))]
         if changed:
             self.dataChanged.emit(self.index(changed[0], 0), self.index(changed[-1], 6))
 
@@ -276,6 +297,12 @@ class SocketDetails(QDialog):
         title = _label(item.application, 'section')
         title.setWordWrap(True)
         box.addWidget(title)
+        self.socket_key = row.key
+        self.match = _label('', selectable=True)
+        self.match.setWordWrap(True)
+        self.match.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        box.addWidget(self.match)
+        self.show_match(parent.model.findings.get(id(item)), parent.model.colors)
         grid = QGridLayout()
         grid.setColumnStretch(1, 1)
         grid.setHorizontalSpacing(18)
@@ -355,6 +382,11 @@ class SocketDetails(QDialog):
         width = max(530, self.minimumSizeHint().width())
         self.resize(width, max(390, box.totalHeightForWidth(width)))
 
+    def show_match(self, hit, colors):
+        self.match.setText(hit.details if hit else '')
+        self.match.setVisible(bool(hit))
+        status_color(self.match, colors.warn if hit and colors else '')
+
     def request_name(self):
         self.name.setText('Looking up…')
         self.name.setToolTip('')
@@ -415,7 +447,7 @@ class SocketInspector(Inspector):
             self.name.setCursorPosition(0)
             self.lookup.setEnabled(True)
 
-    def show_row(self, row, traffic, c):
+    def show_row(self, row, traffic, c, hit=None):
         item = row.socket
         endpoint = item.peer or item.local
         target = row.key, endpoint.address
@@ -444,6 +476,9 @@ class SocketInspector(Inspector):
             note += ' A default peer does not prove transfer.'
         if not endpoint.ip.is_unspecified:
             note += '\n\nLook up name sends this IP to your system resolver.'
+        if hit:
+            fields.insert(0, ('Related peer' if hit.related else 'List match', hit.indicator))
+            note = hit.details + '\n\n' + note
         self.present(item.application, fields, note, changed=changed, colors=c)
 
 
@@ -469,6 +504,10 @@ class ActivityPage(TracePanel):
         self.controller.measured.connect(self._record)
         self.resolver = ReverseNames(self)
         self.dialog = None
+        self.watch = None
+        self.match_expiry = QTimer(self)
+        self.match_expiry.setSingleShot(True)
+        self.match_expiry.timeout.connect(self._indicators_changed)
         self.state = ViewState()
         self._batch = False
         self._selected_key = None
@@ -532,6 +571,12 @@ class ActivityPage(TracePanel):
         self.pause.setToolTip('Freeze this view and stop socket collection')
         for item in (self.protocol, self.family, self.hide_loopback, self.pause):
             bar.addWidget(item)
+        self.matches = QPushButton('Matches')
+        self.matches.setAccessibleName('Show only connections, related binds or apps with list matches')
+        self.matches.setCheckable(True)
+        self.matches.hide()
+        self.matches.toggled.connect(self._filter)
+        bar.insertWidget(2, self.matches)
         self.pause.toggled.connect(self.controller.set_paused)
         self.search.textChanged.connect(self._filter)
         self.protocol.currentIndexChanged.connect(self._filter)
@@ -609,8 +654,61 @@ class ActivityPage(TracePanel):
         self.controller.invalidated.connect(self._cancel)
         self._filter()
 
+    def set_watch(self, watch):
+        self.watch = watch
+        watch.changed.connect(self._indicators_changed)
+        self._indicators_changed()
+
+    def _check_matches(self):
+        self.match_expiry.stop()
+        previous = self.model.findings
+        findings = {}
+        if ((self.active or self.controller.visible) and self.view < 3 and self.watch
+                and self.state.status in ('Live', 'Partial visibility')):
+            findings, seconds = self.watch.current(self.state.rows)
+            if seconds:
+                self.match_expiry.start(min(60_000, int(seconds * 1000) + 10))
+        self.model.findings = findings
+        if self.dialog:
+            hit = next((findings.get(id(r.socket)) for r in self.state.rows
+                        if r.key == self.dialog.socket_key), None)
+            self.dialog.show_match(hit, self.model.colors)
+        return previous != findings
+
+    def _indicators_changed(self):
+        if self._check_matches() or self.matches.isChecked():
+            self._filter()
+        else:
+            self._match_button()
+
+    def _match_button(self):
+        available = bool(self.watch and self.watch.selected and self.watch.mode != 'off')
+        self.matches.setVisible(available and self.view != 3)
+        if not available:
+            self.matches.setToolTip('')
+            self.matches.setAccessibleDescription('')
+            return
+        count = (sum(bool(node.hits) for node in self.applications.entries.roots)
+                 if self.view == 2 else len(self.model.shown_findings))
+        label = ('connections', 'related listening ports', 'applications', '')[self.view]
+        ready = self.watch.lists_ready
+        self.matches.setText(f'Matches · {count:,}' if ready else 'Lists…')
+        self.matches.setEnabled(bool(count or self.matches.isChecked()))
+        tip = (f'{count:,} matching {label} within the current filters. Show only matches. '
+               'A warning is a reason to investigate. A list match alone cannot prove malicious activity.'
+               if ready else 'No current list is available. Check Firewall → Alerts.')
+        if self.view == 1:
+            tip += ' A related port shares a local bind with a matching peer.'
+        tip += '\n\n' + self.watch.summary()
+        self.matches.setToolTip(_tooltip(tip))
+        self.matches.setAccessibleDescription(tip)
+        c = self.model.colors
+        self.matches.setIcon(icon('alert', c.warn if count else c.muted, 15, axi=bool(c.ink))
+                             if c and not self.matches.isChecked() else QIcon())
+
     def set_appearance(self, colors):
         self.model.colors = colors
+        self._match_button()
         self.table.viewport().update()
         self.applications.entries.colors = colors
         self.applications.viewport().update()
@@ -804,12 +902,15 @@ class ActivityPage(TracePanel):
         self.usage.paused = self.controller.paused
         self.usage.set_active(active and self.view == 3)
         if not active:
+            self.match_expiry.stop()
+            self.matches.setChecked(False)
             self.search.clear()
             self.table.clearSelection()
 
     def shutdown(self):
         self.inspector.clear()
         self.clear_timer.stop()
+        self.match_expiry.stop()
         self.usage.set_active(False)
         self.controller.shutdown()
         self.worker.shutdown()
@@ -828,6 +929,7 @@ class ActivityPage(TracePanel):
         self.applications.setVisible(index == 2)
         self.usage.setVisible(index == 3)
         if index != 2:
+            self.applications.entries.findings = {}
             self.applications.replace_nodes([])
         if index < 2 and self.model.listening != bool(index):
             self.model.listening = bool(index)
@@ -838,10 +940,12 @@ class ActivityPage(TracePanel):
                 self.table.sortByColumn(5, self.table.horizontalHeader().sortIndicatorOrder())
             self.table.setAccessibleName('Listening ports' if index else 'Live connections')
         self.set_active(self.active or self.controller.visible)
+        self._check_matches()
         self._filter()
 
     def present(self, state):
         self.state = state
+        self._check_matches()
         self.usage.paused = self.controller.paused
         self.pause.setChecked(self.controller.paused)
         self.pause.setText('Resume' if self.controller.paused else 'Pause')
@@ -857,10 +961,17 @@ class ActivityPage(TracePanel):
         self.model.protocol = self.protocol.currentText() if self.protocol.currentIndex() else ''
         self.model.family = (0, 4, 6)[self.family.currentIndex()]
         self.model.hide_loopback = self.hide_loopback.isChecked()
+        if self.matches.isChecked() and (not self.watch or self.watch.mode == 'off'
+                                         or not self.watch.lists_ready or self.state.status == 'Paused'):
+            self.matches.blockSignals(True)
+            self.matches.setChecked(False)
+            self.matches.blockSignals(False)
+        self.model.matches_only = self.matches.isChecked()
         self.model.all_rows = self.state.rows if self.view < 2 else ()
         if self.view == 2:
             self.applications.entries.groups(self.state.traffic, self.model.query, self.model.protocol,
-                                             self.model.family, self.model.hide_loopback, self.model.routes)
+                                             self.model.family, self.model.hide_loopback, self.model.routes,
+                                             findings=self.model.findings, matches_only=self.model.matches_only)
             message = {'Off': 'Socket monitoring is off. Open Preferences → Monitoring to enable it.',
                        'Checking…': 'Reading local sockets…',
                        'Unavailable': 'Socket inventory unavailable. Retrying automatically.',
@@ -878,6 +989,7 @@ class ActivityPage(TracePanel):
         finally:
             self._batch = False
         n = self.model.rowCount()
+        self._match_button()
         state = self.state
         self._summary()
         if self.view != 3:
@@ -956,7 +1068,7 @@ class ActivityPage(TracePanel):
         self._selected_key = row.key if row and self.view < 2 else None
         inline = bool(row and self.model.trace and self.model.colors and self.width() >= 1100 and self.view < 2)
         if inline:
-            self.inspector.show_row(row, self.state.traffic, self.model.colors)
+            self.inspector.show_row(row, self.state.traffic, self.model.colors, self.model.findings.get(id(row.socket)))
         else:
             self.inspector.clear()
         application = self.view == 2 and self.model.trace
@@ -985,6 +1097,14 @@ class ActivityPage(TracePanel):
             text = 'A listening port or UDP bind does not prove reachability. Select a row for details.'
         else:
             text = 'Route hints use local observations. Marks, proxies and policy rules can change the actual path.'
+        warning = ''
+        if self.view == 2:
+            warning = self.applications.selected_warning()
+        elif row and (hit := self.model.findings.get(id(row.socket))):
+            warning = hit.details
+        status_color(self.brief, self.model.colors.warn if warning and self.model.colors else '')
+        if warning:
+            text = warning.replace('\n', '  ·  ')
         self.brief.setToolTip(_tooltip(text))
         self.brief.setAccessibleName(text)
         self.brief.setText(self.brief.fontMetrics().elidedText(text, Qt.TextElideMode.ElideRight,

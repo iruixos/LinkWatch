@@ -17,7 +17,7 @@ import struct
 import sys
 
 from . import firewall_access as access
-from .firewall import Change, FirewallError, Host, Spec, plan, require, risks
+from .firewall import ADMIN_MINUTES, DEFAULT_ADMIN_MINUTES, Change, FirewallError, Host, Spec, plan, require, risks
 from .systemtools import OUTPUT_LIMIT, SYSTEM_PATH, session_time
 
 SEALS = fcntl.F_SEAL_WRITE | fcntl.F_SEAL_GROW | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_SEAL
@@ -124,8 +124,9 @@ class _Peer:
             return True
 
 
-def serve(channel, manager, domains, *, execute=access.execute):
-    deadline = session_time() + access.ADMIN_SECONDS
+def serve(channel, manager, domains, minutes=DEFAULT_ADMIN_MINUTES, *, execute=access.execute):
+    # Only the original launch can select a duration. IPC can never reset this deadline.
+    deadline = session_time() + access.admin_seconds(minutes)
     cancel = _Peer(channel)
 
     def run(name, args, elevated=False):
@@ -151,8 +152,9 @@ def main():
     try:
         require(os.geteuid() == 0 and sys.flags.isolated and sys.flags.no_site and sys.flags.dont_write_bytecode)
         require(fcntl.fcntl(0, fcntl.F_GET_SEALS) & SEALS == SEALS)
-        require(len(sys.argv) == 4 and sys.argv[1] == 'LinkWatch-Firewall'
-                and sys.argv[2] in access.TOOLS and sys.argv[3] in ('rules', 'rules-and-dns'))
+        require(len(sys.argv) == 5 and sys.argv[1] == 'LinkWatch-Firewall'
+                and sys.argv[2] in access.TOOLS and sys.argv[3] in ('rules', 'rules-and-dns')
+                and sys.argv[4] in tuple(map(str, ADMIN_MINUTES)))
         with socket.socket(fileno=1) as channel:
             pid, uid, _ = struct.unpack('3i', channel.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
             require(channel.family == socket.AF_UNIX and pid == os.getppid()
@@ -161,6 +163,6 @@ def main():
             os.environ.update(PATH=SYSTEM_PATH, LC_ALL='C.UTF-8')
             os.chdir('/')
             os.umask(0o077)
-            serve(channel, sys.argv[2], sys.argv[3] == 'rules-and-dns')
+            serve(channel, sys.argv[2], sys.argv[3] == 'rules-and-dns', int(sys.argv[4]))
     except (OSError, ValueError, EOFError, RecursionError, TypeError):
         return

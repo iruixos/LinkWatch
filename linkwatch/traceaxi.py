@@ -12,6 +12,8 @@ from .appearance import (AXI_CONTROL, AXI_CONTROL_HOVER, AXI_CONTROL_OFFSET,
 # Standard symbols are from axi-design 1.50.0. LinkWatch-specific symbols follow
 # the same square ends, mitered joins, 3-unit stroke and 45-degree diagonals.
 SHAPES = {
+    'lock': '<path d="M4.5 11.5 L19.5 11.5 L19.5 21.5 L4.5 21.5 Z"/><path d="M8.5 11.5 L8.5 6.5 L15.5 6.5 L15.5 11.5"/>',
+    'unlock': '<path d="M4.5 11.5 L19.5 11.5 L19.5 21.5 L4.5 21.5 Z"/><path d="M8.5 11.5 L8.5 6.5 L15.5 6.5"/>',
     'events': '<path d="M5.5 2.5 L14.5 2.5 L19.5 7.5 L19.5 21.5 L5.5 21.5 Z M14.5 2.5 L14.5 7.5 L19.5 7.5 M8.5 12.5 L15.5 12.5 M8.5 16.5 L15.5 16.5"/>',
     'stability': '<path d="M2.5 12 L6 12 L9.5 15.5 L15.5 9.5 L18 12 L21.5 12"/>',
     'settings': '<path d="M5.5 5.5 L10.5 5.5 L10.5 2.5 L13.5 2.5 L13.5 5.5 L18.5 5.5 L18.5 10.5 L21.5 10.5 L21.5 13.5 L18.5 13.5 L18.5 18.5 L13.5 18.5 L13.5 21.5 L10.5 21.5 L10.5 18.5 L5.5 18.5 L5.5 13.5 L2.5 13.5 L2.5 10.5 L5.5 10.5 Z"/><path d="M12 10 L14 12 L12 14 L10 12 Z" fill="currentColor" stroke="none"/>',

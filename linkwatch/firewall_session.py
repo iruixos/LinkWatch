@@ -19,14 +19,14 @@ from threading import Event, Lock, Thread
 from zipfile import ZipFile, ZipInfo
 
 from . import firewall_access as access
-from .firewall import FirewallError, require
+from .firewall import DEFAULT_ADMIN_MINUTES, FirewallError, require
 from .firewall_helper import ENDED, HEADER, REQUEST_LIMIT, SEALS, encode_change, read_bytes
 from .systemtools import OUTPUT_LIMIT, SYSTEM_PATH, installed, session_time
 
 # These same files are included as data in the portable edition. Test the
 # fingerprint whenever changing them. Do not import the rest of LinkWatch.
 HELPER_FILES = ('systemtools.py', 'firewall.py', 'firewall_parse.py', 'firewall_access.py', 'firewall_helper.py')
-HELPER_SHA256 = '4d46ee1e70118eb0bc2295ea96b3573eaf6dd4502995cf6ad81d3696d2e5a74b'
+HELPER_SHA256 = '00345b8523262a0698cdf1e24f7ff0c8654335423cf2250b730e25310a02131b'
 DENIED = 'Authorization cancelled or unavailable. Check your desktop polkit agent.'
 UNAVAILABLE = 'Admin needs polkit (pkexec), a desktop authentication agent and system Python 3.10 or newer.'
 
@@ -56,12 +56,13 @@ def _sealed():
         raise
 
 
-def _launch(peer, manager, domains):
+def _launch(peer, manager, domains, minutes):
+    access.admin_seconds(minutes)
     auth, interpreter = installed('pkexec'), installed('python3')
     require(auth and interpreter and hasattr(os, 'memfd_create'), UNAVAILABLE)
     with _sealed() as helper:
         args = [auth, '--disable-internal-agent', interpreter, '-I', '-S', '-B', '/proc/self/fd/0',
-                'LinkWatch-Firewall', manager, 'rules-and-dns' if domains else 'rules']
+                'LinkWatch-Firewall', manager, 'rules-and-dns' if domains else 'rules', str(minutes)]
         return subprocess.Popen(args, stdin=helper, stdout=peer, stderr=subprocess.DEVNULL,
                                 env=dict(PATH=SYSTEM_PATH, LC_ALL='C.UTF-8'), cwd='/', close_fds=True)
 
@@ -69,8 +70,10 @@ def _launch(peer, manager, domains):
 class AdminSession:
     """Only start() can ask for authorisation, and only once for this object."""
 
-    def __init__(self, manager, domains):
+    def __init__(self, manager, domains, minutes=DEFAULT_ADMIN_MINUTES):
         require(manager in access.TOOLS)
+        self.minutes = minutes
+        self.limit = access.admin_seconds(minutes)
         self.manager = manager
         self.domains = bool(domains)
         self.expires = 0.
@@ -93,11 +96,11 @@ class AdminSession:
                 with peer:
                     self.channel.settimeout(.25)
                     require(not self.closed.is_set(), ENDED)
-                    self.child = _launch(peer, self.manager, self.domains)
+                    self.child = _launch(peer, self.manager, self.domains, self.minutes)
                 code, text = self._receive(session_time() + 100)
                 deadline = float(text)
                 now = session_time()
-                require(code == 0 and now < deadline <= now + access.ADMIN_SECONDS and not self.closed.is_set(), ENDED)
+                require(code == 0 and now < deadline <= now + self.limit and not self.closed.is_set(), ENDED)
                 self.expires = deadline
             except FirewallError:
                 self.close()

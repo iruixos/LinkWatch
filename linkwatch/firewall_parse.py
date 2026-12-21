@@ -1,6 +1,8 @@
 """Read firewall inventories conservatively. Unrecognised rules have no write action."""
 from __future__ import annotations
 
+from collections import Counter
+from dataclasses import replace
 import json
 import re
 
@@ -54,6 +56,79 @@ def _ufw_spec(direction, dst, src, action):
     return _simple(Spec(direction, action.lower(), peer, proto, port, interface))
 
 
+def _ufw_profile(direction, dst, src, action):
+    """Recognise exactly one expanded application service, never a local-address filter."""
+    match = re.fullmatch(r'(?:(\S+) )?([0-9:]+/(?:tcp|udp)) \(([^()]+)( \(v6\))?\)(?: on (\S+))?', dst)
+    if not match:
+        return None
+    address, service, profile, marker, interface = match.groups()
+    v6 = bool(marker)
+    if direction == 'in':
+        if address or src.endswith(' (v6)') and not v6 or src == 'Anywhere' and v6:
+            return None
+        peer = src.removesuffix(' (v6)')
+    else:
+        local, _, interface_out = src.partition(' on ')
+        # An explicit IPv6 destination suppresses UFW's marker on the
+        # application name. Require the source column to agree with the peer.
+        if address and not marker:
+            v6 = local == 'Anywhere (v6)'
+        if interface or local != ('Anywhere (v6)' if v6 else 'Anywhere'):
+            return None
+        peer, interface = address or 'Anywhere', interface_out
+    if peer == 'Anywhere':
+        peer = '::/0' if v6 else '0.0.0.0/0'
+    spec = _simple(Spec(direction, action.lower(), peer, interface=interface or '',
+                        profile=profile, services=service))
+    if not spec or spec.family != (6 if v6 else 4):
+        return None
+    # Numbered status represents the whole profile once per family.
+    name = profile + (marker or '')
+    if address:
+        name = address + ' ' + name
+    if direction == 'in' and interface:
+        name += ' on ' + interface
+    return spec, name
+
+
+def _ufw_groups(rows):
+    """Keep adjacent services together. Split, duplicate or invalid groups stay read-only."""
+    grouped = []
+    counts = Counter()
+    keys = []
+    for row in rows:
+        spec = row.spec or row.protected
+        if not spec or not spec.profile:
+            grouped.append(row)
+            keys.append(None)
+            continue
+        key = spec.direction, spec.profile.casefold(), spec.peer, spec.interface
+        if keys and keys[-1] == key and row.detail == grouped[-1].detail:
+            previous = grouped[-1]
+            if bool(row.spec) == bool(previous.spec):
+                first = previous.spec or previous.protected
+                combined = _simple(replace(spec, services=first.services + '|' + spec.services))
+                if combined:
+                    grouped[-1] = (replace(previous, spec=combined) if row.spec
+                                   else replace(previous, protected=combined))
+                    continue
+        counts[key] += 1
+        keys.append(key)
+        grouped.append(row)
+    return tuple(replace(row, protected=row.spec, spec=None) if row.spec and key and counts[key] > 1 else row
+                 for row, key in zip(grouped, keys))
+
+
+def ufw_profile_info(text, spec):
+    """The installed profile must still expand to all and only the reviewed ports."""
+    lines = text.strip().splitlines()
+    headers = [i for i, line in enumerate(lines) if line in ('Port:', 'Ports:')]
+    require(len(headers) == 1 and lines[0] == 'Profile: ' + spec.profile
+            and sum(line.startswith('Profile:') for line in lines) == 1
+            and sorted(line.strip() for line in lines[headers[0]+1:]) == sorted(spec.services.split('|')),
+            'The UFW application profile differs from the reviewed services. No change was made.')
+
+
 def ufw(text):
     if text.strip() == 'Status: inactive':
         return Report('ufw', 'inactive', 'UFW is inactive. Change its state using your system tools.')
@@ -76,21 +151,23 @@ def ufw(text):
             scope = scopes[direction == 'out']
             dst, src = fields[1].strip(), fields[4].strip()
             base = re.split(r'\s+(?:#|\(log(?:-all)?\))', src, maxsplit=1)[0].strip()
-            if base != src or fields[2] == 'LIMIT':
+            readonly = base != src or fields[2] == 'LIMIT'
+            action = 'ALLOW' if readonly else fields[2]
+            item = _ufw_spec(direction, dst, base, action)
+            if not item and (profile := _ufw_profile(direction, dst, base, action)):
+                item, name = profile
+                line = f'{name} {fields[2]} {fields[3]} {src}'
+            if readonly:
                 # UFW can overwrite a comment, log setting or LIMIT using an add.
-                protected = _ufw_spec(direction, dst, base, 'ALLOW')
-            else:
-                item = _ufw_spec(direction, dst, src, fields[2])
+                protected, item = item, None
         rules.append(Rule(scope, plain(' '.join(line.split()), 500), item, protected=protected))
     return Report('ufw', 'active', 'UFW user rules · earlier matches take precedence.',
-                  scopes, tuple(rules), (log[2] or 'off') if log else '')
+                  scopes, _ufw_groups(rules), (log[2] or 'off') if log else '')
 
 
-def ufw_position(text, report, anchor):
-    """Only a fresh, unambiguous full numbered listing can supply a UFW index."""
-    from collections import Counter
-    message = 'Could not verify the UFW insertion point. Refresh or restore with the system tools.'
-    require(text.startswith('Status: active') and anchor.spec is not None, message)
+def ufw_numbered(text):
+    message = 'Could not verify the current UFW rule listing. Refresh the rules.'
+    require(text.startswith('Status: active'), message)
     rows = []
     for line in text.splitlines():
         if not line.lstrip().startswith('['):
@@ -98,7 +175,14 @@ def ufw_position(text, report, anchor):
         match = re.fullmatch(r'\[\s*(\d{1,6})\]\s+(.+)', line.strip())
         require(match and int(match[1]) == len(rows) + 1, message)
         rows.append(' '.join(match[2].split()).removesuffix(' (out)'))
-    require(Counter(rows) == Counter(r.detail for r in report.rules)
+    return rows
+
+
+def ufw_position(text, report, anchor):
+    """Only a fresh, unambiguous full numbered listing can supply a UFW index."""
+    message = 'Could not verify the UFW insertion point. Refresh or restore with the system tools.'
+    rows = ufw_numbered(text)
+    require(anchor.spec is not None and Counter(rows) == Counter(r.detail for r in report.rules)
             and rows.count(anchor.detail) == 1, message)
     # Reordering within a family and direction changes evaluation order.
     group = [r.detail for r in report.rules if r.scope == anchor.scope and r.family == anchor.family]

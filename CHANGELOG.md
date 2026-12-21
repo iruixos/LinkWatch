@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.0-beta.16 · December 21, 2026
+
+- **Firewall** shows a padlock and a second **Admin…** button when rules are protected. The top button pulses twice unless motion is reduced. Choose an Admin limit of 1, 5, 10, 15 or 30 minutes in Preferences. Five minutes remains the default.
+- **New rule** and **Edit rule** list physical and virtual adapters for UFW and nftables, including unmonitored devices. Choose **Custom** for an exact name. An existing rule keeps its interface even if the adapter is disconnected.
+- **UFW application rules** such as KDE Connect now show their services together per IP family. Review a deletion with **APPLY**. LinkWatch checks the current profile, preserves the other family and supports verified undo and snapshot recovery when the original rule can be reproduced.
+- **Network activity** highlights matching connections, related listening ports and application branches using the optional Firewall lists. Filter by **Matches** or inspect the evidence. LinkWatch adds no automatic DNS lookups or firewall changes.
+
 ## 1.1.0-beta.15 · December 21, 2026
 
 - **Wi-Fi** identifies the driver’s measured signal as RSSI in dBm. The percentage still comes from NetworkManager.

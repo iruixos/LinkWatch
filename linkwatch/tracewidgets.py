@@ -16,6 +16,8 @@ from .header_art import trace_skyline
 # The 24-unit vector artwork from the LinkWatch Trace mockup. No desktop
 # icon pack, web engine, icon font or external assets are required.
 _SHAPES = {
+    'lock': '<rect x="4" y="10" width="16" height="12" rx="2"/><path d="M7 10V7a5 5 0 0 1 10 0v3M12 14v4"/>',
+    'unlock': '<rect x="4" y="10" width="16" height="12" rx="2"/><path d="M7 10V7a5 5 0 0 1 10 0M12 14v4"/>',
     'general': '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
     'events': '<path d="M19 15V5a2 2 0 0 0-2-2H7a2 2 0 0 0-2 2v12a4 4 0 0 0 4 4h8a4 4 0 0 0 4-4v-2h-9v2a4 4 0 0 1-3 4M9 7h6M9 11h5"/>',
     'stability': '<path d="M2 12h4l3-9 5 18 3-9h5"/>',

@@ -10,8 +10,8 @@ from PySide6.QtCore import QObject, QTimer, Signal
 from .firewall import FirewallError
 from .firewall_access import CACHE_READ, execute, inspect
 from .jobs import Request
-from .threats import (DAY, FEEDS, Alert, Feed, assess, blocked_record, cache_matches, canonical,
-                      domain, listed, load, socket_draft)
+from .threats import (DAY, EXPIRES, FEEDS, Alert, Feed, Finding, assess, blocked_record, cache_matches,
+                      canonical, domain, listed, load, related_listeners, socket_draft)
 
 
 def _boot_time():
@@ -161,11 +161,16 @@ class ThreatWatch(QObject):
         else:
             self.report = None
             self.report_until = _boot_time() + 150 if report else 0
+        self.changed.emit()
 
     def _available(self, suffix):
         now = time.time()
         return tuple(self.feeds[k] for k in self.selected if k.endswith(suffix)
                      and k in self.feeds and self.feeds[k].usable(now))
+
+    @property
+    def lists_ready(self):
+        return bool(self._available('ips') or self._available('domains'))
 
     def set_session(self, session):
         if self.session is session:
@@ -200,15 +205,18 @@ class ThreatWatch(QObject):
 
     def reverse(self, address, name):
         """Only names returned by a lookup that the user requested."""
-        if not any(listed(name, feed.entries) for feed in self._available('domains')):
-            return
         try:
             ip = canonical(address.split('%')[0])
         except ValueError:
             return
-        if len(self.reverse_names) >= 64:
+        if not any(listed(name, feed.entries) for feed in self._available('domains')):
+            if self.reverse_names.pop(ip, None):
+                self.changed.emit()
+            return
+        if ip not in self.reverse_names and len(self.reverse_names) >= 64:
             self.reverse_names.pop(next(iter(self.reverse_names)))
         self.reverse_names[ip] = (domain(name), _boot_time() + 180)
+        self.changed.emit()
 
     def _match(self, ip, now, ips, domains):
         sources = [feed.title for feed in ips if ip in feed.entries]
@@ -220,6 +228,51 @@ class ThreatWatch(QObject):
                     if hits:
                         return entry[0], ' + '.join(sources + hits) + ' · ' + title
         return (str(ip), ' + '.join(sources)) if sources else None
+
+    def current(self, rows):
+        """Project unexpired evidence onto this live inventory, independent of alert history.
+
+        The keys live only as long as the view holds these exact socket objects.
+        No new downloads, DNS queries, firewall reads or authentication here.
+        """
+        if not self.selected or self.mode == 'off':
+            return {}, 0
+        now = _boot_time()
+        ips, domains = self._available('ips'), self._available('domains')
+        if not ips and not domains:
+            return {}, 0
+        report = self.report if now < self.report_until else None
+        remaining = min(feed.updated + EXPIRES - time.time() for feed in (*ips, *domains))
+        if report:
+            remaining = min(remaining, self.report_until - now)
+        findings = {}
+        peers = {}
+        for row in rows:
+            sock = row.socket
+            if row.stale or row.missing_since is not None or sock.listener or not sock.peer:
+                continue
+            ip = canonical(sock.peer.ip)
+            if ip not in peers:
+                peers[ip] = self._match(ip, now, ips, domains)
+            match = peers[ip]
+            if not match:
+                continue
+            draft = socket_draft(sock, row.evidence)
+            if not draft:
+                continue
+            assessment = assess(report, draft)
+            if assessment == 'Likely block' and not self.blocked:
+                continue
+            is_domain = match[0] != draft.peer
+            if is_domain:
+                for mapping in (self.names, self.reverse_names):
+                    entry = mapping.get(ip)
+                    if entry and entry[1] > now:
+                        remaining = min(remaining, entry[1] - now)
+            direct = not is_domain or any(ip in feed.entries for feed in ips)
+            findings[id(sock)] = Finding(*match, f'{sock.protocol} · {sock.peer}', assessment, is_domain, direct)
+        related_listeners(rows, findings)
+        return findings, max(.1, remaining)
 
     def observe(self, sample):
         if not self.selected or self.mode == 'off':

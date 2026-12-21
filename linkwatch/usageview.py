@@ -34,24 +34,35 @@ def _rate(value):
     return f'{value:,.3f}' if 0 < value < 1 else f'{value:,.2f}'
 
 
-def _matches(flow, query, protocol, family, hide_loopback, routes=None):
+def _matches(flow, query, protocol, family, hide_loopback, routes=None, *, finding=None):
     s = flow.socket
     if (not s.route.matches(routes) or (protocol and s.protocol != protocol) or (family and s.local.ip.version != family)
             or (hide_loopback and flow.loopback)):
         return False
-    if not query:
+    if not query or finding and query in finding.summary.casefold():
         return True
     return query in (f'{flow.label} {s.protocol} {s.local} {s.peer or ""} {s.route.label} ' +
                      ' '.join(f'{o.name} {o.pid}' for o in s.owners)).casefold()
 
 
+def warning_style(c, role, col, endpoint=None):
+    """Consistent warning roles on socket rows and their application tree."""
+    if not col and role == ROLE.DecorationRole:
+        return icon('alert', c.warn, 17, c.warn, axi=bool(c.ink))
+    if col in (0, endpoint) and role == ROLE.ForegroundRole:
+        return QColor(c.warn)
+    if role == ROLE.BackgroundRole:
+        return QColor(tint(c.card, c.warn, .09))
+
+
 class _Node:
     """A group, a process or a single flow. Expand children on demand."""
-    def __init__(self, parent, key, label, flows, elapsed):
+    def __init__(self, parent, key, label, flows, elapsed, findings):
         self.parent = parent
         self.row = 0
         self.key = key
         self.flows = flows
+        self.hits = tuple(findings[id(f.socket)] for f in flows if id(f.socket) in findings) if findings else ()
         self.children = None
         self.level = parent.level + 1 if parent else 0
         measured = [f.amount for f in flows if f.amount is not None]
@@ -69,9 +80,22 @@ class _Node:
                        _rate(self.rates[0]), _rate(self.rates[1]))
         self.order = (label.casefold(), scope, (len(measured), len(flows)), *self.rates)
 
+    @property
+    def warning(self):
+        if not self.hits:
+            return ''
+        if self.level == 2:
+            return self.hits[0].details
+        count = len(self.hits)
+        detail = '\n'.join(dict.fromkeys(hit.details for hit in self.hits[:3]))
+        return (f'{count} matching socket{"s" if count != 1 else ""}  ·  Expand to inspect each peer.\n'
+                + detail + '\nThe match concerns a peer. Check the program’s activity before drawing conclusions.')
+
     def tooltip(self):
         reasons = sorted({f.reason for f in self.flows if f.reason})
         text = [self.values[0], f'{self.values[2]} sockets measured']
+        if self.hits:
+            text.append(self.warning)
         if self.level == 2:
             sock = self.flows[0].socket
             text.append(f'{sock.protocol} · IPv{sock.local.ip.version}')
@@ -89,6 +113,7 @@ class ApplicationModel(QAbstractItemModel):
         super().__init__(tree)
         self.tree = tree
         self.roots = []
+        self.findings = {}
         self.colors = None
         self.elapsed = 0.
         self.peaks = (0., 0.)
@@ -116,11 +141,13 @@ class ApplicationModel(QAbstractItemModel):
         if self.roots:
             self.tree.replace_nodes(self.roots)
 
-    def groups(self, traffic, *filters):
+    def groups(self, traffic, *filters, findings=None, matches_only=False):
+        self.findings = findings or {}
         groups = defaultdict(list)
         sockets = measured = received = sent = 0
         for flow in traffic.flows:
-            if _matches(flow, *filters):
+            finding = self.findings.get(id(flow.socket))
+            if (finding or not matches_only) and _matches(flow, *filters, finding=finding):
                 groups[flow.application, flow.loopback].append(flow)
                 if not flow.loopback:
                     sockets += 1
@@ -142,7 +169,7 @@ class ApplicationModel(QAbstractItemModel):
             name = flows[0].label
             if len(names[name]) > 1:
                 name += ' · ' + key[0][:6]
-            roots.append(_Node(None, key, name, flows, traffic.elapsed))
+            roots.append(_Node(None, key, name, flows, traffic.elapsed, self.findings))
         self.elapsed = traffic.elapsed
         self.peaks = tuple(max((node.rates[n] or 0 for node in roots), default=0.) for n in (0, 1))
         self.tree.replace_nodes(roots)
@@ -163,13 +190,13 @@ class ApplicationModel(QAbstractItemModel):
                 for key, flows in groups.items():
                     owner = flows[0].owner
                     name = f'PID {owner.pid} · {owner.name}' if owner else 'No unique process'
-                    children.append(_Node(node, (*node.key, key), name, flows, self.elapsed))
+                    children.append(_Node(node, (*node.key, key), name, flows, self.elapsed, self.findings))
             else:
                 for i, flow in enumerate(node.flows):
                     sock = flow.socket
                     label = str(sock.peer) if sock.peer else f'Bound · {sock.local}'
                     key = (*node.key, sock.identity or (sock.local, sock.peer, i))
-                    children.append(_Node(node, key, label, [flow], self.elapsed))
+                    children.append(_Node(node, key, label, [flow], self.elapsed, self.findings))
             self._sort(children)
             node.children = children
         return node.children
@@ -216,6 +243,11 @@ class ApplicationModel(QAbstractItemModel):
             return node.values[col]
         if role == ROLE.ToolTipRole:
             return node.tooltip()
+        if node.hits:
+            if role == ROLE.AccessibleDescriptionRole:
+                return node.warning
+            if self.colors and (style := warning_style(self.colors, role, col)) is not None:
+                return style
         if role == ROLE.TextAlignmentRole and col >= 2:
             return ALIGN.AlignRight | ALIGN.AlignVCenter
         if role == ROLE.ForegroundRole and self.colors:
@@ -274,6 +306,10 @@ class Applications(QTreeView):
         self.empty.setAlignment(ALIGN.AlignCenter)
         self.empty.setWordWrap(True)
         self.empty.hide()
+
+    def selected_warning(self):
+        rows = self.selectionModel().selectedRows()
+        return rows[0].internalPointer().warning if rows else ''
 
     def selected_socket(self):
         rows = self.selectionModel().selectedRows()

@@ -1,11 +1,13 @@
 """Local drafts and the final review. These dialogs never run a system command."""
 from __future__ import annotations
 
+from html import escape
+
 from PySide6.QtWidgets import (QFormLayout, QHBoxLayout, QLineEdit,
     QMessageBox, QPlainTextEdit, QPushButton)
 
 from .system_dialog import SystemDialog, _choice, _label
-from .firewall import (ACTIONS, DIRECTIONS, MANAGERS, Change, FirewallError, Spec, comparison,
+from .firewall import (ACTIONS, DIRECTIONS, INTERFACE, MANAGERS, Change, FirewallError, Spec, comparison,
                        plan, policy_options, require, risks)
 from .firewall_history import restore_plans
 from .preference_widgets import Check
@@ -16,7 +18,7 @@ class RuleEditor(SystemDialog):
     def __init__(self, parent, report, original=None, draft=None):
         super().__init__(parent, 'Edit rule' if original else 'New rule',
                          f'{MANAGERS[report.backend]}  ·  {report.mode}  ·  Applies to all matching apps',
-                         'Review…', (590, 598))
+                         'Review…', (590, 658 if draft else 598))
         self.report, self.original, self.draft = report, original, draft
         self.proposal = None
         old = original.spec if original else None
@@ -24,7 +26,7 @@ class RuleEditor(SystemDialog):
             self.body.addWidget(_label(draft.summary, 'reviewNote'))
             self.body.addWidget(_label('Check the direction and port. The connection is a snapshot. '
                                         'A rule can also affect other local addresses or services.'))
-        form = QFormLayout()
+        self.form = form = QFormLayout()
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         form.setHorizontalSpacing(16)
         form.setVerticalSpacing(9)
@@ -41,8 +43,11 @@ class RuleEditor(SystemDialog):
         self.port.setPlaceholderText('1–65535')
         self.port.setMaxLength(16)
         self.all_ports = Check('All ports')
+        self.adapter = _choice([('', 'All interfaces')])
+        self.adapter.setAccessibleName('Interface')
         self.interface = QLineEdit()
-        self.interface.setPlaceholderText('All interfaces in this scope')
+        self.interface.setAccessibleName('Custom interface name')
+        self.interface.setPlaceholderText('Interface name, e.g. wg0')
         self.interface.setMaxLength(64)
         for title, control in (('Direction', self.direction), ('Scope', self.scope), ('Action', self.action),
                                ('Remote peer', self.peer), ('Protocol', self.protocol), ('Service port', self.port)):
@@ -52,15 +57,39 @@ class RuleEditor(SystemDialog):
                 continue
             if control is self.peer or control is self.port:
                 row = QHBoxLayout()
+                row.setSpacing(8)
                 row.addWidget(control, 1)
                 row.addWidget(self.any_peer if control is self.peer else self.all_ports)
                 form.addRow(title, row)
             else:
                 form.addRow(title, control)
         if report.backend != 'firewalld':
-            form.addRow('Interface', self.interface)
-            self.interface.setAccessibleName('Interface')
+            # Snapshot the full inventory, including unmonitored and virtual
+            # devices. A hotplug while editing must never change the selection.
+            window = parent.window()
+            aliases = getattr(getattr(window, 'settings', None), 'aliases', {})
+            for name, device in getattr(window, 'adapters', {}).items():
+                if name == 'lo':
+                    continue
+                self.adapter.addItem(device.display(aliases), name)
+                if not INTERFACE.fullmatch(name):
+                    item = self.adapter.model().item(self.adapter.count() - 1)
+                    item.setEnabled(False)
+                    item.setToolTip('This name cannot be represented safely in a rule.')
+            self.adapter.addItem('lo (Loopback)', 'lo')
+            self.adapter.addItem('Custom', None)
+            form.addRow('Interface', self.adapter)
+            form.addRow('Name', self.interface)
+            saved = old.interface if old else ''
+            index = self.adapter.findData(saved)
+            if index < 0:
+                self.interface.setText(saved)
+                index = self.adapter.count() - 1
+            self.adapter.setCurrentIndex(index)
+            self.adapter.currentIndexChanged.connect(self._interface_changed)
+            self._interface_changed()
         else:
+            self.adapter.hide()
             self.interface.hide()
         self.note = _label('')
         self.body.addWidget(self.note)
@@ -78,7 +107,6 @@ class RuleEditor(SystemDialog):
         self.action.setCurrentIndex(self.action.findData(old.action if old else ''))
         self.peer.setText(old.peer if old else draft.peer if draft else '')
         self.any_peer.setChecked(bool(old and not old.peer))
-        self.interface.setText(old.interface if old else '')
         self.protocol.setCurrentIndex(self.protocol.findData(old.protocol if old else draft.protocol if draft else 'tcp'))
         direction = old.direction if old else draft.direction if draft else ''
         if direction:
@@ -89,6 +117,12 @@ class RuleEditor(SystemDialog):
             self.port.setText(str(old.port) if old.port else '')
             self.all_ports.setChecked(not old.port)
         self._protocol()
+
+    def _interface_changed(self):
+        custom = self.adapter.currentIndex() >= 0 and self.adapter.currentData() is None
+        self.form.setRowVisible(self.interface, custom)
+        self.adapter.setToolTip('Use the exact Linux interface name.' if custom else
+                                '<span>' + escape(self.adapter.currentText()) + '</span>')
 
     def _protocol(self):
         any_protocol = self.protocol.currentData() == 'any'
@@ -123,6 +157,8 @@ class RuleEditor(SystemDialog):
         else:
             note = ('Remote source and local destination port.' if direction == 'in'
                     else 'Remote destination and its service port.')
+            if self.report.backend == 'firewalld':
+                note += '  Applies to the entire selected zone or policy.'
             if scope.context:
                 note += '  ' + scope.context
         self.note.setText(note)
@@ -137,9 +173,13 @@ class RuleEditor(SystemDialog):
             if not self.all_ports.isChecked():
                 require(raw.isascii() and raw.isdigit() and len(raw) <= 5 and 1 <= int(raw) <= 65535,
                         'Enter a port from 1 to 65535 or choose All ports.')
+            require(self.adapter.currentIndex() >= 0, 'Choose an interface or All interfaces.')
+            interface = self.adapter.currentData()
+            if interface is None:
+                interface = self.interface.text().strip()
+                require(interface, 'Enter a custom interface name or choose All interfaces.')
             spec = Spec(direction, self.action.currentData(), '' if self.any_peer.isChecked() else peer,
-                        self.protocol.currentData(), 0 if self.all_ports.isChecked() else int(raw),
-                        self.interface.text().strip())
+                        self.protocol.currentData(), 0 if self.all_ports.isChecked() else int(raw), interface)
             self.proposal = plan(self.report, Change('Edit' if self.original else 'Add', scope, spec, self.original))
         except FirewallError as exc:
             self.problem.setText(str(exc))
@@ -310,7 +350,7 @@ class SnapshotDialog(SystemDialog):
         lines = [f'{s.title}  ·  {s.policy or "—"}  {s.context}' for s in snapshot.scopes]
         if snapshot.logging:
             lines.append('Logging  ·  ' + snapshot.logging)
-        lines.extend(f'{r.scope.title}  ·  {r.detail}' for r in snapshot.rules)
+        lines.extend(f'{r.scope.title}  ·  {r.description}' for r in snapshot.rules)
         self.detail.setPlainText('\n'.join(lines))
         self.summary.setText(f'{len(snapshot.rules)} rules  ·  {len(snapshot.scopes)} scopes')
         try:

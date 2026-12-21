@@ -66,7 +66,8 @@ class Configuration(unittest.TestCase):
             self.assertFalse(old.firewall_enabled or old.threat_ips or old.threat_domains or
                              old.threat_hagezi_ips or old.threat_hagezi_domains or old.threat_blocked)
             self.assertEqual((old.firewall_backend, old.firewall_snapshot_days), ('auto', 7))
-            new = replace(old, firewall_enabled=True, firewall_backend='firewalld', threat_domains=True,
+            self.assertEqual(old.firewall_admin_minutes,5)
+            new = replace(old, firewall_admin_minutes=15, firewall_enabled=True, firewall_backend='firewalld', threat_domains=True,
                           threat_hagezi_ips=True, threat_hagezi_domains=True, firewall_snapshot_days=30)
             new.save(path)
             self.assertEqual(Settings.load(path), new)
@@ -74,6 +75,8 @@ class Configuration(unittest.TestCase):
     def test_invalid_controls_rejected(self):
         for key, value in [('firewall_enabled', 'false'), ('threat_ips', 1), ('threat_domains', {}),
                            ('firewall_backend', '../manager'), ('firewall_snapshot_days', True),
+                           ('firewall_admin_minutes', True), ('firewall_admin_minutes', 0),
+                           ('firewall_admin_minutes', 60), ('firewall_admin_minutes', 5.0),
                            ('firewall_snapshot_days', 999), ('threat_hagezi_domains', 'yes')]:
             with self.subTest(key=key), self.assertRaises(ValueError):
                 Settings(**{key: value})
@@ -94,6 +97,92 @@ class Configuration(unittest.TestCase):
                 replace(BLOCK, **attrs).checked()
         with self.assertRaises(FirewallError):
             plan(ufw(), Change('Enable', ufw().scopes[0]))
+
+
+def kde_connect():
+    return ufw(*[(f'1714:1764/{proto} (KDE Connect{family})', 'ALLOW IN', 'Anywhere' + family)
+                 for family in ('', ' (v6)') for proto in ('udp', 'tcp')])
+
+
+class UFWProfiles(unittest.TestCase):
+    def test_one_rule_per_family_exact_review_and_undo(self):
+        report = kde_connect()
+        self.assertEqual(len(report.rules), 2)
+        for row, peer in zip(report.rules, ('0.0.0.0/0', '::/0')):
+            self.assertEqual(row.spec.profile, 'KDE Connect')
+            self.assertEqual(row.spec.services, '1714:1764/udp|1714:1764/tcp')
+            change = plan(report, Change('Delete', row.scope, original=row))
+            self.assertEqual(change.steps[0].arguments,
+                             ('delete', 'allow', 'in', 'from', peer, 'to', 'any', 'app', 'KDE Connect'))
+            info = {title: value for title, value, _ in comparison(change)}
+            self.assertEqual(info['IP family'], f'IPv{row.family}')
+            self.assertIn('1714:1764/tcp', info['Services'])
+            self.assertIn('1714:1764/udp', info['Services'])
+            self.assertTrue(any('KDE Connect' in warning for warning in risks(change, HOST)))
+            self.assertNotIn('All service ports are affected.', risks(change, HOST))
+            left = replace(report, rules=tuple(r for r in report.rules if r != row))
+            inverse = verify(change, left)
+            self.assertEqual(inverse.steps[0].arguments, change.steps[0].arguments[1:])
+            self.assertEqual(verify(inverse, report), change)
+            with self.assertRaises(FirewallError):
+                plan(report, Change('Edit', row.scope, replace(row.spec,action='deny'), row))
+            with self.assertRaises(FirewallError):
+                add(report, replace(row.spec,services='443/tcp'))
+
+    def test_unsafe_ambiguous_and_annotated_rules_stay_protected(self):
+        for label in ('-flag','apps;who','No/Path','KDE (profile)','v6','any','a'*65):
+            with self.assertRaises(FirewallError):
+                replace(kde_connect().rules[0].spec, profile=label).checked()
+        for services in ('', '0/tcp','20:19/udp','65536/tcp','443;echo','80/tcp|80/tcp','80/any'):
+            with self.assertRaises(FirewallError):
+                replace(kde_connect().rules[0].spec, services=services).checked()
+        for backend in (native(),zones()):
+            with self.assertRaises(FirewallError):
+                add(backend,kde_connect().rules[0].spec)
+        for kind, source in (('LIMIT IN','Anywhere'), ('ALLOW IN','Anywhere # memo'),
+                             ('ALLOW IN','Anywhere (log)'), ('ALLOW IN','Anywhere (v6)')):
+            item = ufw(('22/tcp (OpenSSH)',kind,source)).rules[0]
+            self.assertIsNone(item.spec)
+        a = ('22/tcp (OpenSSH)','ALLOW IN','Anywhere')
+        for rows in ((a,a), (a,('23/tcp','DENY IN','Anywhere'),a)):
+            report = ufw(*rows)
+            self.assertFalse(any(r.spec and r.spec.profile for r in report.rules))
+        rule = ufw(('22/tcp (OpenSSH)','ALLOW IN','Anywhere # memo'))
+        with self.assertRaises(FirewallError):
+            add(rule, ufw(a).rules[0].spec)
+
+    def test_privileged_profile_check_rejects_mismatched_names_ports_and_duplicates(self):
+        before=kde_connect()
+        row=before.rules[0]
+        proposal=plan(before,Change('Delete',row.scope,original=row))
+        profile='Profile: KDE Connect\nTitle: Test\n\nPorts:\n  1714:1764/udp\n  1714:1764/tcp\n'
+        numbered='Status: active\n[ 1] KDE Connect  ALLOW IN  Anywhere\n'
+        for info,listing in ((profile.replace('KDE Connect','Other'),numbered),
+                             (profile.replace('1714:1764/tcp','443/tcp'),numbered),
+                             (profile,numbered+'[ 2] KDE Connect ALLOW IN Anywhere\n'),
+                             (profile,numbered.replace('ALLOW IN','ALLOW OUT'))):
+            runner=Mock(side_effect=[(0,info),(0,listing)])
+            with self.assertRaises(FirewallError):
+                access._submit(proposal,access.session_time()+60,threading.Event(),runner)
+            self.assertTrue(all(call.args[1][0] in ('app','status') for call in runner.call_args_list))
+        runner=Mock(side_effect=[(0,profile),(0,numbered),(0,'Rule deleted')])
+        access._submit(proposal,access.session_time()+60,threading.Event(),runner)
+        runner.assert_called_with('ufw',proposal.steps[0].arguments,True)
+
+    def test_ranges_interface_outbound_and_coverage(self):
+        from linkwatch.firewall import Draft
+        from linkwatch.threats import assess
+        report=ufw(('1714:1764/tcp (KDE Connect)','DENY IN','Anywhere'))
+        for port,expected in ((1713,False),(1714,True),(1755,True),(1764,True),(1765,False)):
+            draft=Draft('app','192.0.2.3','tcp',port,443,'in')
+            self.assertEqual(assess(report,draft)=='Likely block',expected)
+            self.assertNotEqual(assess(report,replace(draft,protocol='udp')),'Likely block')
+            self.assertEqual(bool(overlaps(add(report,Spec('in','allow','192.0.2.3','tcp',port)))),expected)
+        report=ufw(('2001:db8::24 1714:1764/tcp (KDE Connect)','ALLOW OUT','Anywhere (v6) on lo'))
+        row=report.rules[0]
+        self.assertEqual((row.family,row.spec.interface,row.spec.direction),(6,'lo','out'))
+        self.assertEqual(plan(report,Change('Delete',row.scope,original=row)).steps[0].arguments,
+                         ('delete','allow','out','on','lo','from','any','to','2001:db8::24','app','KDE Connect'))
 
 
 class UFWTests(unittest.TestCase):

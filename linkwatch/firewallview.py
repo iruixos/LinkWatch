@@ -2,16 +2,17 @@
 from __future__ import annotations
 
 from datetime import datetime
+from math import ceil
 from html import escape
 from threading import Event
 
-from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt, QTimer, Signal
-from PySide6.QtGui import QColor
+from PySide6.QtCore import QAbstractTableModel, QEasingCurve, QModelIndex, QSize, Qt, QTimer, QVariantAnimation, Signal
+from PySide6.QtGui import QColor, QIcon, QPainter, QPen
 from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QDialog, QHBoxLayout, QHeaderView,
-    QLabel, QLineEdit, QMenu, QPushButton, QSizePolicy, QStackedLayout, QTableView, QVBoxLayout)
+    QLabel, QLineEdit, QMenu, QPushButton, QSizePolicy, QStackedLayout, QTableView, QVBoxLayout, QWidget)
 
 from . import firewall_access as access
-from .firewall import (ACTIONS, DIRECTIONS, MANAGERS, VIEWS, Change, FirewallError, plan,
+from .firewall import (ACTIONS, DEFAULT_ADMIN_MINUTES, DIRECTIONS, MANAGERS, VIEWS, Change, FirewallError, plan,
                        policy_options, verify)
 from .jobs import Request
 from .firewall_editor import PolicyEditor, ReviewDialog, RuleEditor, SnapshotDialog
@@ -19,7 +20,7 @@ from .firewall_history import History
 from .firewall_session import AdminSession
 from .threatwatch import ThreatWatch
 from .traceaxi import TraceChoice, TracePanel
-from .tracewidgets import mono
+from .tracewidgets import icon, mono
 
 
 def _label(role='', wrap=False):
@@ -52,6 +53,15 @@ def _row(section, entry, report):
         direction = DIRECTIONS.get(scope.direction, 'Other')
         if not spec:
             return 'View only', direction, entry.detail, '—', '—', scope.title
+        if spec.profile:
+            peer = (f'Any IPv{spec.family}' if spec.peer in ('0.0.0.0/0', '::/0') else spec.peer)
+            ports = spec.services.replace('|', ', ')
+            if len(spec.ranges) == 2:
+                (a, lo, hi), (b, start, end) = spec.ranges
+                if {a, b} == {'tcp', 'udp'} and (lo, hi) == (start, end):
+                    ports = (str(lo) if lo == hi else f'{lo}–{hi}') + ' TCP/UDP'
+            return (ACTIONS[spec.action], direction, f'{peer}  ·  {spec.profile}', ports,
+                    spec.interface or '—', scope.title)
         any_ip = {'ip': 'Any IPv4', 'ip6': 'Any IPv6'}.get(scope.kind, 'Any address')
         return (ACTIONS[spec.action], direction, spec.peer or any_ip, spec.service,
                 spec.interface or '—', scope.title)
@@ -75,7 +85,8 @@ class FirewallTable(QAbstractTableModel):
         rows = []
         for entry in entries:
             values = _row(section, entry, report)
-            if not query or query in ' '.join(values).casefold():
+            if (not query or query in ' '.join(values).casefold()
+                    or section == 0 and query in entry.description.casefold()):
                 rows.append((entry, values))
         self.beginResetModel()
         self.rows = rows
@@ -101,6 +112,9 @@ class FirewallTable(QAbstractTableModel):
         if role == Qt.ItemDataRole.DisplayRole:
             return value
         if role == Qt.ItemDataRole.ToolTipRole:
+            entry = self.rows[index.row()][0]
+            if self.section == 0 and entry.spec and entry.spec.profile:
+                value = entry.description
             return '<span>' + escape(value) + '</span>'
         if role == Qt.ItemDataRole.FontRole and (self.section, col) in ((0, 2), (2, 0), (2, 2)):
             return mono()
@@ -109,6 +123,33 @@ class FirewallTable(QAbstractTableModel):
                 return QColor({'Allow': self.colors.good, 'View only': self.colors.muted}.get(value, self.colors.warn))
             if self.section == 2 and col == 1:
                 return QColor(self.colors.warn)
+
+
+class AdminButton(QPushButton):
+    """Two gentle edge pulses. Keep the label and the hit area still."""
+    def __init__(self):
+        super().__init__('Admin…')
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.color = QColor()
+        self.pulse = QVariantAnimation(self)
+        self.pulse.setStartValue(0.)
+        self.pulse.setKeyValueAt(.5, 1.)
+        self.pulse.setEndValue(0.)
+        self.pulse.setDuration(1350)
+        self.pulse.setLoopCount(2)
+        self.pulse.setEasingCurve(QEasingCurve.Type.InOutSine)
+        self.pulse.valueChanged.connect(lambda _: self.update())
+        self.pulse.stateChanged.connect(lambda *_: self.update())
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if self.pulse.state() == QVariantAnimation.State.Running and self.isEnabled():
+            painter = QPainter(self)
+            color = QColor(self.color)
+            color.setAlphaF(self.pulse.currentValue())
+            painter.setPen(QPen(color, 2))
+            painter.drawRect(self.rect().adjusted(1, 1, -1, -1))
+            painter.end()
 
 
 class FirewallPage(TracePanel):
@@ -136,6 +177,8 @@ class FirewallPage(TracePanel):
         self.watch = ThreatWatch(self)
         self.enabled = self.active = self.writing = False
         self.backend = 'auto'
+        self.admin_minutes = DEFAULT_ADMIN_MINUTES
+        self.prompt_shown = False
         self.session = None
         self.report = self.draft = self.dialog = None
         self.receipt = self.inverse = None
@@ -168,7 +211,8 @@ class FirewallPage(TracePanel):
         self.refresh_button = _button('Refresh', self.refresh)
         self.refresh_button.setToolTip('Refresh this view without extending the current Admin session.')
         bar.addWidget(self.refresh_button)
-        self.admin = _button('Admin…', self._admin)
+        self.admin = AdminButton()
+        self.admin.clicked.connect(self._admin)
         bar.addWidget(self.admin)
         result = QHBoxLayout()
         body.addLayout(result)
@@ -229,9 +273,24 @@ class FirewallPage(TracePanel):
         self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self._context)
         self.stack.addWidget(self.table)
+        placeholder = QWidget()
+        message = QVBoxLayout(placeholder)
+        message.setContentsMargins(0, 0, 0, 0)
+        message.setSpacing(12)
+        message.addStretch()
+        self.padlock = QLabel()
+        self.padlock.setAccessibleName('Protected firewall rules')
+        message.addWidget(self.padlock, 0, Qt.AlignmentFlag.AlignHCenter)
         self.empty = _label('muted', True)
         self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.stack.addWidget(self.empty)
+        message.addWidget(self.empty)
+        self.unlock_button = _button('Admin…', self._admin)
+        self.unlock_button.setObjectName('tracePrimary')
+        self.unlock_button.setAccessibleName('Unlock protected rules with Admin')
+        self.unlock_button.setMinimumWidth(120)
+        message.addWidget(self.unlock_button, 0, Qt.AlignmentFlag.AlignHCenter)
+        message.addStretch()
+        self.stack.addWidget(placeholder)
 
         self.details = _label('muted', True)
         self.details.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -281,6 +340,8 @@ class FirewallPage(TracePanel):
     def configure(self, settings):
         days = settings.firewall_snapshot_days
         changed = (self.enabled, self.backend) != (settings.firewall_enabled, settings.firewall_backend)
+        duration_changed = self.admin_minutes != settings.firewall_admin_minutes
+        self.admin_minutes = settings.firewall_admin_minutes
         if days != self.history.days or not settings.firewall_enabled:
             self.history.memory.clear()
         self.history.days = days
@@ -292,7 +353,7 @@ class FirewallPage(TracePanel):
         self.enabled = settings.firewall_enabled
         self.backend = settings.firewall_backend
         domains = settings.threat_domains or settings.threat_hagezi_domains
-        if self.session and self.session.domains != domains:
+        if self.session and (duration_changed or self.session.domains != domains):
             changed = True
         self.watch.configure(settings)
         if self.authorized and not changed:
@@ -304,10 +365,17 @@ class FirewallPage(TracePanel):
             self.view.blockSignals(False)
             self.draft = None
             self.set_active(False)
+        self._controls()
 
     def set_appearance(self, theme, colors):
         self.theme = theme
         self.colors = self.model.colors = colors
+        self.admin.color = QColor(colors.accent)
+        self.padlock.setPixmap(icon('lock', colors.selected if colors.ink else colors.accent, 60,
+                                    axi=bool(colors.ink)).pixmap(QSize(60, 60), 2.))
+        trace = getattr(self.window(), 'ui_style', '') == 'Trace'
+        ink = (colors.ink or colors.bg) if trace else colors.accent
+        self.unlock_button.setIcon(icon('unlock', ink, 17, axi=bool(colors.ink)))
         self.table.viewport().update()
         self._controls()
 
@@ -316,6 +384,7 @@ class FirewallPage(TracePanel):
         if active == self.active:
             return
         self.active = active
+        self.prompt_shown = False
         if active:
             self.refresh()
         else:
@@ -375,8 +444,13 @@ class FirewallPage(TracePanel):
     def _admin(self):
         if self.session:
             self.lock()
-        elif self.report and self.report.backend in access.TOOLS:
+        elif self._can_start():
             self._read(True, start=True)
+
+    def _can_start(self):
+        return bool(self.active and not self.session and not self.job.isActive() and self.report
+                    and self.report.backend in access.TOOLS and self.report.status in ('active', 'unknown')
+                    and not self.report.conflict)
 
     def refresh(self):
         self._read(self.authorized)
@@ -399,7 +473,7 @@ class FirewallPage(TracePanel):
             self._lock()
             self.cancel = Event()
             domains = any(key.endswith('domains') for key in self.watch.selected)
-            self.session = AdminSession(manager, domains)
+            self.session = AdminSession(manager, domains, self.admin_minutes)
         elif admin:
             if not self.authorized:
                 self.lock()
@@ -533,7 +607,7 @@ class FirewallPage(TracePanel):
             text = ('No matches seen in this session. Observations and lists may be incomplete.'
                     if self.watch.selected else 'Choose IP addresses or domains in Preferences → Firewall.')
         elif not report or report.status != 'active':
-            text = ('Use Admin to read protected rules.' if report and report.status == 'unknown' else
+            text = ('Use Admin to read protected rules.' if self._can_start() and report.status == 'unknown' else
                     'No active rules available in this view.')
         else:
             text = ('No supported host policies in this view.' if self.section else
@@ -586,13 +660,34 @@ class FirewallPage(TracePanel):
             ink = p.good if report and report.status == 'active' else p.fg
             self.state.setStyleSheet(f'color: {ink}; font-weight: 700;')
             self.status.setStyleSheet(f'color: {p.warn if self.failure or report and report.conflict else p.muted};')
-        self.admin.setEnabled(bool(self.session) or (not busy and bool(report)
-                              and report.status in ('active', 'unknown') and not report.conflict))
-        self.admin.setToolTip('End this Admin session now' if self.session else
-                              'One system approval for up to five minutes on this tab. The prompt may name '
-                              'Python and LinkWatch-Firewall. Leaving, hiding or minimising locks the tab. '
-                              'Every change still requires Review.')
-        remaining = max(0, int(self.expires - access.session_time()))
+        can_start = self._can_start()
+        protected = bool(can_start and section != 2 and report.status == 'unknown' and not self.model.rows)
+        show_prompt = protected and not self.search.text().strip()
+        self.padlock.setVisible(show_prompt)
+        self.unlock_button.setVisible(show_prompt)
+        self.unlock_button.setEnabled(show_prompt)
+        self.admin.setEnabled(bool(self.session) or can_start)
+        duration = '1 minute' if self.admin_minutes == 1 else f'{self.admin_minutes} minutes'
+        description = (f'One system approval for up to {duration} on this tab. The prompt may name '
+                       'Python and LinkWatch-Firewall. Leaving, hiding or minimising locks the tab. '
+                       'Every change still requires Review.')
+        self.admin.setToolTip(('End this Admin session now' if self.authorized else 'Cancel authorization')
+                              if self.session else description)
+        self.unlock_button.setToolTip(description)
+        if self.colors:
+            c = self.colors
+            self.admin.setIcon(icon('lock', c.accent, 16, axi=bool(c.ink)) if can_start else QIcon())
+            style = f'QPushButton {{ color: {c.accent}; }}' if can_start else ''
+            if self.admin.styleSheet() != style:
+                self.admin.setStyleSheet(style)
+        if not protected:
+            self.admin.pulse.stop()
+        elif not self.prompt_shown and self.colors and self.isVisible():
+            self.prompt_shown = True
+            credit = getattr(self.window(), 'brand_credit', None)
+            if credit and credit.allows_motion():
+                self.admin.pulse.start()
+        remaining = max(0, ceil(self.expires - access.session_time()))
         self.admin.setText(f'Lock · {remaining // 60}:{remaining % 60:02}' if self.authorized else
                            'Cancel' if self.session else 'Admin…')
         for control in (self.view, self.refresh_button, self.preferences_button):
@@ -612,8 +707,9 @@ class FirewallPage(TracePanel):
             button.setVisible((0, 0, 0, 1, 1, 2, 2)[i] == section)
         add.setText('Open draft…' if draft else 'Add rule…')
         add.setEnabled(ready)
-        for item in (edit, delete):
-            item.setEnabled(bool(ready and section == 0 and selected and selected.spec))
+        removable = bool(ready and section == 0 and selected and selected.spec)
+        delete.setEnabled(removable)
+        edit.setEnabled(removable and not selected.spec.profile)
         policy.setEnabled(bool(ready and section == 1 and selected and selected.policy and policy_options(report, selected)))
         logging.setVisible(bool(section == 1 and report and report.backend == 'ufw'))
         logging.setEnabled(bool(ready and report.logging))
@@ -628,10 +724,12 @@ class FirewallPage(TracePanel):
                       if report and report.backend == 'firewalld' and not report.saved else
                       'Changing defaults affects unmatched traffic. Keep an alternate way to restore access.')
         elif selected:
-            detail = ('' if selected.spec else 'View only  ·  ') + selected.detail
+            detail = ('' if selected.spec else 'View only  ·  ') + selected.description
+            if selected.spec and selected.spec.profile:
+                detail += '  ·  Delete removes this family’s complete application rule.'
         else:
             detail = ('Review compares the current and proposed settings before each change.' if self.authorized else
-                      'Admin unlocks editing for five minutes. Leaving this tab locks it again.')
+                      f'Admin unlocks editing for up to {duration}. Leaving this tab locks it again.')
         self.details.setText(detail)
         self.details.setToolTip('<span>' + escape(detail) + '</span>')
 
@@ -676,8 +774,9 @@ class FirewallPage(TracePanel):
             self._editor(RuleEditor(self, self.report, draft=self.draft))
 
     def _edit(self):
-        if self.unlocked and self._selected():
-            self._editor(RuleEditor(self, self.report, original=self._selected()))
+        row = self._selected()
+        if self.unlocked and self.section == 0 and row and row.spec and not row.spec.profile:
+            self._editor(RuleEditor(self, self.report, original=row))
 
     def _delete(self):
         row = self._selected()

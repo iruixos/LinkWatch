@@ -1,7 +1,7 @@
 """Opt-in, local indicator checks. No peer or DNS name appears in a download."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from http.client import HTTPSConnection, HTTPException
 from ipaddress import IPv4Address, IPv6Address, ip_address, ip_network
 import json
@@ -248,6 +248,77 @@ def socket_draft(sock, evidence=''):
     return Draft(sock.application, str(peer), sock.protocol.lower(), sock.local.port, sock.peer.port, direction)
 
 
+@dataclass(frozen=True, slots=True)
+class Finding:
+    """Ephemeral list evidence for one current socket. Never written to usage history."""
+    indicator: str
+    source: str
+    endpoint: str
+    assessment: str
+    domain: bool
+    direct: bool
+    related: bool = False
+
+    @property
+    def summary(self):
+        kind = 'IP and domain' if self.domain and self.direct else 'Domain' if self.domain else 'IP'
+        return ('Related peer  ·  ' if self.related else '') + f'{kind} list match  ·  {self.indicator}  ·  {self.source}'
+
+    @property
+    def details(self):
+        association = ('A current peer shares this local bind. The port itself is not listed.\n'
+                       if self.related else '')
+        caveat = ('Shared IPs can cause false matches. DNS does not prove a visit.' if self.domain
+                  else 'A listed peer alone does not establish malicious activity.')
+        return f'{self.summary}\n{self.endpoint}  ·  {self.assessment}\n{association}{caveat}'
+
+
+def related_listeners(rows, findings):
+    """Attach peer evidence to a unique compatible live bind in the same snapshot.
+
+    Match the local address or wildcard within the same protocol, family,
+    device, scope and uid. Never infer a listener from a well-known port, a
+    remote service port, or an observed outbound handshake.
+    """
+    if not findings:
+        return
+    binds = {}
+    for row in rows:
+        sock = row.socket
+        if row.stale or row.missing_since is not None or not sock.listener or not sock.local.port:
+            continue
+        local = sock.local
+        key = (sock.table, local.port, None if local.ip.is_unspecified else local.ip,
+               sock.interface, local.zone)
+        # Reused binds cannot be attributed to one listening socket.
+        binds[key] = None if key in binds else sock
+    if not binds:
+        return
+    for row in rows:
+        sock = row.socket
+        hit = findings.get(id(sock))
+        evidence = row.evidence or sock.state_name
+        if not hit or sock.listener or evidence == 'SYN sent' or sock.local.ip.is_unspecified:
+            continue
+        local = sock.local
+        keys = ((sock.table, local.port, ip, interface, zone)
+                for ip in (local.ip, None) for interface in {sock.interface, ''} for zone in {local.zone, ''})
+        candidates = [binds[k] for k in keys if k in binds]
+        if len(candidates) != 1 or not (bound := candidates[0]) or bound.uid != sock.uid:
+            continue
+        same_process = False
+        if bound.owners and sock.owners:
+            if len(bound.owners) != 1 or len(sock.owners) != 1:
+                continue
+            a, b = bound.owners[0], sock.owners[0]
+            same_process = (a.pid > 0 and a.start > 0 and
+                            (a.uid, a.pid, a.start) == (b.uid, b.pid, b.start))
+            if not same_process:
+                continue
+        if same_process or (sock.protocol == 'TCP' and evidence == 'SYN received'):
+            findings.setdefault(id(bound), replace(hit, related=True))
+
+
 def blocked_record(record, boot, since):
     """Recognise explicit block prefixes only. Never infer a verdict from a generic packet log."""
     if (not isinstance(record, dict) or record.get('_TRANSPORT') != 'kernel'
@@ -297,8 +368,8 @@ def assess(report, draft):
         if not spec or spec.interface:
             partial = True
             continue
-        if (spec.direction != draft.direction or spec.protocol not in ('any', draft.protocol)
-                or spec.port and port != spec.port or spec.peer and peer not in ip_network(spec.peer)
+        if (spec.direction != draft.direction or not spec.covers(draft.protocol, port)
+                or spec.peer and peer not in ip_network(spec.peer)
                 or row.scope.kind == 'ip' and peer.version != 4
                 or row.scope.kind == 'ip6' and peer.version != 6):
             continue

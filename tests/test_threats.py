@@ -11,6 +11,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from linkwatch import threats
+from linkwatch.activity import Endpoint, Row
 from linkwatch.core import Settings
 from linkwatch.firewall import Draft, FirewallError
 from test_activity import example, sample
@@ -265,6 +266,95 @@ class SessionChecks(unittest.TestCase):
         self.watch.configure(replace(config,firewall_enabled=False))
         self.assertFalse(self.watch.history or self.watch.feeds or self.watch.seen)
         self.assertFalse(self.watch.clock.isActive())
+
+    def test_current_rows_are_independent_of_notifications_and_stop_at_expiry(self):
+        watch = self.watch
+        watch.configure(Settings(firewall_enabled=True,threat_ips=True))
+        self.drain()
+        mapped = replace(example(), peer=Endpoint(ip_address('::ffff:203.0.113.4'), 443))
+        row = Row(2, mapped, 0, 1, 'SYN sent')
+        watch.clear()
+        self.assertFalse(watch.history)
+        hits, ttl = watch.current((row,))
+        self.assertGreater(ttl,0)
+        self.assertEqual(hits[id(mapped)].indicator,'203.0.113.4')
+        self.assertFalse(hits[id(mapped)].domain)
+        self.assertIn('IPsum',hits[id(mapped)].summary)
+        self.assertFalse(watch.history)
+        for inactive in (replace(row, stale=True),replace(row,missing_since=1)):
+            self.assertFalse(watch.current((inactive,))[0])
+        watch.inventory(ufw(('203.0.113.4 443/tcp','DENY OUT','Anywhere')))
+        self.assertFalse(watch.current((row,))[0])
+        watch.blocked=True
+        self.assertIn('Likely block',watch.current((row,))[0][id(mapped)].details)
+        watch.feeds['ips']=replace(watch.feeds['ips'], updated=time.time()-threats.EXPIRES)
+        self.assertFalse(watch.current((row,))[0])
+        threatwatch._local_cache.assert_not_called()
+        threatwatch.load.assert_called_once()
+
+    def test_current_domain_evidence_tracks_cache_manual_and_session_boundaries(self):
+        watch=self.watch
+        watch.configure(Settings(firewall_enabled=True,threat_hagezi_domains=True))
+        self.drain()
+        sock=example()
+        rows=(Row(1,sock,0,1),)
+        session=Mock()
+        watch.set_session(session)
+        watch.names[sock.peer.ip]=('listed.bad.example',threatwatch._boot_time()+10)
+        hits,ttl=watch.current(rows)
+        self.assertIn('DNS cache',hits[id(sock)].details)
+        self.assertIn('does not prove',hits[id(sock)].details)
+        self.assertLessEqual(ttl,10)
+        watch.set_session(None)
+        self.assertFalse(watch.current(rows)[0])
+        watch.reverse(str(sock.peer.ip),'a.bad.example')
+        hits,ttl=watch.current(rows)
+        self.assertTrue(hits[id(sock)].domain)
+        self.assertIn('Manual lookup',hits[id(sock)].summary)
+        self.assertLessEqual(ttl,180)
+        with patch.object(threatwatch,'_boot_time',return_value=threatwatch._boot_time()+181):
+            self.assertFalse(watch.current(rows)[0])
+        watch.feeds['ips']=threats.Feed('ips',frozenset({sock.peer.ip}),time.time())
+        watch.selected=('ips','hagezi_domains')
+        self.assertIn('IP and domain',watch.current(rows)[0][id(sock)].summary)
+        watch.reverse(str(sock.peer.ip),'unlisted.example')
+        self.assertFalse(watch.current(rows)[0][id(sock)].domain)
+        watch.mode='off'
+        self.assertFalse(watch.current(rows)[0])
+        session.cache.assert_not_called()
+        threatwatch._local_cache.assert_not_called()
+
+    def test_listeners_require_unique_compatible_bind_and_peer_evidence(self):
+        watch=self.watch
+        watch.configure(Settings(firewall_enabled=True,threat_hagezi_ips=True))
+        self.drain()
+        connection=example()
+        listener=replace(example(2,10),local=Endpoint(ip_address('0.0.0.0'),52021),peer=None)
+        def flagged(client=connection, server=listener, evidence='',extra=()):
+            rows=(Row(0,client,0,1,evidence),Row(1,server,0,1),*extra)
+            hits,_=watch.current(rows)
+            if id(server) in hits:
+                self.assertTrue(hits[id(server)].related)
+                self.assertIn('Related peer',hits[id(server)].summary)
+                return True
+            return False
+        self.assertTrue(flagged())
+        self.assertTrue(flagged(evidence='SYN received',client=replace(connection,owners=())))
+        self.assertTrue(flagged(client=replace(connection,protocol='UDP'),
+                                server=replace(listener,protocol='UDP',state=7)))
+        self.assertFalse(flagged(evidence='SYN sent'))
+        self.assertFalse(flagged(client=replace(connection,owners=())))
+        self.assertFalse(flagged(client=replace(connection,uid=999)))
+        self.assertFalse(flagged(client=replace(connection,protocol='UDP')))
+        self.assertFalse(flagged(client=replace(connection,owners=(replace(connection.owners[0],start=101),))))
+        self.assertFalse(flagged(server=replace(listener,local=connection.peer)))
+        self.assertFalse(flagged(server=replace(listener,local=Endpoint(ip_address('192.0.2.11'),52021))))
+        self.assertFalse(flagged(server=replace(listener,local=Endpoint(ip_address('::'),52021))))
+        self.assertFalse(flagged(server=replace(listener,interface='tun0')))
+        self.assertFalse(flagged(extra=(Row(3,replace(listener,cookie=8),0,1),)))
+        self.assertFalse(flagged(extra=(Row(3,replace(listener,local=connection.local,cookie=8),0,1),)))
+        self.assertFalse(watch.current((Row(0,listener,0,1),))[0])
+        self.assertFalse(watch.current((Row(0,connection,0,1,stale=True),Row(1,listener,0,1)))[0])
 
     def test_live_start_hashless_unknowns_and_blocked_choice(self):
         signal=Mock()

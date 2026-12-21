@@ -12,6 +12,9 @@ NOTICE = ('Make firewall changes at your own risk. LinkWatch is provided without
           'data loss, service interruptions, loss of access or other losses arising from its use. '
           'Your rights that cannot legally be waived are unaffected.')
 
+ADMIN_MINUTES = (1, 5, 10, 15, 30)
+DEFAULT_ADMIN_MINUTES = 5
+
 MANAGERS = {'auto': 'Automatic', 'ufw': 'UFW', 'firewalld': 'firewalld', 'nftables': 'nftables'}
 VIEWS = ('Zones · live', 'Zones · saved', 'Policies · live', 'Policies · saved')
 DIRECTIONS = {'in': 'Inbound', 'out': 'Outbound'}
@@ -19,6 +22,8 @@ ACTIONS = {'allow': 'Allow', 'deny': 'Deny', 'reject': 'Reject'}
 VERDICTS = {'allow': 'accept', 'deny': 'drop', 'reject': 'reject'}
 IDENTIFIER = re.compile(r'[a-zA-Z_][a-zA-Z0-9_-]{0,62}')
 INTERFACE = re.compile(r'[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,14}')
+PROFILE_NAME = re.compile(r'[a-zA-Z0-9][a-zA-Z0-9._+-]*(?: [a-zA-Z0-9][a-zA-Z0-9._+-]*)*')
+PROFILE_PORT = re.compile(r'([1-9][0-9]{0,4})(?::([1-9][0-9]{0,4}))?/(tcp|udp)')
 
 
 class FirewallError(RequestError):
@@ -82,20 +87,49 @@ class Spec:
     protocol: str = 'any'
     port: int = 0  # Service port, i.e. destination port in either direction.
     interface: str = ''
+    # UFW application rules expand to one or more rows in verbose status.
+    # Keep the exact services for review, snapshots and privileged revalidation.
+    profile: str = ''
+    services: str = ''
 
     def checked(self):
         require(all(isinstance(value, str) for value in
-                    (self.direction, self.action, self.peer, self.protocol, self.interface)))
+                    (self.direction, self.action, self.peer, self.protocol, self.interface,
+                     self.profile, self.services)))
         require(self.direction in DIRECTIONS, 'Choose inbound or outbound.')
         require(self.action in ACTIONS, 'Choose an action.')
         require(self.protocol in ('tcp', 'udp', 'any'), 'Choose TCP, UDP or any protocol.')
         require(type(self.port) is int and 0 <= self.port <= 65535, 'Use port 1–65535 or Any.')
         require(not self.port or self.protocol != 'any', 'Choose TCP or UDP for a service port.')
         require(not self.interface or INTERFACE.fullmatch(self.interface), 'Check the interface name.')
+        if self.profile or self.services:
+            require(self.peer and not self.port and self.protocol == 'any'
+                    and 0 < len(self.profile) <= 64 and PROFILE_NAME.fullmatch(self.profile)
+                    and self.profile.lower() not in ('any', 'all', 'anywhere', 'v6', 'default')
+                    and 0 < len(self.services) <= 256, 'Invalid UFW application profile.')
+            parts = self.services.split('|')
+            require(len(parts) <= 16 and len(set(parts)) == len(parts))
+            for entry in parts:
+                match = PROFILE_PORT.fullmatch(entry)
+                require(match and int(match[1]) <= int(match[2] or match[1]) <= 65535,
+                        'Invalid UFW application service.')
         return replace(self, peer=network(self.peer) if self.peer else '')
 
     @property
+    def ranges(self):
+        if not self.profile:
+            return ((self.protocol, self.port, self.port or 65535),)
+        return tuple((m[3], int(m[1]), int(m[2] or m[1]))
+                     for m in map(PROFILE_PORT.fullmatch, self.services.split('|')))
+
+    def covers(self, protocol, port):
+        return any(proto in ('any', protocol) and start <= port <= end
+                   for proto, start, end in self.ranges)
+
+    @property
     def service(self):
+        if self.profile:
+            return self.profile + ' · ' + self.services.replace('|', ', ')
         proto = self.protocol.upper() if self.protocol != 'any' else 'Any protocol'
         return f'{proto}  {self.port}' if self.port else f'{proto} · all ports'
 
@@ -135,6 +169,13 @@ class Rule:
     handle: int = 0
     form: str = ''  # firewalld simple port or rich rule
     protected: Spec | None = None  # Match-only guard for UFW metadata we cannot reproduce
+
+    @property
+    def description(self):
+        spec = self.spec or self.protected
+        if spec and spec.profile:
+            return f'{self.detail}  ·  IPv{spec.family}  ·  ' + spec.services.replace('|', ', ')
+        return self.detail
 
     @property
     def family(self):
@@ -221,7 +262,9 @@ def _ufw(spec):
     if spec.protocol != 'any':
         args += ['proto', spec.protocol]
     args += ['from', src, 'to', dst]
-    if spec.port:
+    if spec.profile:
+        args += ['app', spec.profile]
+    elif spec.port:
         args += ['port', str(spec.port)]
     return tuple(args)
 
@@ -319,9 +362,15 @@ def plan(report: Report, change: Change) -> Plan:
         require(old in report.rules and old.scope == scope and old.spec is not None
                 and old.spec.checked() == old.spec and old.spec.direction == scope.direction,
                 'That rule is unavailable or view-only. Refresh the rules.')
+        if old.spec.profile:
+            require(report.backend == 'ufw' and op == 'Delete' and report.rules.count(old) == 1,
+                    'UFW application profiles can only be removed as a complete rule.')
     steps = []
     if spec:
         spec = spec.checked()
+        if spec.profile:
+            require(report.backend == 'ufw' and op == 'Add',
+                    'A UFW application profile cannot be edited as a port rule.')
         change = replace(change, spec=spec)
         require(spec.direction == scope.direction, 'Choose a scope that matches this direction.')
         require(not old or spec != old.spec, 'Change at least one field before reviewing.')
@@ -333,6 +382,9 @@ def plan(report: Report, change: Change) -> Plan:
             require(r.spec != spec, 'That rule is already present.')
             if report.backend == 'ufw':
                 other = replace(r.spec or r.protected, action=spec.action)
+                if spec.profile:
+                    require(replace(other, services=spec.services) != spec,
+                            'That application rule already exists. Check the current profile.')
                 require(other != spec and not (other.peer in ('0.0.0.0/0', '::/0')
                         and not spec.peer and replace(other, peer='') == spec),
                         'UFW would change an existing rule. Edit that rule directly.')
@@ -363,7 +415,9 @@ def plan(report: Report, change: Change) -> Plan:
         if spec and report.backend == 'ufw' and replace(old.spec, action=spec.action) == spec:
             steps[0] = replace(steps[0], label='Update UFW action')
         else:
-            steps.append(Step(_rule_args(report, scope, old.spec, old, delete=True), 'Remove original rule'))
+            label = ('Remove this entire IPv' + str(old.spec.family) + ' application rule'
+                     if old.spec.profile else 'Remove original rule')
+            steps.append(Step(_rule_args(report, scope, old.spec, old, delete=True), label))
     return Plan(report, change, tuple(steps))
 
 
@@ -410,29 +464,45 @@ def risks(proposal: Plan, host: Host) -> tuple[str, ...]:
         restrict = (spec.action == 'allow') == deleting
         network_name = spec.peer or {4: '0.0.0.0/0', 6: '::/0'}.get(family)
         net = ip_network(network_name) if network_name else None
-        if not net or not net.prefixlen:
+        if spec.profile and not net.prefixlen:
+            side = 'source' if spec.direction == 'in' else 'destination'
+            result.append(f'The listed services match every IPv{spec.family} {side} ({network_name}).')
+        elif not net or not net.prefixlen:
             result.append(f'This matches every address in {network_name or "both IP families"}. '
                           'It can affect all destinations reached by the default route.')
         elif net.prefixlen < (24 if net.version == 4 else 64):
             result.append(f'This rule covers a broad network ({net}).')
         if net and net.prefixlen and (net.is_loopback or net.is_link_local or net.is_multicast):
             result.append('This range can carry local services, discovery or neighbouring device traffic.')
-        if spec.port == 0:
+        if spec.profile:
+            action = 'removes' if deleting else 'restores'
+            result.append(f'This {action} all listed services for the selected IPv{spec.family} '
+                          f'{spec.profile} rule. The other address family is unchanged.')
+        elif spec.port == 0:
             result.append('All service ports are affected.')
-        if spec.port in (22, 53, 67, 68, 123, 443, 500, 546, 547, 853, 1194, 3389, 4500, 5900, 51820):
+        critical = (22, 53, 67, 68, 123, 443, 500, 546, 547, 853, 1194, 3389, 4500, 5900, 51820)
+        if spec.port in critical:
             result.append(f'Port {spec.port} may carry essential traffic or remote access.')
+        if spec.profile and any(lo <= port <= hi for _, lo, hi in spec.ranges for port in critical):
+            result.append('The profile includes ports used for essential traffic or remote access.')
         if not restrict and spec.direction == 'in':
             result.append('This may expose a service to incoming connections.')
         if not host.complete:
             result.append('Some routes, local addresses or DNS servers could not be verified.')
+        profile_peers = []
         for title, addresses in (('default gateway', host.gateways), ('local address', host.local),
                                  ('DNS server', host.dns), ('remote login', host.remote),
                                  ('loopback', ('127.0.0.1', '::1'))):
             for address in addresses:
                 if not net or ip_address(address) in net:
-                    verb = 'may block' if restrict else 'includes'
-                    result.append(f'The match {verb} your {title} ({address}).')
+                    if spec.profile:
+                        profile_peers.append(f'{title} ({address})')
+                    else:
+                        verb = 'may block' if restrict else 'includes'
+                        result.append(f'The match {verb} your {title} ({address}).')
                     break
+        if profile_peers:
+            result.append('Peers in scope for these services include ' + ', '.join(profile_peers) + '.')
     return tuple(dict.fromkeys(result))
 
 
@@ -443,6 +513,14 @@ def comparison(proposal):
         return (('Default policy', c.scope.policy, c.value),)
     if c.operation == 'Logging':
         return (('UFW logging', proposal.before.logging, c.value),)
+    profile = c.original.spec if c.original else c.spec
+    if profile.profile:
+        removing = c.operation == 'Delete'
+        values = (('Action', ACTIONS[profile.action]), ('Direction', DIRECTIONS[profile.direction]),
+                  ('IP family', f'IPv{profile.family}'), ('Peer', profile.address),
+                  ('Application', profile.profile), ('Services', profile.services.replace('|', '\n')),
+                  ('Interface', profile.interface or 'All in scope'))
+        return tuple((title, value if removing else '', '' if removing else value) for title, value in values)
     def fields(spec):
         any_peer = {'ip': 'Any IPv4', 'ip6': 'Any IPv6'}.get(c.scope.kind, 'Any address')
         return (ACTIONS[spec.action], DIRECTIONS[spec.direction], spec.peer or any_peer, spec.service,
@@ -464,8 +542,8 @@ def overlaps(proposal):
         if not other or row == c.original or row.scope != c.scope:
             continue
         if (other.interface and spec.interface and other.interface != spec.interface
-                or other.port and spec.port and spec.port != other.port
-                or 'any' not in (spec.protocol, other.protocol) and spec.protocol != other.protocol):
+                or not any((a == b or 'any' in (a, b)) and start <= hi and lo <= end
+                           for a, start, end in spec.ranges for b, lo, hi in other.ranges)):
             continue
         if network and other.peer:
             peer = ip_network(other.peer)
@@ -541,6 +619,8 @@ def verify(proposal, current):
                       if r.scope == c.scope and r.family == old.family), None)
         if later:
             # Never offer an append that would move the original past another rule.
+            if c.operation == 'Delete' and old.spec.profile and later.spec:
+                return plan(current, Change('Add', c.scope, old.spec, anchor=later))
             if c.operation == 'Delete' and current.backend == 'nftables' and later.handle:
                 return plan(current, Change('Add', c.scope, old.spec, anchor=later))
             return None

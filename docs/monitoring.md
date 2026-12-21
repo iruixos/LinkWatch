@@ -57,6 +57,12 @@ Use **Adapters & VPN** to see monitored rates together. The list can show **Moni
 
 A VPN and its underlying Wi-Fi or Ethernet link can carry the same payload. Adding their byte counters together would double count traffic. LinkWatch keeps each adapter separate.
 
+## Investigate a list match
+
+Choose optional IP and domain lists under **Preferences → Firewall**. In **Network activity**, click **Matches** to narrow the current view. Expand an application to locate the affected process and socket, then check the peer and list source. A listening port can show a related peer only when the local bind can be associated with the connection. [What the evidence means](firewall.md#investigate-matches-in-network-activity)
+
+![The affected application branch and matching peer with unrelated sockets left unmarked](activity-app-matches.png)
+
 ## Track an application over time
 
 To check how much data a browser used last week, start collecting **before** the week begins.

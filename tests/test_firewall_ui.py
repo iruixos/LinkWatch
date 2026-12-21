@@ -2,6 +2,8 @@
 from contextlib import ExitStack
 from dataclasses import replace
 from threading import Event
+from ipaddress import ip_address
+import time
 import os
 import unittest
 from unittest.mock import patch
@@ -12,14 +14,15 @@ try:
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QDialog, QMessageBox, QMenu
     from linkwatch import app, firewall_access as access
-    from linkwatch.activity import Row
+    from linkwatch.activity import Endpoint, Row
+    from linkwatch.threats import Feed
     from linkwatch.activitycontroller import ViewState
     from linkwatch.firewall import Change, FirewallError, Spec, plan
     from linkwatch.firewall_editor import PolicyEditor, ReviewDialog, RuleEditor, SnapshotDialog
     from linkwatch.firewall_history import restore_plans
     from linkwatch.preferences import SettingsDialog
     from test_activity import example, sample
-    from test_firewall import HOST, add, ufw, zones
+    from test_firewall import HOST, add, kde_connect, native, ufw, zones
     from test_multimonitor import dashboard, settings
     from test_usage import flow
 except ModuleNotFoundError as exc:
@@ -125,7 +128,12 @@ class Interface(unittest.TestCase):
         self.wait(dlg.firewall_request)
         self.system.assert_called_with('auto',admin=True)
         self.assertFalse(dlg.module.isChecked() or dlg.feed_ips.isEnabled() or dlg.acknowledge.isEnabled())
+        self.assertFalse(dlg.admin_time.isEnabled())
+        self.assertEqual(dlg.admin_time.currentData(),5)
         dlg.module.click()
+        self.assertTrue(dlg.admin_time.isEnabled())
+        self.assertEqual([dlg.admin_time.itemData(i) for i in range(dlg.admin_time.count())],[1,5,10,15,30])
+        dlg.admin_time.setCurrentIndex(dlg.admin_time.findData(15))
         with patch.object(QMessageBox,'warning') as warning:
             dlg.validate()
             warning.assert_called_once()
@@ -139,14 +147,79 @@ class Interface(unittest.TestCase):
         self.assertTrue(new.firewall_enabled and new.threat_domains and new.threat_hagezi_ips and new.threat_blocked)
         self.assertFalse(new.threat_hagezi_domains or new.threat_ips)
         self.assertEqual(new.firewall_snapshot_days,30)
+        self.assertEqual(new.firewall_admin_minutes,15)
         dlg.module.click()
         self.assertFalse(any(x.isChecked() for x in dlg.feed_options))
         self.assertFalse(dlg.acknowledge.isChecked())
         dlg.restore_defaults()
         self.assertEqual(dlg.settings().firewall_snapshot_days,7)
+        self.assertEqual(dlg.settings().firewall_admin_minutes,5)
         self.assertFalse(dlg.settings().firewall_enabled)
         dlg.reject()
         self.probe.assert_not_called()
+        self.write.assert_not_called()
+
+    def test_protected_prompt_and_single_admin_session(self):
+        page=self.open()
+        locked=replace(self.report,status='unknown',rules=(),scopes=())
+        self.probe.return_value=locked
+        self.w.apply_theme('The Developer','#f22699','Trace')
+        with patch.object(type(self.w.brand_credit),'allows_motion',return_value=True):
+            self.w.tabs.setCurrentWidget(page)
+            self.wait()
+            self.assertTrue(page.padlock.isVisible() and page.unlock_button.isVisible())
+            self.assertFalse(page.padlock.pixmap().isNull())
+            self.assertTrue(page.empty.text().startswith('Use Admin'))
+            self.assertLess(page.padlock.geometry().bottom(),page.empty.geometry().top())
+            self.assertLess(page.empty.geometry().bottom(),page.unlock_button.geometry().top())
+            self.assertEqual(page.admin.pulse.state(),page.admin.pulse.State.Running)
+            self.assertEqual(page.admin.pulse.loopCount(),2)
+            page.views.button(2).click()
+            self.assertFalse(page.unlock_button.isVisible() or page.padlock.isVisible())
+            page.views.button(0).click()
+            self.assertEqual(page.admin.pulse.state(),page.admin.pulse.State.Stopped)
+            page.search.setText('empty')
+            self.assertFalse(page.unlock_button.isVisible())
+            page.search.clear()
+            self.probe.return_value=self.report
+            page.unlock_button.click()
+            self.wait()
+        self.assertTrue(page.unlocked)
+        self.assertFalse(page.unlock_button.isVisible() or page.padlock.isVisible())
+        self.sessions.assert_called_once_with('ufw',False,5)
+        self.write.assert_not_called()
+
+    def test_reduced_motion_conflicts_and_configured_deadline(self):
+        page=self.open()
+        locked=replace(self.report,status='unknown',rules=(),scopes=())
+        self.probe.return_value=locked
+        with patch.object(type(self.w.brand_credit),'allows_motion',return_value=False):
+            self.w.tabs.setCurrentWidget(page)
+            self.wait()
+        self.assertTrue(page.unlock_button.isVisible())
+        self.assertEqual(page.admin.pulse.state(),page.admin.pulse.State.Stopped)
+        for unavailable in (replace(locked,conflict='Mixed backends'),replace(locked,status='inactive')):
+            self.probe.return_value=unavailable
+            page.refresh()
+            self.wait()
+            self.assertFalse(page.admin.isEnabled() or page.unlock_button.isVisible() or page.padlock.isVisible())
+        self.probe.return_value=self.report
+        page.refresh()
+        self.wait()
+        page.admin.click()
+        self.wait()
+        helper=page.session
+        self.w._save_editor_settings(replace(self.w.settings,firewall_admin_minutes=30),None)
+        self.wait()
+        helper.close.assert_called_once()
+        self.assertFalse(page.unlocked)
+        self.assertIn('30 minutes',page.admin.toolTip())
+        self.sessions.return_value.expires=access.session_time()+1800
+        page.admin.click()
+        self.wait()
+        self.sessions.assert_called_with('ufw',False,30)
+        self.assertTrue(page.unlocked)
+        self.assertRegex(page.admin.text(),r'^Lock · (30:00|29:5[5-9])$')
         self.write.assert_not_called()
 
     def test_expiry_leaving_tab_and_hide_drop_authority(self):
@@ -201,7 +274,7 @@ class Interface(unittest.TestCase):
         self.assertEqual(page.expires,deadline)
         self.assertIs(page.session,session)
         session.start.assert_called_once()
-        self.sessions.assert_called_once_with('ufw',False)
+        self.sessions.assert_called_once_with('ufw',False,5)
         page.admin.click()
         self.wait()
         session.close.assert_called_once()
@@ -329,6 +402,117 @@ class Interface(unittest.TestCase):
         self.assertIsNone(p._firewall_draft(p.table,p.model.index(0,0)))
         self.write.assert_not_called()
 
+    def load_matches(self):
+        page = self.open()
+        w, p, watch = self.w, self.w.activity, page.watch
+        w.resize(1320,812)
+        w.tabs.setCurrentWidget(p)
+        c = p.controller
+        c.timer.stop()
+        watch.mode='visible'
+        watch.selected=('ips',)
+        watch.feeds={'ips': Feed('ips',frozenset({ip_address('203.0.113.4')}),time.time())}
+        watch.changed.emit()
+        hit=flow()
+        quiet=replace(flow(2),peer=Endpoint(ip_address('192.0.2.1'),443))
+        other=replace(flow(3,pid=73),peer=Endpoint(ip_address('192.0.2.3'),443))
+        bound=replace(flow(4),state=10,peer=None)
+        c._accept(replace(sample(hit,quiet,other,bound),boot=c.boot,generation=c.generation))
+        self.qt.processEvents()
+        return p,watch
+
+    def test_live_match_filter_details_sort_and_clearing(self):
+        p,watch=self.load_matches()
+        self.assertTrue(p.matches.isVisible() and p.matches.isEnabled())
+        self.assertEqual(p.matches.text(),'Matches · 1')
+        self.assertEqual(p.model.rowCount(),3)
+        p.table.sortByColumn(3,Qt.SortOrder.DescendingOrder)
+        p.matches.click()
+        self.assertEqual(p.model.rowCount(),1)
+        self.assertIn('IPsum',p.model.index(0,0).data(Qt.ItemDataRole.AccessibleDescriptionRole))
+        self.assertIn('IP list match',p.model.index(0,3).data(Qt.ItemDataRole.ToolTipRole))
+        self.assertIsNotNone(p.model.index(0,3).data(Qt.ItemDataRole.BackgroundRole))
+        p.table.selectRow(0)
+        self.assertIn('IPsum',p.brief.accessibleName())
+        self.assertIn('IPsum',p.inspector.note.text())
+        watch.clear()
+        self.assertEqual(p.model.rowCount(),1)
+        p.inspect()
+        self.assertIn('203.0.113.4',p.dialog.match.text())
+        watch.selected=()
+        watch.changed.emit()
+        self.assertFalse(p.matches.isVisible() or p.matches.isChecked() or p.dialog.match.text())
+        self.assertEqual(p.model.rowCount(),3)
+        self.assertFalse(p.model.shown_findings or p.empty.isVisible())
+        p.dialog.close()
+        self.assertFalse(watch.history)
+        self.write.assert_not_called()
+        self.sessions.assert_not_called()
+
+    def test_related_listener_and_only_the_exact_application_branch(self):
+        p,watch=self.load_matches()
+        p.views.button(1).click()
+        self.assertEqual(p.model.rowCount(),1)
+        p.matches.click()
+        self.assertIn('Related peer',p.model.index(0,0).data(Qt.ItemDataRole.ToolTipRole))
+        p.matches.click()
+        p.views.button(2).click()
+        tree=p.applications
+        m=tree.entries
+        self.assertEqual(p.matches.text(),'Matches · 1')
+        root=m.index(0,0)
+        self.assertEqual(m.rowCount(root),2)
+        self.assertIn('1 matching socket',root.data(Qt.ItemDataRole.AccessibleDescriptionRole))
+        tree.expand(root)
+        tree.setCurrentIndex(root)
+        self.assertIn('1 matching socket',p.brief.accessibleName())
+        self.assertFalse(root.data(Qt.ItemDataRole.DecorationRole).isNull())
+        nodes=[m.index(i,0,root) for i in range(2)]
+        affected=[node for node in nodes if node.data(Qt.ItemDataRole.AccessibleDescriptionRole)]
+        self.assertEqual(len(affected),1)
+        child=affected[0]
+        self.assertEqual(m.rowCount(child),2)
+        self.assertEqual(sum(bool(m.index(i,0,child).data(Qt.ItemDataRole.AccessibleDescriptionRole))
+                             for i in range(2)),1)
+        p.matches.click()
+        root=m.index(0,0)
+        self.assertEqual(m.rowCount(root),1)
+        self.assertEqual(m.rowCount(m.index(0,0,root)),1)
+        self.assertIn('203.0.113.4',m.index(0,0,m.index(0,0,root)).data())
+        p.search.setText('IPsum')
+        self.assertEqual(m.rowCount(),1)
+        p.search.setText('192.0.2.3')
+        self.assertFalse(m.rowCount())
+        p.search.clear()
+        p.views.button(3).click()
+        self.assertFalse(p.matches.isVisible())
+        self.assertFalse(p.model.findings or p.match_expiry.isActive())
+        self.assertFalse(m.findings)
+        self.sessions.assert_not_called()
+
+    def test_domain_lookup_updates_selection_and_times_out_without_another_scan(self):
+        p,watch=self.load_matches()
+        watch.selected=('domains',)
+        watch.feeds={'domains':Feed('domains',frozenset({'bad.example'}),time.time())}
+        watch.changed.emit()
+        self.assertFalse(p.model.shown_findings)
+        watch.reverse('203.0.113.4','host.bad.example')
+        self.assertEqual(len(p.model.shown_findings),1)
+        p.search.setText('bad.example')
+        self.assertEqual(p.model.rowCount(),1)
+        p.table.selectRow(0)
+        self.assertIn('Manual lookup',p.brief.accessibleName())
+        watch.reverse_names[ip_address('203.0.113.4')]=('host.bad.example',access.session_time()+.15)
+        p.present(p.state)
+        QTest.qWait(350)
+        self.assertFalse(p.model.shown_findings)
+        self.assertEqual(p.model.rowCount(),0)
+        p.search.clear()
+        watch.reverse('203.0.113.4','host.bad.example')
+        p.pause.click()
+        self.assertFalse(p.model.shown_findings or p.match_expiry.isActive())
+        self.sessions.assert_not_called()
+
     def test_application_socket_leaf_and_listening_port(self):
         self.open()
         p=self.w.activity
@@ -379,6 +563,26 @@ class Interface(unittest.TestCase):
             self.assertTrue(dialog.isVisible())
             dialog.next.click()
             self.assertEqual(dialog.result(),QDialog.DialogCode.Accepted)
+        self.write.assert_not_called()
+
+    def test_ufw_application_rules_show_family_ports_and_require_review(self):
+        self.probe.return_value=kde_connect()
+        page=self.unlock()
+        self.assertEqual(page.model.rowCount(),2)
+        for i,family in enumerate((4,6)):
+            page.table.selectRow(i)
+            self.assertFalse(page.actions[1].isEnabled())
+            self.assertTrue(page.actions[2].isEnabled())
+            self.assertIn('KDE Connect',page.model.index(i,2).data())
+            self.assertIn('TCP/UDP',page.model.index(i,3).data())
+            self.assertIn(f'IPv{family}',page.details.text())
+            self.assertIn('1714:1764/udp',page.details.text())
+            with patch.object(ReviewDialog,'exec',return_value=QDialog.DialogCode.Rejected) as review:
+                page.actions[2].click()
+                self.wait()
+                review.assert_called_once()
+        page.search.setText('1714:1764/tcp')
+        self.assertEqual(page.model.rowCount(),2)
         self.write.assert_not_called()
 
     def test_deletion_cancel_approval_verify_and_inverse(self):
@@ -492,6 +696,65 @@ class Interface(unittest.TestCase):
             page.actions[4].click()
             self.wait()
         self.assertEqual(review.call_count,2)
+        self.write.assert_not_called()
+
+    def test_rule_picker_lists_full_inventory_and_validates_custom(self):
+        page=self.open()
+        editor=RuleEditor(page,self.report)
+        self.assertEqual(editor.adapter.currentText(),'All interfaces')
+        self.assertEqual(editor.adapter.currentData(),'')
+        self.assertTrue(editor.interface.isHidden())
+        names=[editor.adapter.itemData(i) for i in range(editor.adapter.count())]
+        self.assertEqual(names,['','enp5s0','wlan0','wg0','tun0','lo',None])
+        self.assertNotIn('tun0',self.w.settings.monitored)
+        self.assertIn('Intel Wi-Fi',editor.adapter.itemText(2))
+        editor.direction.setCurrentIndex(editor.direction.findData('out'))
+        editor.action.setCurrentIndex(editor.action.findData('deny'))
+        editor.peer.setText('192.0.2.16')
+        editor.port.setText('443')
+        editor.adapter.setCurrentIndex(-1)
+        editor.prepare()
+        self.assertIsNone(editor.proposal)
+        editor.adapter.setCurrentText('Custom')
+        self.assertFalse(editor.interface.isHidden())
+        for name in ('   ','wg0;echo','bad name','x'*16):
+            editor.interface.setText(name)
+            editor.prepare()
+            self.assertIsNone(editor.proposal)
+        editor.adapter.setCurrentIndex(editor.adapter.findData('tun0'))
+        self.assertTrue(editor.interface.isHidden())
+        editor.prepare()
+        self.assertEqual(editor.proposal.change.spec.interface,'tun0')
+        self.assertEqual(editor.proposal.steps[0].arguments[2:4],('on','tun0'))
+        self.write.assert_not_called()
+
+    def test_rule_picker_preserves_missing_names_and_scopes_nftables(self):
+        page=self.open()
+        for name in ('enp5s0','vpn2'):
+            report=ufw(('22/tcp on '+name,'ALLOW IN','192.0.2.2'))
+            d=RuleEditor(page,report,original=report.rules[0])
+            if name=='vpn2':
+                self.assertEqual(d.adapter.currentText(),'Custom')
+                self.assertEqual(d.interface.text(),name)
+            else:
+                self.assertEqual(d.adapter.currentData(),name)
+            d.port.setText('123')
+            d.prepare()
+            self.assertEqual(d.proposal.change.spec.interface,name)
+        d=RuleEditor(page,native())
+        d.direction.setCurrentIndex(d.direction.findData('in'))
+        d.action.setCurrentIndex(d.action.findData('allow'))
+        d.peer.setText('192.0.2.2')
+        d.port.setText('123')
+        d.adapter.setCurrentText('Custom')
+        d.interface.setText('vlan.44')
+        d.prepare()
+        self.assertIn('iifname',d.proposal.steps[0].arguments)
+        self.assertIn('"vlan.44"',d.proposal.steps[0].arguments)
+        d=RuleEditor(page,zones())
+        d.direction.setCurrentIndex(d.direction.findData('in'))
+        self.assertTrue(d.adapter.isHidden() and d.interface.isHidden())
+        self.assertIn('entire selected zone',d.note.text())
         self.write.assert_not_called()
 
     def test_editor_does_not_broaden_zero_port_or_network(self):

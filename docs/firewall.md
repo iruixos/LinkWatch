@@ -5,7 +5,7 @@ LinkWatch includes a firewall front end. It starts **off**. Turning it on adds a
 ## Check status and enable the tab
 
 1. Open **Preferences → Firewall**. Leave **System firewall** on **Automatic** or select UFW, firewalld or nftables. Check the status message. **Unverified** means LinkWatch could not confirm the running configuration with your current permissions. **Verify status…** requests a protected read only. It does not unlock editing.
-2. Read the risk notice. Select **Show Firewall in LinkWatch** and **I understand the risks**. Choose how long to keep snapshots. Threat lists are separate opt-ins.
+2. Read the risk notice. Select **Show Firewall in LinkWatch** and **I understand the risks**. Choose the Admin time limit and how long to keep snapshots. Threat lists are separate opt-ins.
 3. **Save preferences** adds **Firewall** beside **Adapters & VPN**. To hide it, clear the option and save. This stops LinkWatch’s list checks. Existing system rules remain in effect.
 
 ![Firewall preferences with status, risk notice and snapshot retention](preferences-firewall.png)
@@ -16,9 +16,13 @@ Open **Firewall** to see what the system permits your account to read. Check whi
 
 ![An illustrative UFW rule inventory and policy controls in LinkWatch](firewall.png)
 
+When the system protects its rules, look for a padlock above **Use Admin to read protected rules**. Choose **Admin…** below the message or at the top right. Both buttons open the same system approval prompt. The top button pulses twice when the protected view opens, unless motion is reduced.
+
+![The Developer in Trace with the two Admin buttons and the Axi lock](firewall-admin.png)
+
 ### When does an Admin session end?
 
-Choose **Admin…** and approve the desktop prompt to start one session for the selected manager. The countdown on **Lock** starts after approval and lasts **up to five minutes**. Activity does not extend it. Time spent suspended counts. The dashboard’s **App session** clock and the snapshot setting **Session only** are separate.
+Choose **Admin…** and approve the desktop prompt to start one session for the selected manager. Under **Preferences → Firewall → Lock Admin after**, choose **1, 5, 10, 15 or 30 minutes**. The default is **5 minutes**. The countdown on **Lock** starts after approval. Activity does not extend it. Time spent suspended counts. The dashboard’s **App session** clock and the snapshot setting **Session only** are separate.
 
 | What you do | Effect on Admin |
 | --- | --- |
@@ -26,7 +30,7 @@ Choose **Admin…** and approve the desktop prompt to start one session for the 
 | Refresh rules or lists, review a change, verify, undo or restore | The same deadline applies. Each change still needs Review. |
 | Switch to another application while LinkWatch remains visible | The session continues. |
 | Choose Lock, leave Firewall, hide or minimise the dashboard, enter compact mode or quit | Access ends. Returning starts in read-only mode. |
-| Open Wi-Fi controls or apply a Wi-Fi change, change firewall managers, disable Firewall or change whether domain checks are enabled | Access ends. A different set of permissions requires a new unlock. |
+| Save a different time limit, open Wi-Fi controls or apply a Wi-Fi change, change managers, disable Firewall or change whether domain checks are enabled | Access ends. Choose Admin again for a new session. |
 | The timer runs out or the helper exits | Editing stops. Choose Admin again yourself to unlock. |
 
 A request already accepted by the system can still finish after locking. Check the live firewall if a request is interrupted. **Verify status…** in Preferences can use an existing unlock for the same manager. Otherwise it asks separately for a status read only.
@@ -39,7 +43,7 @@ The desktop app runs as your regular user. It passes a sealed copy of the small 
 
 | Manager | Scope | Lifetime and limits |
 | --- | --- | --- |
-| [UFW](https://manpages.ubuntu.com/manpages/noble/man8/ufw.8.html) | Simple inbound and outbound rules on an active firewall, default policies and logging level | Live and saved. An address-free new rule may affect both IP families. Edit or remove each family separately. Profiles, limits, per-rule logging and annotated or complex rules stay view-only. |
+| [UFW](https://manpages.ubuntu.com/manpages/noble/man8/ufw.8.html) | Simple inbound and outbound rules on an active firewall, default policies and logging level | Live and saved. An address-free new rule may affect both IP families. Edit or remove each family separately. Supported application rules can be removed as a group per family. Limits, per-rule logging and annotated or complex rules stay view-only. |
 | [firewalld](https://firewalld.org/documentation/man-pages/firewall-cmd.html) | Simple rich rules and individual TCP or UDP ports in existing zones and host policies | Choose **Zones** or **Policies**, then **live** or **saved**. Outbound rules need an existing policy with HOST as ingress. Change a target only in the saved view. Live changes can disappear on reload. Saved changes take effect on a later system reload. LinkWatch never requests a reload. |
 | [nftables](https://www.netfilter.org/projects/nftables/manpage.html) | Simple rules and default policies in existing IPv4, IPv6 or inet input and output filter base chains | Live only. Reloads and restarts can replace these changes. LinkWatch leaves configuration files, other hooks, sets and complex expressions to the system tools. |
 
@@ -50,6 +54,35 @@ The application uses the installed `ufw`, `firewall-cmd` or `nft` command. No fi
 Right-click a connection, listening port or individual socket under **Network activity → Applications** and choose **Create firewall rule…**. You can also start from a list match in **Firewall → Alerts**. The draft uses the observed endpoint. You can discard it without making a change.
 
 Check direction before selecting the service port. An inbound match uses the local service port. An outbound match uses the destination port on the peer. Established connections often lack trustworthy evidence about which end initiated them. Choose the direction yourself when prompted. A firewall rule applies to **all** matching traffic, even if a particular application supplied the draft.
+
+### Choose an interface
+
+For **UFW** and **nftables**, open **Interface** in **New rule** or **Edit rule**. A new rule starts on **All interfaces**. Selecting a device restricts inbound traffic to its input interface or outbound traffic to its output interface. A connection’s route hint never silently restricts a draft.
+
+![Interface list with Ethernet, Wi-Fi, VPN, tunnel, loopback and Custom options](firewall-adapter-list.png)
+
+The list includes unmonitored adapters, virtual interfaces and loopback. It shows the Linux name first and the description or alias beside it. Review uses the Linux name. Close and reopen the editor to pick up newly connected adapters. A rule bound to a name still applies if another device later uses that name.
+
+Choose **Custom** to enter an exact name such as `vpn1`. Use up to 15 ASCII letters, digits, underscores, dots or hyphens, beginning with a letter, digit or underscore. Blank names are rejected. When you edit a rule for a missing interface, **Custom** retains the saved name. Select **All interfaces** explicitly to clear a restriction.
+
+![Custom interface name preserved in an outbound rule](firewall-custom.png)
+
+For **firewalld**, use **Scope**. An existing zone or host policy can cover several interfaces or sources. Check the scope before continuing. LinkWatch does not reassign an adapter to a different zone.
+
+### Remove a UFW application rule
+
+UFW can show one application as several protocol and port rows. LinkWatch groups supported services by rule and address family. For example, a KDE Connect profile can cover both UDP and TCP on ports 1714–1764. The two entries below are independent.
+
+![KDE Connect application rules grouped by IP family with both protocols visible](firewall-profiles.png)
+
+1. Unlock **Firewall → Rules**, search for the profile name and select **Any IPv4** or **Any IPv6**, or the appropriate restricted peer.
+2. Click **Delete…**. Check the family, source or destination, application, interface and every service in **Current**. The deletion applies to the entire selected rule. **Edit…** is unavailable for grouped services.
+3. To proceed, type **APPLY** and choose **Apply change**. Otherwise choose **Cancel**. Removing an allow rule may interrupt discovery or transfers.
+4. Check the verified result. Use **Undo** if offered, or review a snapshot. Removing a rule leaves the installed application profile and the other family in place.
+
+![KDE Connect IPv4 removal with UDP and TCP shown together before confirmation](firewall-profile-review.png)
+
+LinkWatch checks the live rules and the installed profile before submitting a change. If a profile has changed, cannot be read or no longer matches all the shown services, refresh and check the rule in the system manager. Unsupported or ambiguous expressions remain protected. The same service checks apply when restoring an application rule.
 
 ### Review and verify
 
@@ -100,6 +133,22 @@ Select one or more sources under **Preferences → Firewall**. Each is optional.
 The system prompt **“Authentication is required to dump cache”** in Beta 13 came from inspecting local DNS answers. The list downloads use ordinary HTTPS. LinkWatch now requests a [non-interactive cache read](https://github.com/systemd/systemd/blob/main/src/resolve/resolvectl.c#L2390-L2405) during socket checks. If the system restricts this read, an existing Admin session with domain checks enabled can supply it. Locking discards the protected cache associations and late replies. If access is unavailable, the status explains the limitation. IP lists and names you explicitly looked up still work. Refreshing a list never opens an Admin session.
 
 Treat matches as leads to investigate. LinkWatch never changes rules automatically in response to a list.
+
+### Investigate matches in Network activity
+
+Enable the lists you want, save and open **Network activity**. A warning symbol and highlighted text mark a current observation. Use **Matches** to narrow the view and click it again to remove the filter. The count follows the current view and other filters. Search also accepts the listed domain or list name. If no list is ready, check **Firewall → Alerts** for download or expiry information.
+
+![Connection with local domain-list evidence and matching source in the inspector](activity-matches.png)
+
+- In **Connections**, select a warning and open **Details…** for the remote endpoint, matching IP or domain, list source and available firewall assessment. The evidence distinguishes a local DNS cache association from a name lookup you requested. Shared IPs can cause false matches.
+- In **Listening ports**, **Related peer** means a matched socket shares a compatible local bind. LinkWatch checks address family, protocol, local address, port, interface, user and process or handshake evidence. Ambiguous binds and known outbound handshakes are excluded. The port number alone cannot trigger a warning.
+- In **Applications**, expand a highlighted group and process to find the affected socket. Other sockets under the same process can be unrelated. A match cannot establish whether an executable is malicious.
+
+![A related local listening port with evidence about its remote peer](activity-related-port.png)
+
+![Application, process and individual socket matches](activity-app-matches.png)
+
+These markers follow fresh observations and unexpired evidence, independently of the Alerts history. Clearing that history leaves current matches visible. Pausing, losing the socket or disabling the lists clears the associated highlights. On systems with a protected DNS cache, leaving Firewall ends Admin and discards protected associations. IP lists and names from manual lookups remain available. **Usage** retains no peer match history. Opening a live view adds no reverse lookups or firewall changes.
 
 ## Risk notice
 

@@ -670,6 +670,7 @@ class MainWindow(QMainWindow):
         self.firewall_page.preferences.connect(lambda: self.open_preferences(firewall=True))
         self.firewall_page.notify.connect(self._threat_notice)
         self.activity.firewall_requested.connect(self._firewall_draft)
+        self.activity.set_watch(self.firewall_page.watch)
         self.activity.controller.observed.connect(self.firewall_page.watch.observe)
         for resolver in (self.activity.resolver, self.activity.inspector.resolver):
             resolver.resolved.connect(self.firewall_page.watch.reverse)

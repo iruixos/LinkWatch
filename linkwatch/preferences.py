@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QDialogBut
 from .appearance import ACCENTS, UI_STYLES, appearance, developer_highlights, preferences_style
 from .core import APP, VERSION, Settings, snapshot, valid_iface
 from .discovery import adapter_identity, bind_adapter, inventory_signature, needs_review
-from .firewall import MANAGERS, NOTICE
+from .firewall import ADMIN_MINUTES, MANAGERS, NOTICE
 from .firewall_access import inspect as inspect_firewall
 from .jobs import Request
 from .header_art import brand_icon
@@ -554,6 +554,14 @@ class SettingsDialog(QDialog):
                              'or interrupt transfers. Keep a backup and a way to recover locally.')
         module.addWidget(_text(NOTICE))
         self.acknowledge = _check(module, 'I understand the risks', self.draft.firewall_enabled)
+        self.admin_time = Choice()
+        for minutes in ADMIN_MINUTES:
+            self.admin_time.addItem('1 minute' if minutes == 1 else f'{minutes} minutes', minutes)
+        self.admin_time.setCurrentIndex(self.admin_time.findData(self.draft.firewall_admin_minutes))
+        _row(module, 'Lock Admin after', self.admin_time)
+        module.addWidget(_text('The timer starts after approval. Leaving Firewall locks it immediately. '
+                               'Saving a different duration ends the current session. Choose the shortest '
+                               'time you need to review changes.'))
         self.retention = Choice()
         for days, label in ((0, 'Session only'), (1, '1 day'), (7, '7 days'), (30, '30 days'), (90, '90 days')):
             self.retention.addItem(label, days)
@@ -565,8 +573,10 @@ class SettingsDialog(QDialog):
                                'new ones in memory.'))
         feeds = _card(page)
         feeds.addWidget(_text('Threat alerts', 'settingsHeading'))
-        feeds.addWidget(_text('Selected lists refresh daily. Checks run locally. Background checks never ask for a '
-                              'password. Protected DNS data is available only during an Admin session.'))
+        feeds.addWidget(_text('Selected lists refresh daily. Network activity highlights matching peers, '
+                              'related listening ports and apps. Matches are leads to check. '
+                              'Checks run locally and never ask for a password. Protected DNS data is '
+                              'available only during an Admin session.'))
         feeds.addWidget(_text('IP address lists', 'settingsCaption'))
         self.feed_ips = _check(feeds, 'IPsum · level 3', self.draft.threat_ips,
                                'IPs reported by at least three sources.')
@@ -594,7 +604,7 @@ class SettingsDialog(QDialog):
 
     def _feed_controls(self):
         enabled = self.module.isChecked()
-        for control in (self.acknowledge, *self.feed_options):
+        for control in (self.acknowledge, self.admin_time, *self.feed_options):
             control.setEnabled(enabled)
         self.include_blocked.setEnabled(enabled and any(c.isChecked() for c in self.feed_options))
 
@@ -713,6 +723,7 @@ class SettingsDialog(QDialog):
         self.firewall.setChecked(defaults.exclude_firewall)
         self.module.setChecked(False)
         self.manager.setCurrentIndex(self.manager.findData(defaults.firewall_backend))
+        self.admin_time.setCurrentIndex(self.admin_time.findData(defaults.firewall_admin_minutes))
         self.retention.setCurrentIndex(self.retention.findData(defaults.firewall_snapshot_days))
         for control in (self.acknowledge, *self.feed_options, self.include_blocked):
             control.setChecked(False)
@@ -850,6 +861,7 @@ class SettingsDialog(QDialog):
                        exclude_firewall=self.firewall.isChecked(), journal_exclusions=self.exclusion_terms(),
                        firewall_enabled=enabled, firewall_backend=self.manager.currentData(),
                        firewall_snapshot_days=self.retention.currentData(),
+                       firewall_admin_minutes=self.admin_time.currentData(),
                        threat_ips=enabled and self.feed_ips.isChecked(),
                        threat_domains=enabled and self.feed_domains.isChecked(),
                        threat_hagezi_ips=enabled and self.hagezi_ips.isChecked(),

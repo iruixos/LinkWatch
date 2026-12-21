@@ -25,13 +25,13 @@ STATUS = ('Status: active\nLogging: on (low)\nDefault: deny (incoming), allow (o
 class HelperProcess:
     """Substitute only the process launch and the native command runner."""
 
-    def __init__(self, peer, manager, domains, execute):
+    def __init__(self, peer, manager, domains, minutes, execute):
         self.error = None
 
         def worker(channel):
             with channel:
                 try:
-                    helper.serve(channel, manager, domains, execute=execute)
+                    helper.serve(channel, manager, domains, minutes, execute=execute)
                 except (OSError, EOFError, FirewallError):
                     pass
                 except BaseException as exc:
@@ -68,8 +68,8 @@ class Session(unittest.TestCase):
                 return 0,'[]'
             raise AssertionError('Unexpected command')
 
-        def launch(peer, manager, domains):
-            child = HelperProcess(peer, manager, domains, run)
+        def launch(peer, manager, domains, minutes):
+            child = HelperProcess(peer, manager, domains, minutes, run)
             self.addCleanup(child.wait)
             return child
 
@@ -79,8 +79,8 @@ class Session(unittest.TestCase):
         self.stack.enter_context(patch.object(access,'_ufw_config',return_value='enabled'))
         self.stack.enter_context(patch.object(access,'surroundings',return_value=HOST))
 
-    def start(self, domains=True):
-        session=client.AdminSession('ufw', domains)
+    def start(self, domains=True, minutes=5):
+        session=client.AdminSession('ufw', domains, minutes)
         session.start()
         self.addCleanup(session.close)
         return session
@@ -151,6 +151,36 @@ class Session(unittest.TestCase):
                 session.cache()
         self.launch.assert_called_once()
 
+    def test_limit_is_set_once_at_launch_and_both_sides_validate_it(self):
+        for minutes in (1,5,10,15,30):
+            with self.subTest(minutes=minutes):
+                session=self.start(minutes=minutes)
+                self.assertEqual(self.launch.call_args.args[-1],minutes)
+                limit=session.expires-access.session_time()
+                self.assertTrue(minutes*60-3 < limit <= minutes*60)
+                deadline=session.expires
+                for request in ({'action':'extend','minutes':30},{'action':'dns','minutes':30}):
+                    with self.assertRaises(FirewallError):
+                        session._request(request)
+                self.assertEqual(session.cache(),(0,'[]'))
+                self.assertEqual(session.expires,deadline)
+                session.close()
+        for invalid in (0, -1, 2, '5', 5., True, False, None, 31, 3600, [], {}):
+            with self.subTest(invalid=invalid):
+                with self.assertRaises(FirewallError):
+                    client.AdminSession('ufw',False,invalid)
+                with self.assertRaises(FirewallError):
+                    helper.serve(None,'ufw',False,invalid)
+        self.assertEqual(self.launch.call_count,5)
+
+    def test_client_rejects_a_helper_grant_longer_than_requested(self):
+        session=client.AdminSession('ufw',False,1)
+        with patch.object(session,'_receive',return_value=(0,str(access.session_time()+300))):
+            with self.assertRaises(FirewallError):
+                session.start()
+        self.assertTrue(session.closed.is_set())
+        self.assertFalse(session.alive)
+
     def test_end_on_disconnect_cancel_or_incomplete_frame(self):
         session=self.start()
         session.channel.shutdown(socket.SHUT_RDWR)
@@ -169,7 +199,7 @@ class Session(unittest.TestCase):
         self.assertFalse(self.calls)
 
     def test_short_helper_deadline_is_independent_of_client_and_requests(self):
-        with patch.object(access,'ADMIN_SECONDS',.25):
+        with patch.object(access,'admin_seconds',return_value=.25):
             session=self.start()
             session.expires+=100
             self.assertEqual(session.cache(),(0,'[]'))
@@ -238,10 +268,10 @@ class HelperContents(unittest.TestCase):
                                  *('linkwatch/'+f for f in client.HELPER_FILES)})
         with patch.object(client,'installed',side_effect=lambda key:'/usr/bin/'+key), \
                 patch.object(client.subprocess,'Popen') as popen:
-            client._launch(1,'ufw',False)
+            client._launch(1,'ufw',False,15)
             self.assertEqual(popen.call_args.args[0],
                 ['/usr/bin/pkexec','--disable-internal-agent','/usr/bin/python3','-I','-S','-B',
-                 '/proc/self/fd/0','LinkWatch-Firewall','ufw','rules'])
+                 '/proc/self/fd/0','LinkWatch-Firewall','ufw','rules','15'])
             self.assertNotIn('LD_LIBRARY_PATH',popen.call_args.kwargs['env'])
             self.assertEqual(popen.call_args.kwargs['cwd'],'/')
             self.assertTrue(popen.call_args.kwargs['close_fds'])

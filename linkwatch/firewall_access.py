@@ -12,12 +12,17 @@ from pathlib import Path
 
 from . import firewall_parse
 from .systemtools import RequestError, installed, run_system, session_time
-from .firewall import MANAGERS, FirewallError, Host, Report, plan, require, risks, verify
+from .firewall import ADMIN_MINUTES, MANAGERS, FirewallError, Host, Report, plan, require, risks, verify
 
 TOOLS = {'ufw': 'ufw', 'firewalld': 'firewall-cmd', 'nftables': 'nft'}
 MAX_RULES = 5000
-ADMIN_SECONDS = 300
 CACHE_READ = ('--no-ask-password', '--no-pager', '--json=short', 'show-cache')
+
+
+def admin_seconds(minutes):
+    """Validate the selected limit on both sides of the approval boundary."""
+    require(type(minutes) is int and minutes in ADMIN_MINUTES, 'Invalid Admin session duration.')
+    return minutes * 60
 
 
 def execute(name, args, elevated=False, *, cancel=None, expires=None):
@@ -205,6 +210,20 @@ def _submit(proposal, expires, cancel, run):
             if before.backend == 'firewalld':
                 require(_firewalld_state(run) == 'active', 'firewalld is no longer active.')
             arguments = step.arguments
+            if before.backend == 'ufw':
+                change = proposal.change
+                spec = change.spec or (change.original.spec if change.original else None)
+                if spec and spec.profile:
+                    # Delete by the exact named rule and family, never a transient number.
+                    code, text = run('ufw', ('app', 'info', spec.profile), True)
+                    require(code == 0, 'The UFW application profile is unavailable. Refresh the rules.')
+                    firewall_parse.ufw_profile_info(text, spec)
+                    _check(expires, cancel)
+                    if change.original:
+                        code, text = run('ufw', ('status', 'numbered'), True)
+                        require(code == 0 and firewall_parse.ufw_numbered(text).count(change.original.detail) == 1,
+                                'The UFW application rule is no longer unique. Refresh the rules.')
+                        _check(expires, cancel)
             if before.backend == 'ufw' and proposal.change.anchor:
                 code, text = run('ufw', ('status', 'numbered'), True)
                 require(code == 0, 'Could not verify the UFW insertion point.')
