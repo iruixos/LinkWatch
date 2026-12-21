@@ -24,7 +24,7 @@ from .appearance import ACCENTS, DEFAULT_HIGHLIGHT, THEME_NAMES, UI_STYLES, vali
 if TYPE_CHECKING:
     from .neighbors import NeighborSnapshot
 
-VERSION = '1.1.0-beta.11'
+VERSION = '1.1.0-beta.12'
 IS_BETA = '-beta.' in VERSION
 APP = 'iruixos LinkWatch Beta' if IS_BETA else 'iruixos LinkWatch'
 # A separate beta download has its own settings, event database and login

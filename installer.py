@@ -12,7 +12,8 @@ from linkwatch.traffic import HELPER
 
 PROGRAM_FILES = ('__init__.py', '__main__.py', 'core.py', 'startup.py', 'updates.py', 'app.py', 'brandcredit.py',
                  'activity.py', 'socketdiag.py', 'activitycontroller.py', 'activityview.py',
-                 'monitor.py', 'adapterview.py', 'networkinfo.py', 'tunnels.py', 'routes.py', 'usage.py', 'activitystore.py', 'usageview.py',
+                 'monitor.py', 'adapterview.py', 'networkinfo.py', 'tunnels.py', 'routes.py', 'usage.py', 'activitystore.py',
+                 'usageview.py', 'usageplot.py',
                  'brandheader.py', 'header_art.py', 'appearance.py', 'preferences.py', 'preference_widgets.py',
                  'trace.py', 'traceaxi.py', 'tracegraph.py', 'tracewidgets.py', 'tracepages.py',
                  'traffic.py', 'trafficgraph.py', 'discovery.py', 'hardware.py', 'neighbors.py', 'icon.svg',

@@ -167,8 +167,26 @@ def split_days(block: Interval, zone=None):
     if boundary >= block.end:
         yield day, block, False
         return
+    first, last = _partition(block, boundary)
+    yield day, first, True
+    yield datetime.fromtimestamp(boundary, zone).date(), last, True
+
+
+def split_hours(block: Interval, zone=None):
+    """Split a day-clipped interval by wall-clock hour. Fold repeated hours."""
+    local = datetime.fromtimestamp(block.start, zone)
+    boundary = round(block.start - local.microsecond / 1e6) + 3600 - local.minute * 60 - local.second
+    if boundary >= block.end:
+        yield local.hour, block, False
+        return
+    first, last = _partition(block, boundary)
+    yield local.hour, first, True
+    yield datetime.fromtimestamp(boundary, zone).hour, last, True
+
+
+def _partition(block: Interval, boundary: float):
     # Valid sampling windows span at most 91 seconds. Work in integer µs
-    # so that even large counters conserve every byte across midnight.
+    # so that even large counters conserve every byte across a boundary.
     length = round((block.end - block.start) * 1e6)
     left = round((boundary - block.start) * 1e6)
 
@@ -181,6 +199,5 @@ def split_days(block: Interval, zone=None):
         first.append(Credit(item.identity, item.label, rx, tx))
         last.append(Credit(item.identity, item.label, item.rx-rx, item.tx-tx))
     seconds = share(round(block.elapsed * 1e6)) / 1e6
-    yield day, Interval(block.scope, block.start, boundary, seconds, tuple(first), block.partial), True
-    yield datetime.fromtimestamp(boundary, zone).date(), Interval(
-        block.scope, boundary, block.end, block.elapsed-seconds, tuple(last), block.partial), True
+    return (Interval(block.scope, block.start, boundary, seconds, tuple(first), block.partial),
+            Interval(block.scope, boundary, block.end, block.elapsed-seconds, tuple(last), block.partial))

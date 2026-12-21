@@ -453,9 +453,9 @@ class SettingsDialog(QDialog):
         self.save_adapter_usage = _check(usage, 'Save adapter totals', self.draft.save_adapter_usage,
                                          'Keep separate totals for every checked adapter, even with socket monitoring off.')
         self.save_app_usage = _check(usage, 'Save application totals', self.draft.save_app_usage,
-                                     'Keep short executable names and observed TCP bytes. This leaves your '
-                                     'socket monitoring choice unchanged. No addresses or paths are saved.')
-        usage.addWidget(_text('Unsaved totals last for this session. Saving keeps up to 90 days on this '
+                                     'Keep short executable names and observed TCP totals by hour and day. '
+                                     'No addresses or paths are saved. Socket monitoring is set separately.')
+        usage.addWidget(_text('Unsaved totals last for this session. Saving keeps hourly and daily totals for up to 90 days on this '
                               'computer. Turning saving off hides previous totals. Clear usage removes them.'))
         self.clear_requested = False
         self.clear_usage = _button('Clear usage…', 'clearUsage')

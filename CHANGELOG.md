@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.1.0-beta.12 · December 21, 2026
+
+**Network activity** now charts usage by application. Select an app in **Applications** and choose **View history**, or select a row in **Usage**.
+
+- Choose a day, week, month or **Custom dates**. Open a day to see hourly received and sent bytes. **Back to range** returns to your comparison.
+- Applications and Usage now fill the space below their controls. The Applications toolbar shows combined rates and measurement coverage when space allows.
+- **Preferences → Monitoring** keeps saving optional. Choose **Include background** and **Save application totals** to build up to 90 days of history while LinkWatch runs. Earlier saved days keep their daily totals.
+- Application totals cover observed TCP across interfaces. Loopback is separate. UDP, QUIC and missed connections are excluded.
+
 ## 1.1.0-beta.11 · December 21, 2026
 
 **The Developer** adds four highlight colours in Trace. Open **Preferences → Appearance → The Developer → Highlight colour** to try **Sakura Pink**, **Magenta**, **Forest Green** or **Garnet Red**.

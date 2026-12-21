@@ -569,7 +569,9 @@ class ActivityPage(TracePanel):
         content.addWidget(self.table, 1)
         self.inspector = SocketInspector(self)
         content.addWidget(self.inspector)
-        layout.addLayout(content, 1)
+        # A nested layout with an explicit stretch keeps half the height even
+        # when both its children are hidden. The socket table already expands.
+        layout.addLayout(content)
         layout.addWidget(self.applications, 1)
         layout.addWidget(self.usage, 1)
         self.applications.hide()
@@ -578,6 +580,11 @@ class ActivityPage(TracePanel):
         self.brief = _label('', 'muted')
         self.brief.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         footer.addWidget(self.brief, 1)
+        self.history = QPushButton('View history')
+        self.history.setToolTip('Choose an application to see its observed TCP usage across all interfaces.')
+        self.history.clicked.connect(self._view_history)
+        self.history.hide()
+        footer.addWidget(self.history)
         self.copy = QPushButton('Copy address')
         self.copy.setToolTip('Copy the endpoint including its port (Ctrl+C)')
         self.copy.clicked.connect(self.copy_address)
@@ -602,11 +609,10 @@ class ActivityPage(TracePanel):
         self.table.viewport().update()
         self.applications.entries.colors = colors
         self.applications.viewport().update()
-        self.usage.colors = colors
-        if self.usage.result:
-            self.usage.present(self.usage.result)
+        self.usage.set_appearance(colors)
 
     def set_trace(self, enabled):
+        self.usage.set_trace(enabled)
         if enabled != self.model.trace:
             self.model.trace = enabled
             header = self.table.horizontalHeader()
@@ -669,7 +675,7 @@ class ActivityPage(TracePanel):
             self.worker.clear()
             self.clear_timer.start()
         self.controller.configure(settings.activity_mode, settings.activity_interval, reset=reset)
-        self.usage.configure(settings.activity_mode, save_adapter, save_apps)
+        self.usage.configure(settings.activity_mode, save_adapter, save_apps, clear)
         self._summary()
 
     def _clear_result(self):
@@ -719,8 +725,6 @@ class ActivityPage(TracePanel):
                               if name in watches and value is watches[name].previous}
         self.usage.set_adapter(self.interface, key)
         self.set_interfaces(self.known_interfaces, self.controller.vpn_interfaces, force=True)
-        self.adapter.setToolTip(_tooltip(f'The traffic graph follows {self.interface}. '
-                                'Socket observations do not prove which interface carried traffic.'))
         if reset:
             self.controller.reset()
             self.search.clear()
@@ -841,9 +845,10 @@ class ActivityPage(TracePanel):
         n = self.model.rowCount()
         state = self.state
         self._summary()
-        tip = 'Last successful local read · ' + _time(state.success)
-        self.status.setToolTip(_tooltip(tip + ('\n' + state.explanation if state.explanation else '')))
-        self.status.setAccessibleDescription(state.explanation)
+        if self.view != 3:
+            tip = 'Last successful local read · ' + _time(state.success)
+            self.status.setToolTip(_tooltip(tip + ('\n' + state.explanation if state.explanation else '')))
+            self.status.setAccessibleDescription(state.explanation)
         self.empty.setVisible(n == 0)
         if not n and self.view < 2:
             self.empty.setText({'Unavailable': 'Socket inventory unavailable. Retrying automatically.',
@@ -862,7 +867,9 @@ class ActivityPage(TracePanel):
             b = 'Saved' if self.usage.save_apps else 'Session'
             self.status.setText(f'Adapter · {a}    Apps · {b}')
             self.status.setToolTip('Session totals reset on exit. Saved totals cover up to 90 days.')
+            self.status.setAccessibleDescription(self.status.toolTip())
             self.adapter.setText('')
+            self.adapter.setToolTip('')
             return
         available = self.width() - sum(b.sizeHint().width() for b in self.views.buttons()) - 68
         count = len(self.applications.entries.roots) if self.view == 2 else self.model.rowCount()
@@ -879,6 +886,16 @@ class ActivityPage(TracePanel):
             graph = self.interface
         self.status.setText(text)
         space = max(0, available - metrics.horizontalAdvance(text))
+        tip = (f'The traffic graph follows {self.interface}. '
+               'Socket observations do not prove which interface carried traffic.')
+        if self.view == 2 and self.applications.entries.summary:
+            summary = self.applications.entries.summary
+            tip = f'{summary}\nTotals follow the filters and exclude loopback.\n' + tip
+            for candidate in (summary + '  ·  ' + graph, summary):
+                if metrics.horizontalAdvance(candidate) <= space:
+                    graph = candidate
+                    break
+        self.adapter.setToolTip(_tooltip(tip))
         self.adapter.setText(metrics.elidedText(graph, Qt.TextElideMode.ElideRight, space))
 
     def selected(self):
@@ -889,6 +906,13 @@ class ActivityPage(TracePanel):
             return None
         selected = self.table.selectionModel().selectedRows()
         return self.model.row_at(selected[0]) if selected else None
+
+    def _view_history(self):
+        target = self.applications.selected_application()
+        if self.view == 2 and target:
+            self.usage.show_application(*target)
+            self.views.button(3).click()
+            self.usage.plot.setFocus()
 
     def _selection(self, *_):
         if self._batch:
@@ -901,6 +925,8 @@ class ActivityPage(TracePanel):
         else:
             self.inspector.clear()
         application = self.view == 2 and self.model.trace
+        self.history.setVisible(self.view == 2)
+        self.history.setEnabled(self.view == 2 and self.applications.selected_application() is not None)
         self.copy.setVisible((self.view < 2 or application) and not inline)
         self.details.setVisible(self.view < 2 or application)
         self.copy.setEnabled(row is not None)
@@ -908,9 +934,11 @@ class ActivityPage(TracePanel):
         if self.controller.paused:
             text = 'All socket monitoring is paused, including background checks. Adapter sampling continues.'
         elif self.view == 2:
-            text = ('Expand an app and process to inspect a socket. Mixed means multiple routes or evidence types.'
-                    if self.model.trace else 'Expand an app to inspect routes. Mixed means more than one adapter '
-                    'or evidence type. Only TCP rates can be measured.')
+            text = 'Select an app for history. Expand a process to inspect its sockets.'
+            if self.applications.selectionModel().hasSelection():
+                text = ('History covers the whole app across all interfaces, excluding loopback.'
+                        if self.history.isEnabled() else
+                        'App history requires an identified executable and excludes loopback.')
         elif row:
             text = (f'{_owner_text(row)}  ·  First {_time(row.first)}  ·  Last observed {_time(row.last)}'
                     + ('  ·  Shared' if row.socket.owner_status == 'Shared' else ''))

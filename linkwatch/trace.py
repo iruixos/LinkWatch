@@ -976,7 +976,8 @@ class TraceDashboard(QObject):
         if self.compact:
             self.set_compact(False)
         elif w.tabs.currentWidget() is w.activity:
-            view = w.activity.applications if w.activity.view == 2 else w.activity.table
+            view = (w.activity.usage.table if w.activity.view == 3 else
+                    w.activity.applications if w.activity.view == 2 else w.activity.table)
             view.clearSelection()
         elif w.tabs.currentWidget() is w.events_page:
             w.table.clearSelection()
@@ -1056,7 +1057,7 @@ class TraceDashboard(QObject):
         for view, marker in self._markers.items():
             marker.edge = c.accent
             view.setItemDelegateForColumn(0, marker if axi else None)
-        for choice in w.findChildren(traceaxi.TraceChoice):
+        for choice in (*w.findChildren(traceaxi.TraceChoice), *w.findChildren(traceaxi.TraceDate)):
             choice.caret = c.accent if axi else ''
         for panel in w.findChildren(traceaxi.TracePanel):
             nested = panel.parentWidget().objectName() in ('activityPane', 'panel', 'tracePage', 'traceGap')

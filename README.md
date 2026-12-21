@@ -21,16 +21,16 @@
 
 LinkWatch is a Linux desktop monitor for investigating intermittent network links. It shows carrier state, negotiated speed, the connected switch and port when advertised, and a history of link losses and recoveries. Use it to answer questions such as *When did Ethernet go down?*, *How long did recovery take?* and *Which switch port did the adapter see afterward?*
 
-**1.1.0 Beta 11** adds four [highlight colours](docs/highlights.png) to [The Developer](docs/developer-dashboard.png) in Trace. New profiles open in [Trace](#using-trace) with **iruixos Dark**. Existing profiles keep their colours and layout. To return to the earlier dashboard, select **Preferences → Appearance → UI Style → Legacy**. [Release notes](RELEASE_NOTES.md) · [Monitoring guide](docs/monitoring.md)
+**1.1.0 Beta 12** adds [per-application usage charts and custom date ranges](#usage) and fixes the empty space above the Applications and Usage tables. New profiles open in [Trace](#using-trace) with **iruixos Dark**. Existing profiles keep their colours and layout. To return to the earlier dashboard, select **Preferences → Appearance → UI Style → Legacy**. [Release notes](RELEASE_NOTES.md) · [Monitoring guide](docs/monitoring.md)
 
 ## Run the AppImage
 
-For most Linux desktops, download **LinkWatch-1.1.0-beta.11-x86_64.AppImage** and its matching `.sha256` from [Beta 11](https://github.com/iruixos/LinkWatch/releases/tag/beta-1.1.0-11). This edition includes Python, Qt 6.8.3 and the tools for signed updates. Save it in a folder you own, separately from stable, and run it as your desktop user.
+For most Linux desktops, download **LinkWatch-1.1.0-beta.12-x86_64.AppImage** and its matching `.sha256` from [Beta 12](https://github.com/iruixos/LinkWatch/releases/tag/beta-1.1.0-12). This edition includes Python, Qt 6.8.3 and the tools for signed updates. Save it in a folder you own, separately from stable, and run it as your desktop user.
 
 ```sh
-sha256sum -c LinkWatch-1.1.0-beta.11-x86_64.AppImage.sha256
-chmod +x LinkWatch-1.1.0-beta.11-x86_64.AppImage
-./LinkWatch-1.1.0-beta.11-x86_64.AppImage
+sha256sum -c LinkWatch-1.1.0-beta.12-x86_64.AppImage.sha256
+chmod +x LinkWatch-1.1.0-beta.12-x86_64.AppImage
+./LinkWatch-1.1.0-beta.12-x86_64.AppImage
 ```
 
 Run one beta edition at a time. Separate beta downloads share a beta profile. For a login shortcut, open **Preferences → Startup**. If you integrate a copy with Gear Lever, replace an existing entry only when you intend to update that installation.
@@ -80,7 +80,7 @@ For an AppImage upgraded in place, click the **version number** at the bottom of
 
 **The portable x86_64 edition starts with Beta 7.** Stable 1.0.10 has no matching portable build. To leave the beta, quit and open a separate compatible stable copy if you have one. In-app switches between editions are unavailable.
 
-For the system Qt and v3 editions, returning from **1.1.0-beta.11** to **1.0.10** preserves the regular profile, login path and event history. Older versions show their original dashboard and use Dark for unsupported themes such as Graphite. Saving there can discard the layout, newer theme, highlight, monitored group and VPN choices. The older release has its original Updates window. Enable **Include pre-releases** there if you want to try the beta again. Automatic checks may offer a newer stable build, and always ask before restarting. To stay on a particular older build without further offers, disable automatic checks.
+For the system Qt and v3 editions, returning from **1.1.0-beta.12** to **1.0.10** preserves the regular profile, login path and event history. Older versions show their original dashboard and use Dark for unsupported themes such as Graphite. Saving there can discard the layout, newer theme, highlight, monitored group and VPN choices. The older release has its original Updates window. Enable **Include pre-releases** there if you want to try the beta again. Automatic checks may offer a newer stable build, and always ask before restarting. To stay on a particular older build without further offers, disable automatic checks.
 
 For a **separate beta**, quit it and open your usual stable copy. Switching that separate AppImage to stable replaces only its executable and opens the regular profile. Close any running stable copy first. The beta profile stays separate.
 
@@ -129,14 +129,14 @@ The supplied installer needs Bash, `/usr/bin/python3` 3.10+ and PySide6 6.4+ wit
 sudo pacman -S --needed python pyside6 qt6-svg unzip
 ```
 
-Download **Source code (zip)** from the [Beta 11 release](https://github.com/iruixos/LinkWatch/releases/tag/beta-1.1.0-11), extract the archive and run `./install.sh` inside the extracted folder as your regular desktop user. The repository root contains the full source.
+Download **Source code (zip)** from the [Beta 12 release](https://github.com/iruixos/LinkWatch/releases/tag/beta-1.1.0-12), extract the archive and run `./install.sh` inside the extracted folder as your regular desktop user. The repository root contains the full source.
 
 If you have the separate maintainer archive and its matching `SHA256SUMS`, you can use these commands. The checksum applies only to that archive. GitHub generates its own source archives with different filenames and bytes.
 
 ```sh
 sha256sum -c SHA256SUMS
-unzip iruixos-linkwatch-1.1.0-beta.11.zip
-cd iruixos-linkwatch-1.1.0-beta.11
+unzip iruixos-linkwatch-1.1.0-beta.12.zip
+cd iruixos-linkwatch-1.1.0-beta.12
 ./install.sh
 ```
 
@@ -234,9 +234,15 @@ Start a download that lasts several seconds, then open **Network activity → Ap
 
 ### Usage
 
-![Usage with separate adapter, observed TCP, loopback and application totals](docs/usage.png)
+![Waterfox received and sent bytes over 14 days, with an idle day and a gap in the example data](docs/usage.png)
 
-Use **Today**, **This week** or **This month**, then the arrows to compare periods. Weeks start on Monday. **Current** returns to the current period. Point at an entry for its exact byte counts. Application rows are ordered by combined bytes.
+To check how much data Waterfox used, open **Network activity → Usage** and select its executable, for example **waterfox-bin**. You can also choose **View history** on an identified application, process or socket in **Applications**. That opens today's history for the entire executable across interfaces, even when you started from a filtered list.
+
+1. Choose **Today**, **This week** or **This month**, then use the arrows to compare periods. Weeks start on Monday. **Current** returns to the current period. **Custom dates** includes both dates and covers up to 90 local calendar days.
+2. Select a row to chart that source. The table lists apps by combined bytes. The chart stacks received and sent bytes. Point at a bar or focus the chart and press **←** or **→** for details. Point at a table entry for exact byte counts.
+3. Click a day or press **Enter** to inspect its hours. **Back to range** returns to the previous period. **Hide chart** makes more room for the table. Trace starts with the chart open. In Legacy, choose **Show chart**.
+
+A dot marks an interval with no measurements. A line at zero means the measured total was 0 B. Older saved days keep their totals. Hourly breakdowns start with Beta 12. [How to collect history across sessions](docs/monitoring.md#track-an-application-over-time)
 
 | Source | What the totals include |
 | --- | --- |
@@ -244,13 +250,13 @@ Use **Today**, **This week** or **This month**, then the arrows to compare perio
 | Observed TCP | Received and acknowledged bytes attributed to applications across all interfaces, excluding loopback. |
 | Loopback TCP | Local TCP transfers, shown separately when observed. Both ends may be counted. |
 
-**Time observed** counts valid intervals once per source. A partial period can reflect a late start, a pause, sleep, missing counters or limited visibility. A **split** means LinkWatch estimated how many bytes fell on each side of local midnight. The split preserves every measured byte. No totals are inferred from earlier graph samples. Application totals and adapter totals measure different things and can differ in either direction.
+**Time observed** counts valid intervals once per source. A partial period can reflect a late start, a pause, sleep, missing counters or limited visibility. A **split** means LinkWatch estimated how many bytes fell on each side of a local hour or midnight. The split preserves every measured byte. No totals are inferred from earlier graph samples. Application totals and adapter totals measure different things and can differ in either direction.
 
 Open **Monitoring…** from Usage or **Preferences → Monitoring** to change the following choices.
 
 - **Live views only** samples while Connections, Listening ports or Applications is visible. Hiding or minimizing the dashboard, leaving the tab or opening Usage stops live sampling. **Include background** continues sampling while LinkWatch runs, including in the tray. **Off** stops socket sampling. The socket interval accepts 1–30 seconds independently of adapter sampling.
 - **Save adapter totals** and **Save application totals** start off. Without saving, Usage covers the current session. Each switch saves future measurements for its own source. Enabling either switch leaves the monitoring mode unchanged. When saving is enabled, Usage shows the saved periods for that source. Turning it off returns to session totals and leaves earlier saved records in place.
-- Saved totals use a private `activity.sqlite3` in the current profile. LinkWatch keeps 90 local calendar days, pruning on open and during use. Records include totals, coverage, dates, aggregation zone and keyed identifiers. Application records also contain short executable names. No socket history, numeric addresses, process IDs, command lines, raw paths or reverse names are stored in the usage database. Existing diagnostics and CSV exports omit usage records.
+- Saved totals use a private `activity.sqlite3` in the current profile. LinkWatch keeps up to 90 local calendar days, pruning on open and during use. Records include hourly and daily totals, coverage, dates, aggregation zone and keyed identifiers. Daily application records also contain short executable names. No socket history, numeric addresses, process IDs, command lines, raw paths or reverse names are stored in the usage database. Existing diagnostics and CSV exports omit usage records.
 - **Clear usage…** applies to all adapters and applications in this profile. Confirm, then choose **Save preferences**. You can undo the request before Save. Clearing leaves events, outages and update settings alone. If the database is busy or unavailable, check the warning in Usage. Adapter monitoring continues.
 
 ## Preferences
@@ -362,7 +368,7 @@ The portable AppImage includes a prebuilt counter. Its installer checks the extr
 **AppImage install.** An existing helper works across upgrades. For a first installation, extract the helper files and their license to a new directory. Use the path to your AppImage, including its Gear Lever filename if you integrated it.
 
 ```sh
-./LinkWatch-1.1.0-beta.11-x86_64.AppImage --appimage-extract-and-run --extract-traffic-helper ./LinkWatch-helper && sudo ./LinkWatch-helper/install-traffic-helper.sh
+./LinkWatch-1.1.0-beta.12-x86_64.AppImage --appimage-extract-and-run --extract-traffic-helper ./LinkWatch-helper && sudo ./LinkWatch-helper/install-traffic-helper.sh
 ```
 
 LinkWatch retries automatically and starts drawing the split graphs after a complete sampling interval. Earlier gaps stay blank.
@@ -401,7 +407,7 @@ QT_QPA_PLATFORM=offscreen /usr/bin/python3 -m unittest discover -s tests -v
 /usr/bin/python3 build_release.py
 ```
 
-The build writes `dist/iruixos-linkwatch-1.1.0-beta.11.zip` and `dist/SHA256SUMS`. The repository root contains the official source. Archived development builds and generated release artifacts are excluded from the release payload. [Verification guide](TESTING.md) · [Release notes](RELEASE_NOTES.md) · [Sign and publish an AppImage update](UPDATES.md)
+The build writes `dist/iruixos-linkwatch-1.1.0-beta.12.zip` and `dist/SHA256SUMS`. The repository root contains the official source. Archived development builds and generated release artifacts are excluded from the release payload. [Verification guide](TESTING.md) · [Release notes](RELEASE_NOTES.md) · [Sign and publish an AppImage update](UPDATES.md)
 
 Build AppImages using Python 3.11+ and OpenSSL 3+. Each image includes the public verification key. Run `--update-info` on the finished AppImage to inspect its edition, version, revision and key fingerprint.
 

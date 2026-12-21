@@ -5,16 +5,18 @@ from collections import Counter, defaultdict
 from datetime import date
 from html import escape
 
-from PySide6.QtCore import QAbstractItemModel, QModelIndex, Qt, QTimer, Signal
-from PySide6.QtGui import QColor
+from PySide6.QtCore import QAbstractItemModel, QDate, QModelIndex, QSignalBlocker, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QTextCharFormat
 from PySide6.QtWidgets import (QAbstractItemView, QHeaderView, QHBoxLayout,
     QLabel, QPushButton, QSizePolicy, QStyle, QStyledItemDelegate, QTableWidget,
-    QTableWidgetItem, QTreeView, QVBoxLayout, QWidget)
+    QTableWidgetItem, QToolButton, QTreeView, QVBoxLayout, QWidget)
 
 from .activitystore import Query, RETENTION
 from .core import byte_rates
-from .traceaxi import TraceChoice
+from .traceaxi import TraceChoice, TraceDate
+from .tracewidgets import icon, tint
 from .usage import DAY, midnight, period_dates
+from .usageplot import UsagePlot, byte_size, coverage
 
 ROLE = Qt.ItemDataRole
 ALIGN = Qt.AlignmentFlag
@@ -90,6 +92,7 @@ class ApplicationModel(QAbstractItemModel):
         self.colors = None
         self.elapsed = 0.
         self.peaks = (0., 0.)
+        self.summary = ''
         self.column = 3
         self.reverse = True
 
@@ -115,9 +118,22 @@ class ApplicationModel(QAbstractItemModel):
 
     def groups(self, traffic, *filters):
         groups = defaultdict(list)
+        sockets = measured = received = sent = 0
         for flow in traffic.flows:
             if _matches(flow, *filters):
                 groups[flow.application, flow.loopback].append(flow)
+                if not flow.loopback:
+                    sockets += 1
+                    if flow.amount is not None:
+                        measured += 1
+                        received += flow.amount[0]
+                        sent += flow.amount[1]
+        self.summary = ''
+        if sockets:
+            self.summary = f'{measured:,}/{sockets:,} non-loopback sockets measured'
+            if measured and traffic.elapsed > 0:
+                rx, tx = byte_rates((received, sent), traffic.elapsed)
+                self.summary = f'TCP ↓ {_rate(rx)}  ↑ {_rate(tx)} Mb/s  ·  ' + self.summary
         names = defaultdict(set)
         for key, flows in groups.items():
             names[flows[0].label].add(key[0])
@@ -267,6 +283,16 @@ class Applications(QTreeView):
                 return node.flows[0].socket
         return None
 
+    def selected_application(self):
+        """Resolve even a child selection to its unique, non-loopback executable."""
+        rows = self.selectionModel().selectedRows()
+        if rows:
+            node = rows[0].internalPointer()
+            flow = node.flows[0]
+            if not flow.loopback and flow.owner and flow.owner.executable:
+                return flow.owner.executable, flow.label
+        return None
+
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self.empty.setGeometry(self.viewport().rect().adjusted(6, 0, -6, 0))
@@ -309,27 +335,6 @@ class Applications(QTreeView):
             self.setUpdatesEnabled(True)
 
 
-def _size(value):
-    if value < 1024:
-        return f'{value:,} B'
-    for i, name in enumerate(('KiB', 'MiB', 'GiB', 'TiB', 'PiB', 'EiB'), 1):
-        if value < 1024 ** (i+1) or i == 6:
-            return f'{value / 1024**i:,.2f} {name}'
-
-
-def _coverage(item, period):
-    if not item:
-        return 'No observations'
-    seconds = int(item.seconds)
-    hours, remainder = divmod(seconds, 3600)
-    minutes, seconds = divmod(remainder, 60)
-    text = (f'{hours} h {minutes} min' if hours else
-            f'{minutes} min {seconds} s' if minutes else f'{seconds} s' if seconds else '<1 s')
-    if item.estimated:
-        text += ' · split'
-    return text + (' · partial' if item.partial or item.seconds < period else '')
-
-
 def _caption(text=''):
     label = QLabel()
     label.setProperty('role', 'muted')
@@ -348,10 +353,13 @@ class UsageView(QWidget):
         self.worker = worker
         self.active = self.dirty = self.waiting = self.paused = False
         self.anchor = None
+        self._parent_period = None
         self.page = 0
         self.result = self.query = self.colors = None
         self.mode, self.save_adapter, self.save_apps = 'visible', False, False
         self.adapter = self.interface = ''
+        self._reset_target()
+        self._date_limit = None
         self.timer = QTimer(self)
         self.timer.setInterval(150)
         self.timer.timeout.connect(self.refresh)
@@ -363,7 +371,8 @@ class UsageView(QWidget):
         bar.setSpacing(6)
         self.period = TraceChoice()
         self.period.setAccessibleName('Usage period')
-        for name, key in (('Today', 'day'), ('This week', 'week'), ('This month', 'month')):
+        for name, key in (('Today', 'day'), ('This week', 'week'), ('This month', 'month'),
+                          ('Custom dates', 'custom')):
             self.period.addItem(name, key)
         self.period.currentIndexChanged.connect(self.home)
         self.previous = QPushButton('‹')
@@ -376,14 +385,45 @@ class UsageView(QWidget):
         self.next.clicked.connect(lambda: self.move_period(1))
         self.current = QPushButton('Current')
         self.current.clicked.connect(self.home)
+        self.return_to_range = QPushButton('‹ Back to range')
+        self.return_to_range.clicked.connect(self._restore_period)
+        self.start_date = TraceDate()
+        self.end_date = TraceDate()
+        self.through = QLabel('to')
+        for field, name in ((self.start_date, 'First day'), (self.end_date, 'Last day, inclusive')):
+            field.setAccessibleName(name)
+            field.setCalendarPopup(True)
+            field.setDisplayFormat('dd MMM yyyy')
+            field.setKeyboardTracking(False)
+            calendar = field.calendarWidget()
+            calendar.setMinimumSize(326, 226)
+            calendar.setFirstDayOfWeek(Qt.DayOfWeek.Monday)
+            for day in (Qt.DayOfWeek.Saturday, Qt.DayOfWeek.Sunday):
+                calendar.setWeekdayTextFormat(day, QTextCharFormat())
+        self._limit_dates(date.today())
+        self.start_date.dateChanged.connect(self._edit_dates)
+        self.end_date.dateChanged.connect(self._edit_dates)
         self.span = _caption()
+        # Legacy's banner and chart share the same window as this report.
+        self.trace = False
+        self._charts = {False: False, True: True}
+        self.toggle = QPushButton('Show chart')
+        self.toggle.setCheckable(True)
+        self.toggle.toggled.connect(self._toggle_chart)
         self.options = QPushButton('Monitoring…')
         self.options.clicked.connect(self.preferences)
-        for widget in (self.period, self.previous, self.next, self.current, self.span, self.options):
+        for widget in (self.return_to_range, self.period, self.previous, self.next, self.current, self.start_date, self.through,
+                       self.end_date, self.span, self.toggle, self.options):
             bar.addWidget(widget, 1 if widget is self.span else 0)
+        self._date_controls()
         layout.addLayout(bar)
+        self.plot = UsagePlot()
+        self.plot.day_requested.connect(self._open_day)
+        layout.addWidget(self.plot)
+        self.plot.hide()
         self.table = QTableWidget(0, 5)
         self.table.setAccessibleName('Usage by source and application')
+        self.table.setAccessibleDescription('Select a row to chart its history for the chosen period.')
         self.table.setHorizontalHeaderLabels(['Source / application', 'Received', 'Sent', 'Combined', '   Time observed'])
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -402,6 +442,7 @@ class UsageView(QWidget):
             if i < 4:
                 self.table.horizontalHeaderItem(i).setTextAlignment(ALIGN.AlignRight | ALIGN.AlignVCenter)
         layout.addWidget(self.table, 1)
+        self.table.itemSelectionChanged.connect(self._select_source)
         footer = QHBoxLayout()
         self.note = _caption()
         footer.addWidget(self.note, 1)
@@ -414,7 +455,125 @@ class UsageView(QWidget):
             widget.hide()
         layout.addLayout(footer)
 
-    def configure(self, mode, save_adapter, save_apps):
+    def _reset_target(self):
+        self.scope = 'apps'
+        self.key = self.executable = self.app_label = ''
+
+    def set_appearance(self, colors):
+        self.colors = self.plot.colors = colors
+        # A popup contains its own table. Dashboard row padding clips weekday
+        # names and the dashboard's selection tint obscures the chosen date.
+        for field in (self.start_date, self.end_date):
+            calendar = field.calendarWidget()
+            calendar.setStyleSheet(f"""
+                QToolButton {{ color: {colors.fg}; padding: 5px; }}
+                QToolButton:hover {{ background: {colors.card}; }}
+                QTableView {{ border: 1px solid {colors.border}; }}
+                QTableView::item {{ padding: 0; border: 0; }}
+                QTableView::item:disabled {{ color: {colors.muted}; }}
+                QTableView::item:enabled:hover {{ background: {tint(colors.panel, colors.accent, .18)}; }}
+                QTableView::item:selected {{ background: {colors.selected}; color: {colors.ink or colors.bg}; }}
+            """)
+            for side, name in (('prev', 'left'), ('next', 'right')):
+                button = calendar.findChild(QToolButton, f'qt_calendar_{side}month')
+                if button:
+                    button.setIcon(icon(name, colors.accent, axi=bool(colors.ink)))
+        if self.result and self.result.query == self.query:
+            self.present(self.result)
+
+    def _limit_dates(self, today):
+        if self._date_limit == today:
+            return
+        for field, initial in ((self.start_date, today - 6*DAY), (self.end_date, today)):
+            with QSignalBlocker(field):
+                field.setDateRange(QDate(today - (RETENTION - 1)*DAY), QDate(today))
+                if self._date_limit is None:
+                    field.setDate(QDate(initial))
+        self._date_limit = today
+
+    def _date_controls(self):
+        custom = self.period.currentData() == 'custom'
+        self.return_to_range.setVisible(self._parent_period is not None)
+        for i, (current, past) in enumerate((('Today', 'Day'), ('This week', 'Week'), ('This month', 'Month'))):
+            self.period.setItemText(i, past if self.anchor and i == self.period.currentIndex() else current)
+        for widget in (self.start_date, self.through, self.end_date):
+            widget.setVisible(custom)
+        for widget in (self.previous, self.next, self.current):
+            widget.setVisible(not custom)
+
+    def _edit_dates(self, value):
+        if self.start_date.date() > self.end_date.date():
+            other = self.end_date if self.sender() is self.start_date else self.start_date
+            with QSignalBlocker(other):
+                other.setDate(value)
+        self.page = 0
+        self.invalidate()
+
+    def _open_day(self, day):
+        today = date.today()
+        if today - (RETENTION - 1)*DAY <= day <= today:
+            if self.query and self.query.end > self.query.start + DAY:
+                self._parent_period = self.period.currentIndex(), self.anchor, self.page
+            with QSignalBlocker(self.period):
+                self.period.setCurrentIndex(0)
+            self.anchor = day if day != today else None
+            self._date_controls()
+            self.page = 0
+            self.invalidate()
+
+    def _restore_period(self):
+        if self._parent_period is None:
+            return
+        index, self.anchor, self.page = self._parent_period
+        self._parent_period = None
+        with QSignalBlocker(self.period):
+            self.period.setCurrentIndex(index)
+        self._date_controls()
+        self.invalidate()
+        if self.toggle.isChecked():
+            self.plot.setFocus()
+
+    def set_trace(self, enabled):
+        self.trace = enabled
+        self.toggle.setChecked(self._charts[enabled])
+
+    def _toggle_chart(self, visible):
+        self._charts[self.trace] = visible
+        self.toggle.setText('Hide chart' if visible else 'Show chart')
+        self.plot.setVisible(visible)
+        self.plot.set_series()
+        if self.active:
+            self.refresh()
+
+    def _select_source(self):
+        if self.result is None or not self.active:
+            return
+        rows = self.table.selectionModel().selectedRows()
+        self._reset_target()
+        if rows:
+            row = rows[0].row()
+            details_start = 3 if self.result.loopback else 2
+            if row < details_start:
+                self.scope = ('adapter', 'apps', 'loopback')[row]
+            else:
+                item = self.result.details[row - details_start]
+                self.key, self.app_label = item.key, self.table.item(row, 0).text().strip()
+        self.refresh()
+
+    def show_application(self, executable, label):
+        self._reset_target()
+        self._parent_period = None
+        self.executable, self.app_label = executable, label
+        self.toggle.setChecked(True)
+        self._open_day(date.today())
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.plot.fit(self.height())
+
+    def configure(self, mode, save_adapter, save_apps, clear=False):
+        if clear or save_apps != self.save_apps:
+            self._reset_target()
         self.mode, self.save_adapter, self.save_apps = mode, save_adapter, save_apps
         self.invalidate()
 
@@ -426,6 +585,7 @@ class UsageView(QWidget):
             self.timer.start()
         else:
             self.timer.stop()
+            self._reset_target()
         self.invalidate()
 
     def set_adapter(self, interface, identity):
@@ -435,17 +595,22 @@ class UsageView(QWidget):
 
     def home(self, *_):
         self.anchor = None
+        self._parent_period = None
+        self._date_controls()
         self.page = 0
         self.invalidate()
 
     def move_period(self, direction):
         today = date.today()
         grain = self.period.currentData()
+        if grain == 'custom':
+            return
         start, end = period_dates(grain, self.anchor or today)
         target = start - DAY if direction < 0 else end
         if target < today - (RETENTION - 1)*DAY or target > today:
             return
         self.anchor = target if target < period_dates(grain, today)[0] else None
+        self._date_controls()
         self.page = 0
         self.invalidate()
 
@@ -457,6 +622,7 @@ class UsageView(QWidget):
         self.query = self.result = None
         self.dirty = self.waiting = False
         self.table.setRowCount(0)
+        self.plot.set_series()
         self.note.setText('Loading usage…')
         self.note.setToolTip('')
         self.back.hide()
@@ -469,12 +635,21 @@ class UsageView(QWidget):
         if not self.active:
             return
         today = date.today()
-        start, end = period_dates(self.period.currentData(), self.anchor or today)
-        request = Query(start, end, self.adapter, self.save_adapter, self.save_apps, self.page)
+        self._limit_dates(today)
+        custom = self.period.currentData() == 'custom'
+        if custom:
+            start, end = self.start_date.date().toPython(), self.end_date.date().toPython() + DAY
+        else:
+            start, end = period_dates(self.period.currentData(), self.anchor or today)
+        scope = self.scope if self.toggle.isChecked() else ''
+        request = Query(start, end, self.adapter, self.save_adapter, self.save_apps, self.page,
+                        scope, '' if self.executable else self.key, self.executable)
         if request != self.query:
+            if self.query and (self.query.start, self.query.end) != (start, end):
+                self.result = None
+                self.table.setRowCount(0)
             self.query = request
-            self.table.setRowCount(0)
-            self.result = None
+            self.plot.set_series(request, name='Usage history', message='Loading…')
             self.dirty, self.waiting = True, False
             self.previous.setEnabled(start > today - (RETENTION - 1)*DAY)
             self.next.setEnabled(end <= today)
@@ -482,11 +657,14 @@ class UsageView(QWidget):
             span = start.strftime('%d %b %Y')
             if end != start + DAY:
                 span += ' – ' + (end - DAY).strftime('%d %b %Y')
-            self.span.setText(span)
+            days = (end-start).days
+            self.span.setText(('1 day' if days == 1 else f'{days} days') if custom else span)
         reply = self.worker.take()
         if reply and reply.query == request:
             self.waiting = False
-            if reply != self.result:
+            # A quick A → B → A can return the previous report verbatim
+            # while the plot is still showing the intermediate loading state.
+            if reply != self.result or self.plot.history != reply.history:
                 self.present(reply)
         if self.dirty and not self.waiting:
             self.worker.request(request)
@@ -504,17 +682,33 @@ class UsageView(QWidget):
         for item in result.details:
             label = item.label + (' · ' + item.key[:6] if names[item.label] > 1 else '')
             rows.append(('    ' + label, item))
-        old = self.table.currentItem()
-        selection = old.data(ROLE.UserRole) if old else None
+        history = result.history
+        if self.executable and history:
+            # Keep the resolved row highlighted even when a collapsed chart
+            # no longer requests buckets from the worker.
+            self.key = history.key
+        selected = self.key
+        if self.scope == 'adapter':
+            source = f'Adapter · {self.interface}'
+        elif self.scope == 'loopback':
+            source = 'Loopback TCP'
+        elif self.key or self.executable:
+            source = next((name.strip() for name, item in rows[count:] if item.key == selected), self.app_label)
+        else:
+            source = 'All apps · TCP'
+        message = 'Usage history unavailable.' if result.query.scope and not history and result.warning else ''
+        self.plot.set_series(result.query, history, source, message)
+        self.plot.fit(self.height())
         pos = self.table.verticalScrollBar().value()
+        blocker = QSignalBlocker(self.table)
         self.table.setUpdatesEnabled(False)
         try:
             self.table.clearSelection()
             self.table.setRowCount(len(rows))
             for row, (name, item) in enumerate(rows):
                 values = (item.rx, item.tx, item.rx + item.tx) if item else ()
-                sizes = tuple(_size(n) for n in values) if item else ('—',)*3
-                cells = (name, *sizes, '   ' + _coverage(item, period))
+                sizes = tuple(byte_size(n) for n in values) if item else ('—',)*3
+                cells = (name, *sizes, '   ' + coverage(item, period))
                 key = name if row < count else item.key
                 raw = (f'{values[0]:,} received · {values[1]:,} sent · {values[2]:,} combined bytes'
                        if item else 'No valid measurements in this period.')
@@ -525,7 +719,7 @@ class UsageView(QWidget):
                         self.table.setItem(row, col, cell)
                     cell.setText(value)
                     cell.setData(ROLE.UserRole, key)
-                    cell.setToolTip(_hint(name.strip() + '\n' + raw + '\n' + _coverage(item, period)))
+                    cell.setToolTip(_hint(name.strip() + '\n' + raw + '\n' + coverage(item, period)))
                     cell.setTextAlignment((ALIGN.AlignRight if 1 <= col <= 3 else ALIGN.AlignLeft) |
                                           ALIGN.AlignVCenter)
                     if self.colors:
@@ -535,22 +729,33 @@ class UsageView(QWidget):
                         font = cell.font()
                         font.setBold(row < count)
                         cell.setFont(font)
-                if key == selection:
+                if ((row >= count and key == selected) or
+                        (row < count and self.scope == ('adapter', 'apps', 'loopback')[row]
+                         and not self.key and not self.executable)):
                     self.table.setCurrentCell(row, 0)
             self.table.verticalScrollBar().setValue(pos)
         finally:
             self.table.setUpdatesEnabled(True)
+            blocker.unblock()
         self.back.setVisible(self.page > 0)
         self.more.setVisible(result.more)
         mode = {'off': 'Socket monitoring off', 'visible': 'Live views only',
                 'background': 'Background monitoring'}[self.mode]
-        info = mode + ' · Apps count observed TCP only. Sends are acknowledged. Adapter totals include all traffic.'
+        action = 'Select a row to chart its usage.' if self.toggle.isChecked() else 'Select a row and choose Show chart.'
+        if history and self.plot.has_points and not self.plot.hourly:
+            action += ' Click a day for hours.'
+        info = mode + ' · ' + action + ' Apps count observed TCP only.'
         if not result.apps:
-            info = mode + ' · Open Applications for two samples of an active TCP connection.'
-            if self.mode == 'off':
+            if not result.query.start <= date.today() < result.query.end:
+                info = mode + ' · No application observations for these dates. Choose another period to check history.'
+            elif self.mode == 'off':
                 info = 'Socket monitoring is off. Choose Monitoring to start observing applications.'
+            else:
+                info = mode + ' · Open Applications for two samples of an active TCP connection.'
         if self.paused:
             info = 'Socket monitoring is paused. Choose Resume in a live view to continue.'
         self.note.setText(result.warning or info)
         self.note.setToolTip(_hint((result.warning or info) + '\nTime observed counts measured intervals. '
-            'Gaps are excluded. Splits at local midnight are estimated.\nLoopback may include both ends of a connection.'))
+            'Gaps are excluded. Hour and midnight splits are estimated.\n'
+            'TCP sends count acknowledged bytes. UDP and QUIC are excluded. Adapter totals include all traffic.\n'
+            'Loopback may include both ends of a connection.'))

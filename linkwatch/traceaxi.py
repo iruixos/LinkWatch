@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import QPointF, QRect, Qt
 from PySide6.QtGui import QColor, QCursor, QFont, QFontMetrics, QIcon, QPainter, QPolygonF
-from PySide6.QtWidgets import QComboBox, QFrame, QStyle, QStyledItemDelegate, QTabBar, QWidget
+from PySide6.QtWidgets import QComboBox, QDateEdit, QFrame, QStyle, QStyledItemDelegate, QTabBar, QWidget
 
 from .appearance import (AXI_CONTROL, AXI_CONTROL_HOVER, AXI_CONTROL_OFFSET,
                          AXI_OFFSET, AXI_PANEL, AXI_RULE)
@@ -107,8 +107,8 @@ class RowMarker(QStyledItemDelegate):
             painter.fillRect(x, rect.y(), AXI_CONTROL, max(0, rect.height()-AXI_RULE), QColor(self.edge))
 
 
-class TraceChoice(QComboBox):
-    """Axi's triangular caret on an otherwise native combo box."""
+class _Caret:
+    """Keep keyboard and popup handling native for choices and calendar fields."""
     caret = ''
 
     def paintEvent(self, event):
@@ -122,6 +122,14 @@ class TraceChoice(QComboBox):
         p.setBrush(QColor(self.caret) if self.isEnabled() else self.palette().text())
         p.drawPolygon(QPolygonF([QPointF(x-5, y), QPointF(x+5, y), QPointF(x, y+5)]))
         p.end()
+
+
+class TraceChoice(_Caret, QComboBox):
+    pass
+
+
+class TraceDate(_Caret, QDateEdit):
+    pass
 
 
 class TraceTabBar(QTabBar):
@@ -226,12 +234,15 @@ def style(c):
     QLabel#traceTime {{ color: {c.muted}; }}
     QLabel#traceTag {{ color: {c.muted}; font-size: 11px; font-weight: 800; letter-spacing: 1px; }}
     QLabel#traceMetric {{ font-size: 17px; font-weight: 800; color: {c.fg}; }}
-    QWidget#body QPushButton, QWidget#body QLineEdit, QWidget#body QComboBox {{
+    QWidget#body QPushButton, QWidget#body QLineEdit, QWidget#body QComboBox, QWidget#body QDateEdit {{
         font-size: 12px; background: {c.bg}; color: {c.fg}; border: {AXI_CONTROL}px solid {c.ink};
         padding: 4px 7px; font-weight: 600; }}
     QWidget#body QPushButton {{ font-weight: 750; }}
     QWidget#body QComboBox {{ padding-right: 24px; }}
     QWidget#body QComboBox::drop-down {{ width: 0; border: 0; }}
+    QWidget#body QDateEdit {{ padding-right: 22px; }}
+    QWidget#body QDateEdit::drop-down {{ width: 22px; border: 0; background: transparent; }}
+    QWidget#body QDateEdit::down-arrow {{ width: 0; height: 0; image: none; }}
     QWidget#body QComboBox QAbstractItemView {{ background: {c.panel}; color: {c.fg};
         border: {AXI_PANEL}px solid {c.ink}; selection-background-color: {c.selected};
         selection-color: {c.ink}; }}
@@ -267,6 +278,7 @@ def style(c):
     QWidget#body QPushButton:focus, QWidget#body QPushButton#traceTool:focus,
     QWidget#body QPushButton#traceLink:focus, QWidget#body QPushButton#traceBrand:focus,
     QWidget#body QPushButton#traceStat:focus, QWidget#body QLineEdit:focus,
+    QWidget#body QDateEdit:focus, QWidget#body QDateEdit:hover,
     QWidget#body QComboBox:focus, QWidget#body QComboBox:hover {{ border-color: {c.accent}; }}
     QWidget#body QPushButton:checked:focus, QWidget#body QPushButton#tracePrimary:focus {{
         border-color: {c.fg}; }}

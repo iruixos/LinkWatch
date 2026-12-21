@@ -253,6 +253,89 @@ class LedgerTests(unittest.TestCase):
         with self.assertRaises(OSError):
             self.opened(alias)
 
+    def test_hourly_split_preserves_bytes_time_and_measured_zero(self):
+        db = self.opened()
+        q = replace(self.q, scope='apps', executable='private-hash')
+        noon = self.block.start
+        across = replace(self.block, start=noon-.5, end=noon+1.5)
+        idle = replace(self.block, start=noon+7200, end=noon+7202,
+                       credits=(Credit('private-hash','Editor',0,0),))
+        db.write('s', [(1, across), (2, idle)], today=self.day, zone=timezone.utc)
+        h = db.history(q)
+        self.assertEqual(len(h.buckets), 24)
+        self.assertEqual(h.key, db.digest('private-hash'))
+        self.assertEqual((h.total.rx, h.total.tx, h.total.seconds), (5, 2, 4.))
+        self.assertEqual((h.buckets[11].rx, h.buckets[11].tx, h.buckets[11].seconds), (1, 1, .5))
+        self.assertTrue(h.buckets[11].estimated and h.buckets[12].estimated)
+        self.assertEqual((h.buckets[12].rx, h.buckets[12].tx), (4, 1))
+        self.assertIsNone(h.buckets[13])
+        self.assertEqual((h.buckets[14].rx, h.buckets[14].tx), (0, 0))
+        self.assertFalse(h.incomplete)
+        self.assertEqual(db.history(replace(q, executable='', key=h.key, page=4)), h)
+        self.assertEqual(db.history(replace(q, executable='')).total, db.total(q, 'apps'))
+
+    def test_history_range_identity_is_independent_of_label_and_page(self):
+        db = self.opened()
+        items = tuple(Credit(str(i),'Waterfox',i,4) for i in range(80))
+        prior = replace(self.block, start=self.block.start-172800, end=self.block.end-172800,
+                        credits=(Credit('2','Waterfox',44,6),))
+        db.write('s', [(1, prior), (2, replace(self.block, credits=items))],
+                 today=self.day, zone=timezone.utc)
+        q = replace(self.q, scope='apps', executable='2', start=self.day-2*DAY)
+        h = db.history(q)
+        self.assertEqual((h.total.rx, h.total.tx), (46,10))
+        self.assertEqual([p.rx if p else None for p in h.buckets], [44,None,2])
+        self.assertIsNone(db.history(replace(q, executable='missing')).total)
+        self.assertFalse(db.history(replace(q, executable='')).incomplete)
+        self.assertNotIn(h.key, {t.key for t in db.applications(self.q)})
+        self.assertEqual(db.history(replace(q, start=self.day)).total.rx, 2)
+        self.assertEqual(len(db.history(replace(q, start=q.end-90*DAY)).buckets), 90)
+        for start in (q.end, q.end-91*DAY):
+            with self.assertRaises(ValueError):
+                db.history(replace(q, start=start))
+
+    def test_upgrade_keeps_legacy_days_and_downgrade_clear_removes_hours(self):
+        db = self.opened()
+        db.write('before', [(1, self.block)], today=self.day, zone=timezone.utc)
+        # Recreate the exact Beta 11 table set and then open it with the new reader.
+        db.db.executescript('DROP TRIGGER prune_hours; DROP TABLE hourly;')
+        db.close()
+        db = self.opened()
+        q = replace(self.q, scope='apps', executable='other-hash')
+        h = db.history(q)
+        self.assertTrue(h.incomplete)
+        self.assertEqual((h.total.rx, h.total.tx), (17, 99))
+        self.assertFalse(any(h.buckets))
+        self.assertEqual(db.history(replace(q, start=q.start-DAY)).buckets[-1], h.total)
+        db.write('after', [(1, self.block)], today=self.day, zone=timezone.utc)
+        mixed = db.history(q)
+        self.assertTrue(mixed.incomplete)
+        self.assertEqual(mixed.total.rx, 34)
+        self.assertEqual(mixed.buckets[12].rx, 17)
+        self.assertEqual(db.db.execute('PRAGMA user_version').fetchone(), (1,))
+        with db.db:
+            db.db.execute('DELETE FROM daily')
+        self.assertEqual(db.db.execute('SELECT count(*) FROM hourly').fetchone(), (0,))
+        db.write('after', [(2, self.block)], today=self.day, zone=timezone.utc)
+        self.assertFalse(db.history(q).incomplete)
+        db.prune(self.day + 90*DAY)
+        self.assertEqual(db.db.execute('SELECT count(*) FROM hourly').fetchone(), (0,))
+
+    def test_hourly_dst_rollover_and_repeated_hour(self):
+        try:
+            zone = ZoneInfo('America/Vancouver')
+        except ZoneInfoNotFoundError:
+            self.skipTest('Time zone data not installed')
+        db = self.opened()
+        for n, (day, hours) in enumerate(((date(2024,3,10), [1,3]), (date(2024,11,3), [1]))):
+            stamp = midnight(day, zone) + 7200
+            block = replace(self.block, start=stamp-1, end=stamp+1)
+            db.write('s', [(n+1, block)], today=day, zone=zone)
+            h = db.history(replace(self.q, start=day, end=day+DAY, scope='apps'))
+            self.assertEqual([i for i,v in enumerate(h.buckets) if v], hours)
+            self.assertEqual(sum(v.rx for v in h.buckets if v), 22)
+            self.assertFalse(h.incomplete)
+
 
 class WorkerTests(unittest.TestCase):
     def setUp(self):
@@ -280,6 +363,25 @@ class WorkerTests(unittest.TestCase):
                 return report
             time.sleep(.005)
         self.fail('Worker did not reply')
+
+    def test_history_query_uses_right_ledger_and_clears_all_series(self):
+        self.worker.submit(self.block,False)
+        self.worker.submit(self.adapter,True)
+        self.worker.submit(replace(self.block,scope='loopback'),True)
+        live = self.read(scope='apps', executable='abc').history
+        self.assertEqual(live.total.rx,55)
+        self.assertFalse(self.read(scope='apps',executable='abc',save_apps=True).history.total)
+        self.assertEqual(self.read(scope='adapter',save_adapter=True).history.total.tx,11)
+        self.assertEqual(self.read(scope='loopback',save_apps=True).history.total.tx,17)
+        self.worker.submit(self.block,True)
+        saved = self.read(scope='apps',executable='abc',save_apps=True).history
+        self.assertNotEqual(saved.key,live.key)
+        self.assertEqual(saved.total.rx,55)
+        self.assertEqual(self.read(scope='apps',key=live.key).history.total.rx,110)
+        self.assertIsNone(self.read().history)
+        self.worker.clear()
+        self.assertIsNone(self.read(scope='apps',key=saved.key,save_apps=True).history.total)
+        self.assertIsNone(self.read(scope='apps',key=live.key).history.total)
 
     def test_default_session_only_independent_choices_and_no_backfill(self):
         self.worker.submit(self.block,False)

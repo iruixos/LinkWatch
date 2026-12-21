@@ -57,6 +57,22 @@ Use **Adapters & VPN** to see monitored rates together. The list can show **Moni
 
 A VPN and its underlying Wi-Fi or Ethernet link can carry the same payload. Adding their byte counters together would double count traffic. LinkWatch keeps each adapter separate.
 
+## Track an application over time
+
+To check how much data a browser used last week, start collecting **before** the week begins.
+
+1. In **Preferences → Monitoring**, choose **Include background** under **Socket monitoring** and enable **Save application totals**. Choose **Save preferences**. Leave LinkWatch running, including in the tray. The separate **Save adapter totals** option controls device history.
+2. Open **Network activity → Usage**, choose **This week**, and go back one week. Or select **Custom dates** and choose the first and last day, both inclusive. You can look back up to 90 local calendar days including today.
+3. Select **waterfox-bin** or another executable in the table. **Show chart** opens the chart if it is hidden. The stacked bars show received and acknowledged sent bytes. Click a day for its hourly breakdown. Choose **Back to range** to compare days again.
+
+![Example Waterfox history with received and sent bytes](usage.png)
+
+With the defaults, application totals last for the session and sampling runs only while a live socket view is visible. Opening Usage does not start a scan. Saving starts with future observations. LinkWatch cannot reconstruct a day when it was closed. Turning saving off hides saved records and returns to session totals. **Clear usage…** followed by **Save preferences** removes saved and session totals for all sources.
+
+The Applications toolbar sums the displayed non-loopback sockets once, even when processes are expanded. The live filters affect that summary. **View history** always follows the entire identified executable. Shared or unidentified processes and loopback rows have no individual history shortcut. App measurements cover observable TCP across the network namespace. UDP, QUIC, unobservable connections and transfers between samples can make browser totals incomplete.
+
+Days follow local time. An interval crossing an hour boundary is split by elapsed time, preserving its byte total. A repeated clock hour combines both occurrences. A skipped hour has no measurements. A dot represents a gap, while a line on the baseline represents a measured 0 B. Check **Time observed** for partial coverage. Days recorded before Beta 12 keep their daily totals. If a day includes both old and new observations, only the new ones appear in hourly bars.
+
 ## Understand VPN detection
 
 LinkWatch reads Linux interface types and available active NetworkManager metadata. It can identify WireGuard, OpenVPN, IPsec-style virtual interfaces and several NetworkManager VPN plugins. It also recognises naming hints for FortiClient, GlobalProtect, ExpressVPN, Private Internet Access (PIA), NordVPN, Proton VPN, Mullvad, Tailscale and ZeroTier. These labels depend on what the local client exposes. They do not authenticate a provider or prove that a tunnel works.

@@ -9,14 +9,14 @@ from unittest.mock import Mock, patch
 
 os.environ.setdefault('QT_QPA_PLATFORM','offscreen')
 try:
-    from PySide6.QtCore import Qt, QEvent
+    from PySide6.QtCore import QDate, QEvent, QPoint, Qt
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
     from linkwatch import app
     from linkwatch.activity import Endpoint
     from linkwatch.activitycontroller import ViewState
     from linkwatch.activitystore import Query
-    from linkwatch.usage import DAY, Credit, Interval, observe, period_dates
+    from linkwatch.usage import DAY, Credit, Interval, midnight, observe, period_dates
     from test_activity import sample
     from test_usage import flow
     import test_dashboard
@@ -64,6 +64,217 @@ class UsageGuiTests(unittest.TestCase):
         self.c._accept(replace(sample(*items,t=t,generation=self.c.generation),
                                boot=self.win.boot,wall=time.time()-30+t))
 
+    def ready(self):
+        u = self.usage
+        self.wait(lambda: u.result is not None and u.result.query == u.query and not u.waiting)
+        self.qt.processEvents()
+        return u.result
+
+    def test_inactive_socket_layout_releases_its_space_on_every_switch(self):
+        w, p = self.win, self.p
+        origin = QPoint(0, 0)
+        for style, theme, accent in (('Trace','The Developer','#f527a5'), ('Trace','Dark','Pink'),
+                                     ('Legacy','The Developer','#ffc53d')):
+            w.apply_theme(theme,accent,style)
+            for size in ((1896,1128),(850,680)):
+                w.resize(*size)
+                for page in (0,2,3,1,3,2):
+                    self.show(page)
+                    self.qt.processEvents()
+                    controls = p.views.button(3) if page == 3 else p.search
+                    target = (p.table,p.table,p.applications,p.usage)[page]
+                    gap = target.mapTo(p,origin).y() - controls.mapTo(p,origin).y() - controls.height()
+                    self.assertLessEqual(gap,16,(style,size,page,gap))
+                    self.assertGreaterEqual(gap,0)
+                    self.assertTrue(target.isVisible())
+                    if page >= 2:
+                        self.assertFalse(p.table.isVisible())
+                        self.assertFalse(p.inspector.isVisible())
+        w.apply_theme('The Developer','#f527a5','Trace')
+        w.trace.pin.click()
+        self.show(3)
+        self.assertTrue(w.trace.pin_holder.isVisible())
+        self.assertLessEqual(p.usage.y()-p.views.button(3).geometry().bottom(),16)
+
+    def test_history_from_application_or_child_uses_executable_and_survives_period_change(self):
+        self.win.apply_theme('The Developer','#f527a5','Trace')
+        self.show(2)
+        a = flow(name='waterfox-bin',identity='waterfox')
+        b = flow(2,name='waterfox-bin',identity='different',pid=51)
+        self.accept(a,b)
+        self.accept(replace(a,tcp_bytes=(8004000,9002000)),b,t=3)
+        tree, p, u = self.tree,self.p,self.usage
+        self.assertFalse(p.history.isEnabled())
+        root = tree.entries.index(0,0)
+        tree.setCurrentIndex(root)
+        self.assertTrue(p.history.isEnabled())
+        tree.expand(root)
+        tree.setCurrentIndex(tree.entries.index(0,0,root))
+        p.history.click()
+        self.assertEqual(p.view,3)
+        self.assertFalse(self.c.running)
+        result = self.ready()
+        self.assertTrue(u.plot.isVisible())
+        self.assertEqual(result.query.executable,'waterfox')
+        self.assertEqual(result.history.total.rx,4000)
+        self.assertEqual(sum(v.tx for v in result.history.buckets if v),2000)
+        self.assertEqual(len(result.history.buckets),24)
+        self.assertEqual(u.table.currentRow(),2)
+        self.assertIn('waterfox-bin',u.plot.accessibleName())
+        self.assertEqual(u.plot.source,u.table.item(2,0).text().strip())
+        u.toggle.click()
+        self.assertIsNone(self.ready().history)
+        self.assertEqual([i.row() for i in u.table.selectionModel().selectedRows()],[2])
+        u.toggle.click()
+        self.assertEqual(self.ready().history,result.history)
+        self.assertFalse(tree.entries.roots)
+        u.period.setCurrentIndex(2)
+        month = self.ready()
+        self.assertEqual(month.history.key,result.history.key)
+        self.assertEqual(month.history.total,result.history.total)
+        self.assertFalse(self.db.exists())
+        self.win.hide()
+        self.qt.processEvents()
+        self.assertIsNone(u.plot.history)
+        self.assertFalse(u.plot.source or u.executable or u.app_label or u.key)
+        self.assertNotIn('waterfox',u.plot.toolTip())
+
+    def test_no_history_link_for_anonymous_or_loopback_sockets(self):
+        self.show(2)
+        self.accept(replace(flow(),owners=()),
+                    replace(flow(2),peer=Endpoint(ip_address('127.0.0.1'),5555)))
+        self.assertEqual(len(self.tree.entries.roots),2)
+        for row in (0,1):
+            self.tree.setCurrentIndex(self.tree.entries.index(row,0))
+            self.assertFalse(self.p.history.isEnabled())
+
+    def test_custom_dates_history_selection_drill_down_and_collapse(self):
+        w, p, u = self.win,self.p,self.usage
+        w.apply_theme('Dark','Pink','Trace')
+        w.resize(840,680)
+        self.show(3)
+        today = date.today()
+        for n in range(8):
+            start = midnight(today-n*DAY)+3600
+            p._record(Interval('apps',start,start+2,2,(
+                Credit('browser','Waterfox',100+n,50),
+                Credit('other','Other',300 if n else 1,5))))
+        self.ready()
+        u.period.setCurrentIndex(u.period.findData('custom'))
+        u.start_date.setDate(QDate(today-3*DAY))
+        u.end_date.setDate(QDate(today-DAY))
+        result = self.ready()
+        self.assertEqual((result.query.start,result.query.end),(today-3*DAY,today))
+        self.assertTrue(u.start_date.isVisible() and u.end_date.isVisible())
+        self.assertEqual(u.start_date.minimumDate(),QDate(today-89*DAY))
+        self.assertEqual(u.end_date.maximumDate(),QDate(today))
+        self.assertEqual(w.centralWidget().horizontalScrollBar().maximum(),0)
+        self.assertEqual(u.table.item(3,0).text().strip(),'Waterfox')
+        u.table.selectRow(3)
+        selected = self.ready()
+        self.assertEqual([b.rx for b in selected.history.buckets],[103,102,101])
+        self.assertEqual(selected.history.total.tx,150)
+        self.assertEqual(u.plot.source,'Waterfox')
+        u.table.selectRow(2)
+        u.table.selectRow(3)
+        self.assertEqual(self.ready().history,selected.history)
+        self.assertEqual(u.plot.source,'Waterfox')
+        self.assertTrue(u.plot.has_points)
+        self.assertFalse(u.plot.message)
+        u.plot.setFocus()
+        QTest.keyClick(u.plot,Qt.Key.Key_Home)
+        QTest.keyClick(u.plot,Qt.Key.Key_Right)
+        self.assertIn('102 received',u.plot.accessibleDescription())
+        QTest.keyClick(u.plot,Qt.Key.Key_Return)
+        day = self.ready()
+        self.assertEqual(day.query.start,today-2*DAY)
+        self.assertEqual(day.history.buckets[1].rx,102)
+        self.assertEqual(day.history.key,selected.history.key)
+        self.assertTrue(u.current.isEnabled())
+        self.assertEqual(u.period.currentText(),'Day')
+        self.assertTrue(u.return_to_range.isVisible())
+        self.assertEqual(w.centralWidget().horizontalScrollBar().maximum(),0)
+        u.return_to_range.click()
+        self.assertEqual(self.ready().history,selected.history)
+        self.assertFalse(u.return_to_range.isVisible())
+        u.plot.grab()
+        QTest.mouseClick(u.plot,Qt.MouseButton.LeftButton,pos=u.plot.plot.center())
+        self.assertEqual(self.ready().history,day.history)
+        u.current.click()
+        self.assertEqual(self.ready().history.total.rx,100)
+        self.assertEqual(u.table.currentRow(),2)
+        height = u.table.height()
+        u.toggle.click()
+        self.assertIsNone(self.ready().history)
+        self.assertFalse(u.plot.isVisible())
+        self.assertGreater(u.table.height(),height+60)
+        u.toggle.click()
+        self.assertEqual(self.ready().history.total.rx,100)
+        u.period.setCurrentIndex(3)
+        self.ready()
+        u.start_date.setDate(QDate(today))
+        self.assertEqual(u.start_date.date(),u.end_date.date())
+        self.assertEqual(len(self.ready().history.buckets),24)
+        u.table.selectRow(1)
+        self.assertEqual(self.ready().history.total.rx,101)
+        p.configure(w.settings,clear=True)
+        self.assertFalse(self.ready().history.total)
+        self.assertFalse(u.key or u.executable or u.app_label)
+        self.assertFalse(self.c.running)
+
+    def test_date_popup_keyboard_and_sparse_history(self):
+        w, p, u = self.win,self.p,self.usage
+        w.apply_theme('The Developer','#f527a5','Trace')
+        self.show(3)
+        today = date.today()
+        start = midnight(today-4*DAY)+3600
+        p._record(Interval('apps',start,start+2,2,(Credit('browser','Waterfox',0,0),)))
+        self.ready()
+        u.period.setCurrentIndex(u.period.findData('custom'))
+        field = u.start_date
+        calendar = field.calendarWidget()
+        self.qt.processEvents()
+        QTest.mouseClick(field,Qt.MouseButton.LeftButton,pos=QPoint(field.width()-10,field.height()//2))
+        self.wait(calendar.isVisible)
+        QTest.keyClick(calendar.focusWidget() or calendar,Qt.Key.Key_Left)
+        QTest.keyClick(calendar.focusWidget() or calendar,Qt.Key.Key_Return)
+        self.wait(lambda:not calendar.isVisible())
+        report = self.ready()
+        self.assertEqual(report.query.start,today-7*DAY)
+        u.table.selectRow(2)
+        self.ready()
+        self.assertTrue(u.plot.has_points)
+        u.plot.grab()
+        QTest.keyClick(u.plot,Qt.Key.Key_Home)
+        self.assertIn('No observations',u.plot.accessibleDescription())
+        for _ in range(3):
+            QTest.keyClick(u.plot,Qt.Key.Key_Right)
+        self.assertIn('0 combined bytes',u.plot.accessibleDescription())
+        QTest.keyClick(u.plot,Qt.Key.Key_End)
+        QTest.keyClick(u.plot,Qt.Key.Key_Return)
+        self.assertFalse(self.ready().history.total)
+        self.assertIn('No observations',u.plot.message)
+        self.assertEqual(u.plot.height(),58)
+        u.return_to_range.click()
+        self.assertEqual(self.ready().query.start,today-7*DAY)
+        self.assertEqual(u.plot.source,'Waterfox')
+
+    def test_legacy_starts_collapsed_and_chart_choice_survives_style_preview(self):
+        self.show(3)
+        u = self.usage
+        self.assertFalse(u.toggle.isChecked())
+        self.win.apply_theme('Dark','Pink','Trace')
+        self.assertTrue(u.toggle.isChecked())
+        u.toggle.click()
+        self.win.apply_theme('Dark','Pink','Legacy')
+        self.assertFalse(u.toggle.isChecked())
+        u.toggle.click()
+        self.win.apply_theme('Dark','Pink','Trace')
+        self.assertFalse(u.toggle.isChecked())
+        self.win.apply_theme('Dark','Pink','Legacy')
+        self.assertTrue(u.toggle.isChecked())
+        self.assertFalse(self.c.running)
+
     def test_tree_executable_process_socket_sort_filter_and_pause(self):
         self.show(2)
         a = flow()
@@ -81,12 +292,15 @@ class UsageGuiTests(unittest.TestCase):
         self.assertEqual(model.index(0,2).data(),'2 / 2')
         self.assertEqual(model.index(0,3).data(),'12.00')
         self.assertEqual(model.index(0,4).data(),'1.00')
+        self.assertEqual(model.summary,'TCP ↓ 12.00  ↑ 1.00 Mb/s  ·  3/4 non-loopback sockets measured')
+        self.assertIn(model.summary,self.p.adapter.toolTip())
         self.assertEqual(model.index(3,3).data(),'—')
         self.tree.expand(root)
         self.assertEqual(model.rowCount(root),2)
         child = model.index(0,0,root)
         self.assertIn('PID 42',child.data())
         self.tree.expand(child)
+        self.assertIn('3/4 non-loopback',model.summary)
         ix = model.index(0,0,child)
         self.assertEqual(ix.data(),'203.0.113.4:443')
         self.assertEqual(ix.parent(),child)
@@ -103,11 +317,14 @@ class UsageGuiTests(unittest.TestCase):
         self.assertEqual(model.rowCount(),3)
         self.p.search.setText('PID absent')
         self.assertFalse(model.roots)
+        self.assertFalse(model.summary)
         self.p.search.setText('155')
         self.assertEqual(model.rowCount(),1)
+        self.assertIn('1/1 non-loopback',model.summary)
         self.p.search.clear()
         self.p.protocol.setCurrentText('UDP')
         self.assertEqual(model.index(0,0).data(),'Voice')
+        self.assertEqual(model.summary,'0/1 non-loopback sockets measured')
         self.p.pause.click()
         self.assertFalse(self.c.running)
         self.assertEqual(model.rowCount(),1)

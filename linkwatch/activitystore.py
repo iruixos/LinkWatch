@@ -1,4 +1,4 @@
-"""One background owner for session totals and optional private daily usage."""
+"""One background owner for session totals and optional private usage history."""
 from __future__ import annotations
 
 from collections import deque
@@ -14,7 +14,7 @@ import threading
 import time
 
 from .activity import plain
-from .usage import DAY, Interval, split_days
+from .usage import DAY, Interval, split_days, split_hours
 
 RETENTION = 90
 MAX_APPS = 4096
@@ -42,6 +42,29 @@ class Query:
     save_adapter: bool
     save_apps: bool
     page: int = 0
+    # No scope means the chart is collapsed. A live selection uses the
+    # executable digest, a Usage row the ledger-specific key. Never a path.
+    scope: str = ''
+    key: str = ''
+    executable: str = ''
+
+
+@dataclass(frozen=True, slots=True)
+class History:
+    key: str
+    total: Total | None
+    # A missing observation differs from a measured interval with zero bytes.
+    buckets: tuple[Total | None, ...]
+
+    @property
+    def incomplete(self):
+        """Earlier releases recorded daily totals without their hourly split."""
+        if self.total is None:
+            return False
+        items = [item for item in self.buckets if item is not None]
+        return (sum(item.rx for item in items) != self.total.rx or
+                sum(item.tx for item in items) != self.total.tx or
+                abs(sum(item.seconds for item in items) - self.total.seconds) > .000001)
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,6 +76,7 @@ class Report:
     details: tuple[Total, ...] = ()
     more: bool = False
     warning: str = ''
+    history: History | None = None
 
 
 def _private_file(path):
@@ -98,12 +122,29 @@ _SCHEMA = (
     'CREATE INDEX IF NOT EXISTS by_day ON daily(day,scope)',
 )
 
-_UPSERT = '''INSERT INTO daily VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
-    ON CONFLICT(scope,id,day,zone) DO UPDATE SET
-    label=excluded.label, first=min(first,excluded.first), last=max(last,excluded.last),
+# Keep the daily schema and version readable by older clients. Their clear and
+# retention operations must remove associated hourly records too.
+_HISTORY_SCHEMA = (
+    '''CREATE TABLE IF NOT EXISTS hourly (
+         scope TEXT NOT NULL, id TEXT NOT NULL, day TEXT NOT NULL, zone TEXT NOT NULL,
+         hour INTEGER NOT NULL, first REAL NOT NULL, last REAL NOT NULL,
+         rx INTEGER NOT NULL, tx INTEGER NOT NULL, usec INTEGER NOT NULL,
+         partial INTEGER NOT NULL, estimated INTEGER NOT NULL,
+         PRIMARY KEY(scope, id, day, zone, hour)) WITHOUT ROWID''',
+    '''CREATE TRIGGER IF NOT EXISTS prune_hours AFTER DELETE ON daily BEGIN
+         DELETE FROM hourly WHERE scope=OLD.scope AND id=OLD.id AND day=OLD.day AND zone=OLD.zone;
+       END''',
+)
+
+_ACCUMULATE = '''first=min(first,excluded.first), last=max(last,excluded.last),
     rx=rx+excluded.rx, tx=tx+excluded.tx, usec=usec+excluded.usec,
     partial=max(partial,excluded.partial,abs(last-excluded.first)>1),
     estimated=max(estimated,excluded.estimated)'''
+
+_UPSERT = '''INSERT INTO daily VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+    ON CONFLICT(scope,id,day,zone) DO UPDATE SET label=excluded.label, ''' + _ACCUMULATE
+_HOUR = '''INSERT INTO hourly VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+    ON CONFLICT(scope,id,day,zone,hour) DO UPDATE SET ''' + _ACCUMULATE
 
 _COLUMNS = '''id, max(label), sum(rx), sum(tx), sum(usec),
     max(max(partial), count(DISTINCT zone)>1, max(last)-min(first)>sum(usec)/1e6+1),
@@ -143,6 +184,8 @@ class Ledger:
                         db.execute(statement)
                     db.execute('INSERT INTO config VALUES(?,?)', ('key', secrets.token_bytes(32)))
                     db.execute('PRAGMA user_version=1')
+                for statement in _HISTORY_SCHEMA:
+                    db.execute(statement)
                 self.key = db.execute("SELECT value FROM config WHERE name='key'").fetchone()[0]
                 if not isinstance(self.key, bytes) or len(self.key) != 32:
                     raise ValueError('Invalid usage database')
@@ -171,6 +214,7 @@ class Ledger:
     def clear(self):
         with self.db:
             self.db.execute('DELETE FROM daily')
+            self.db.execute('DELETE FROM hourly')
             self.db.execute('DELETE FROM watermark')
         self.known.clear()
 
@@ -190,19 +234,24 @@ class Ledger:
                 for day, part, estimated in split_days(block, zone):
                     if today - (RETENTION - 1) * DAY <= day <= today:
                         self._add(day.isoformat(), label, part, estimated, added)
+                        for hour, fragment, split in split_hours(part, zone):
+                            self._add(day.isoformat(), label, fragment, estimated or split, added, hour)
                 high = seq
             self.db.execute('INSERT OR REPLACE INTO watermark VALUES(?,?,?)',
                             (session, high, today.isoformat()))
         self.known.update(added)
 
-    def _add(self, day, zone, part, estimated, added):
+    def _add(self, day, zone, part, estimated, added, hour=None):
+        statement = _UPSERT if hour is None else _HOUR
+
         def row(key, name, rx, tx, partial):
-            return (part.scope, key, name, day, zone, part.start, part.end, rx, tx,
+            prefix = (name, day, zone) if hour is None else (day, zone, hour)
+            return (part.scope, key, *prefix, part.start, part.end, rx, tx,
                     round(part.elapsed * 1e6), partial, estimated)
 
         if part.scope == 'adapter':
             item, = part.credits
-            self.db.execute(_UPSERT, row(self.digest(item.identity), '', item.rx, item.tx, part.partial))
+            self.db.execute(statement, row(self.digest(item.identity), '', item.rx, item.tx, part.partial))
             return
         # The empty key holds coverage ONCE for this entire observation,
         # regardless of socket count. Loopback has its own total only.
@@ -221,7 +270,7 @@ class Ledger:
                     added.add(key)
                 rows.append(row(key, item.label, item.rx, item.tx, part.partial))
         rows.append(row('', '', rx, tx, partial))
-        self.db.executemany(_UPSERT, rows)
+        self.db.executemany(statement, rows)
 
     def total(self, q, scope):
         key = self.digest(q.adapter) if scope == 'adapter' else ''
@@ -235,6 +284,38 @@ class Ledger:
             ORDER BY sum(rx)+sum(tx) DESC, id LIMIT ? OFFSET ?''',
             (q.start.isoformat(), q.end.isoformat(), PAGE_SIZE + 1, q.page * PAGE_SIZE))
         return tuple(_total(row) for row in result)
+
+    def history(self, q):
+        """One stable source, independent of sort order, page and duplicate labels."""
+        if q.scope == 'adapter':
+            key = self.digest(q.adapter)
+        elif q.scope == 'apps':
+            key = self.digest(q.executable) if q.executable else q.key
+        elif q.scope == 'loopback':
+            key = ''
+        else:
+            raise ValueError('Invalid history source')
+        days = (q.end - q.start).days
+        if not 1 <= days <= RETENTION:
+            raise ValueError('Invalid history period')
+        params = (q.scope, key, q.start.isoformat(), q.end.isoformat())
+        where = 'WHERE scope=? AND id=? AND day>=? AND day<?'
+        total = _total(self.db.execute(
+            f'SELECT {_COLUMNS} FROM daily {where} GROUP BY id', params).fetchone())
+        buckets = [None] * (24 if days == 1 else days)
+        if total is not None:
+            if days == 1:
+                # Names live only in the daily table.
+                rows = self.db.execute(f'''SELECT hour, {_COLUMNS}
+                    FROM (SELECT *, '' AS label FROM hourly {where}) GROUP BY hour''', params)
+            else:
+                rows = self.db.execute(f'SELECT day, {_COLUMNS} FROM daily {where} GROUP BY day', params)
+            for stamp, *row in rows:
+                i = stamp if days == 1 else (date.fromisoformat(stamp) - q.start).days
+                if type(i) is not int or not 0 <= i < len(buckets):
+                    raise ValueError('Invalid history interval')
+                buckets[i] = _total(row)
+        return History(key, total, tuple(buckets))
 
 
 class UsageWorker(threading.Thread):
@@ -370,7 +451,7 @@ class UsageWorker(threading.Thread):
             self._ledger(True).write(self._session, disk)
 
     def _read(self, q):
-        adapter = apps = loopback = None
+        adapter = apps = loopback = history = None
         details = ()
         warnings = []
         try:
@@ -387,12 +468,17 @@ class UsageWorker(threading.Thread):
             details = ledger.applications(q)
         except Exception:
             warnings.append('Application totals unavailable.')
+        if q.scope:
+            try:
+                history = self._ledger(q.save_adapter if q.scope == 'adapter' else q.save_apps).history(q)
+            except Exception:
+                warnings.append('Usage history unavailable.')
         if self._failed_clear:
             warnings.append('Could not clear saved usage. Check disk access and try again.')
         if self._lost:
             warnings.append('Some usage could not be recorded. Coverage is partial.')
         return Report(q, adapter, apps, loopback, details[:PAGE_SIZE],
-                      len(details) > PAGE_SIZE, ' '.join(warnings))
+                      len(details) > PAGE_SIZE, ' '.join(warnings), history)
 
     def run(self):
         try:

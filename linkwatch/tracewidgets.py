@@ -402,15 +402,16 @@ def trace_style(p, squared=False):
     QLabel#traceTime {{ color: {p.muted}; }}
     QLabel#traceTag {{ color: {p.fg}; font-size: 12px; font-weight: 600; }}
     QLabel#traceMetric {{ color: {p.fg}; font-size: 16px; font-family: monospace; }}
-    QWidget#body QPushButton, QWidget#body QLineEdit, QWidget#body QComboBox {{
+    QWidget#body QPushButton, QWidget#body QLineEdit, QWidget#body QComboBox, QWidget#body QDateEdit {{
         font-size: 12px; background: {p.panel}; color: {p.fg}; border: 1px solid {control};
         padding: 5px 9px; border-radius: {min(4,corner)}px; }}
-    QWidget#body QLineEdit, QWidget#body QComboBox {{ background: {p.bg}; }}
+    QWidget#body QLineEdit, QWidget#body QComboBox, QWidget#body QDateEdit {{ background: {p.bg}; }}
     QWidget#body QLineEdit {{ placeholder-text-color: {p.muted}; }}
     QWidget#body QComboBox QAbstractItemView {{ background: {p.panel}; color: {p.fg}; }}
     QWidget#body QPushButton:checked {{ background: {active}; color: {p.accent}; border-color: {p.accent}; }}
     QWidget#body QPushButton:disabled {{ color: {p.muted}; border-color: {rule}; }}
     QWidget#body QPushButton:focus, QWidget#body QPushButton:hover, QWidget#body QLineEdit:focus,
+    QWidget#body QDateEdit:focus, QWidget#body QDateEdit:hover,
     QWidget#body QComboBox:focus, QWidget#body QComboBox:hover {{ border-color: {p.accent}; }}
     QWidget#body QPushButton#traceTool, QWidget#body QPushButton#traceBrand, QWidget#body QPushButton#traceLink,
     QWidget#body QComboBox#traceFocus {{
