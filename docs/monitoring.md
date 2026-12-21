@@ -25,7 +25,7 @@ In **Network activity**, choose a connection or listening port to inspect its en
 
 ![General with sample local addresses in the Skyline theme](general.png)
 
-In Trace, Skyline fits the waterfront beside the device name when space allows. [The Developer](developer-dashboard.png) uses the highlight for selections and receive bars. Green marks healthy links and a live journal. A red marker in the chart opens the corresponding link loss.
+In Trace, Skyline fits the waterfront beside the device name when space allows. [The Developer](developer-dashboard.png) uses the highlight for selections and receive bars. The [highlight picker](highlights.png) has 16 presets and custom hex entry in Trace. Legacy keeps its 12 original presets. Each layout remembers its own highlight. Green marks healthy links and a live journal. A red marker in the chart opens the corresponding link loss.
 
 **General** shows the following details from local Linux configuration. Values are selectable. **Refresh** requests another read, and **Copy details** puts the visible fields on the system clipboard. Check the contents before sharing them.
 

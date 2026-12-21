@@ -24,7 +24,7 @@ from .appearance import ACCENTS, DEFAULT_HIGHLIGHT, THEME_NAMES, UI_STYLES, vali
 if TYPE_CHECKING:
     from .neighbors import NeighborSnapshot
 
-VERSION = '1.1.0-beta.10'
+VERSION = '1.1.0-beta.11'
 IS_BETA = '-beta.' in VERSION
 APP = 'iruixos LinkWatch Beta' if IS_BETA else 'iruixos LinkWatch'
 # A separate beta download has its own settings, event database and login
@@ -154,14 +154,22 @@ class Settings:
     trace_traffic_view: str = 'tabs'
     table_density: str = 'Standard'
     reduce_motion: bool = False
+    # The original key belongs to Legacy and remains usable by older builds.
+    # Until the two colours differ, both inherit the user's existing choice.
+    trace_developer_highlight: str | None = None
 
     @property
     def interfaces(self) -> tuple[str, ...]:
         return tuple(self.monitored) if self.interface in self.monitored else (self.interface,)
 
+    def highlight_for(self, ui_style: str) -> str:
+        if ui_style == 'Trace' and self.trace_developer_highlight is not None:
+            return self.trace_developer_highlight
+        return self.developer_highlight
+
     @property
     def theme_accent(self) -> str:
-        return self.developer_highlight if self.theme == 'The Developer' else self.accent
+        return self.highlight_for(self.ui_style) if self.theme == 'The Developer' else self.accent
 
     def __post_init__(self):
         if self.ui_style not in UI_STYLES:
@@ -198,6 +206,11 @@ class Settings:
         if not valid_highlight(self.developer_highlight):
             raise ValueError('The Developer highlight must be a six-digit hex colour.')
         object.__setattr__(self, 'developer_highlight', self.developer_highlight.lower())
+        if self.trace_developer_highlight is not None:
+            if not valid_highlight(self.trace_developer_highlight):
+                raise ValueError('The Trace highlight must be a six-digit hex colour.')
+            trace = self.trace_developer_highlight.lower()
+            object.__setattr__(self, 'trace_developer_highlight', trace if trace != self.developer_highlight else None)
         # Up through 1.2 the theme field held a Dark accent, including in
         # positional constructors. Normalize both those callers and old JSON.
         if isinstance(self.theme, str) and self.theme in ACCENTS:
@@ -283,6 +296,7 @@ class Settings:
                    save_adapter_usage=data.get('save_adapter_usage', defaults.save_adapter_usage),
                    save_app_usage=data.get('save_app_usage', defaults.save_app_usage),
                    developer_highlight=data.get('developer_highlight', defaults.developer_highlight),
+                   trace_developer_highlight=data.get('trace_developer_highlight'),
                    monitored=monitored, tunnel_modes=data.get('tunnel_modes', {}),
                    vpn_notifications=data.get('vpn_notifications', True),
                    ui_style=style if style in UI_STYLES else defaults.ui_style)
@@ -297,6 +311,8 @@ class Settings:
                 # 1.0.10 and earlier betas reject the whole profile for an
                 # unknown theme. Give them a usable theme after a downgrade.
                 data = vars(self).copy()
+                if self.trace_developer_highlight is None:
+                    del data['trace_developer_highlight']
                 if self.theme in ('Skyline', 'The Developer', 'Graphite'):
                     data.update(theme='Dark', theme_v2=self.theme)
                 json.dump(data, stream, indent=2)

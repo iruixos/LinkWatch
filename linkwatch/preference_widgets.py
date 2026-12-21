@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QFra
                                 QSizePolicy, QSpinBox, QStyle, QStyleOptionButton, QStyleOptionSpinBox,
                                 QVBoxLayout, QWidget)
 
-from .appearance import DEFAULT_HIGHLIGHT, HIGHLIGHTS, THEME_NAMES, appearance, valid_highlight
+from .appearance import DEFAULT_HIGHLIGHT, THEME_NAMES, appearance, developer_highlights, valid_highlight
 from .header_art import banner_art
 
 _ASSETS = Path(__file__).parent
@@ -323,7 +323,7 @@ class _Swatch(_GridTile):
         p.setPen(QColor(colors.fg))
         p.drawText(0, 31, self.width() - 2, 25, Qt.AlignmentFlag.AlignCenter, self.text())
         if self.isChecked():
-            # Two-tone check remains visible on any of the twelve swatches.
+            # Two-tone check remains visible on every swatch.
             p.setRenderHint(QPainter.RenderHint.Antialiasing)
             p.setPen(QPen(QColor('#ffffff'), 1.3))
             p.setBrush(QColor(colors.ink))
@@ -337,11 +337,13 @@ class HighlightDialog(QDialog):
     """Preview a Developer highlight without committing the preferences draft."""
     preview = Signal(str)
 
-    def __init__(self, parent, original):
+    def __init__(self, parent, original, ui_style='Trace'):
         super().__init__(parent)
         self.setWindowTitle('The Developer · Highlight colour')
         self.setObjectName('highlightDialog')
-        self.resize(QSize(700, 448).boundedTo(parent.size() - QSize(32, 32)))
+        self.trace = ui_style == 'Trace'
+        # Leave room for the fourth row in Trace. Short windows can still scroll.
+        self.resize(QSize(700, 520 if self.trace else 448).boundedTo(parent.size() - QSize(32, 32)))
         box = QVBoxLayout(self)
         box.setContentsMargins(20, 16, 20, 16)
         box.setSpacing(10)
@@ -363,20 +365,22 @@ class HighlightDialog(QDialog):
         content.addLayout(grid)
         self.presets = QButtonGroup(self)
         self.presets.columns = 4
-        for index, (name, rgb) in enumerate(HIGHLIGHTS.items()):
+        for index, (name, rgb) in enumerate(developer_highlights(ui_style).items()):
             choice = _Swatch(name, rgb)
             grid.addWidget(choice, *divmod(index, self.presets.columns))
             self.presets.addButton(choice, index)
         line = QHBoxLayout()
-        title = QLabel('Custom hex')
-        self.field = QLineEdit()
-        self.field.setObjectName('highlightHex')
-        self.field.setAccessibleName('Custom highlight colour in hexadecimal')
-        self.field.setPlaceholderText(DEFAULT_HIGHLIGHT.upper())
-        self.field.setFixedWidth(122)
-        title.setBuddy(self.field)
+        title = QLabel('Custom hex' if self.trace else 'Current colour')
         line.addWidget(title)
-        line.addWidget(self.field)
+        self.field = None
+        if self.trace:
+            self.field = QLineEdit()
+            self.field.setObjectName('highlightHex')
+            self.field.setAccessibleName('Custom highlight colour in hexadecimal')
+            self.field.setPlaceholderText(DEFAULT_HIGHLIGHT.upper())
+            self.field.setFixedWidth(122)
+            title.setBuddy(self.field)
+            line.addWidget(self.field)
         self.sample = QLabel()
         self.sample.setFixedSize(34, 29)
         line.addWidget(self.sample)
@@ -401,13 +405,22 @@ class HighlightDialog(QDialog):
         self.apply.setDefault(True)
         actions.addWidget(self.apply)
         box.addLayout(actions)
-        self.field.textChanged.connect(self._validate)
-        self.presets.buttonClicked.connect(lambda tile: self.field.setText(tile.rgb.upper()))
-        self.reset.clicked.connect(lambda: self.field.setText(DEFAULT_HIGHLIGHT.upper()))
+        if self.trace:
+            self.field.textChanged.connect(self._validate)
+        self.presets.buttonClicked.connect(lambda tile: self._select(tile.rgb))
+        self.reset.clicked.connect(lambda: self._select(DEFAULT_HIGHLIGHT))
         cancel.clicked.connect(self.reject)
         self.apply.clicked.connect(self.accept)
-        self.field.setText(original.upper())
-        (self.presets.checkedButton() or self.field).setFocus()
+        self._select(original)
+        (self.presets.checkedButton() or self.field or self.presets.button(0)).setFocus()
+
+    def _select(self, rgb):
+        if self.trace:
+            self.field.setText(rgb.upper())
+        else:
+            # Legacy can display an existing custom value, but only its twelve
+            # original swatches and Use default can replace it.
+            self._validate(rgb)
 
     def _validate(self, value):
         rgb = '#' + value.strip().removeprefix('#').lower()
@@ -429,4 +442,8 @@ class HighlightDialog(QDialog):
         sample = QPixmap(self.sample.size())
         sample.fill(QColor(rgb))
         self.sample.setPixmap(sample)
-        self.note.setText('Only The Developer uses this colour. Dark shades are lightened where needed for readability.')
+        if not self.trace and self.presets.checkedButton() is None:
+            self.note.setText('Your saved colour stays in use until you choose a preset.')
+        else:
+            scope = 'Trace' if self.trace else 'Legacy'
+            self.note.setText(f'{scope} remembers its own highlight. Dark shades are lightened for readability.')

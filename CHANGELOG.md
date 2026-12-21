@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.1.0-beta.11 · December 21, 2026
+
+**The Developer** adds four highlight colours in Trace. Open **Preferences → Appearance → The Developer → Highlight colour** to try **Sakura Pink**, **Magenta**, **Forest Green** or **Garnet Red**.
+
+- Trace offers 16 presets and a custom hex field. Legacy keeps the 12 original Axi presets. A custom colour saved in an earlier release stays in place until you choose a replacement or restore defaults.
+- Each layout now remembers its own highlight. Changing one leaves the other alone.
+- In the Trace footer, the version number now sits just before the iruixos box logo. Click the version to open Updates.
+
 ## 1.1.0-beta.10 · December 20, 2026
 
 **The Developer now brings Axi to the Trace dashboard.** Choose **Preferences → Appearance → Trace → The Developer** to see the same square controls, dark outlines and offset panels as in Preferences.

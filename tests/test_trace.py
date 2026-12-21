@@ -10,7 +10,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from linkwatch.appearance import ACCENTS, UI_STYLES, appearance
+from linkwatch.appearance import ACCENTS, TRACE_HIGHLIGHTS, UI_STYLES, appearance
 from linkwatch.core import Event, Settings
 
 from test_multimonitor import QApplication, dashboard, report, settings
@@ -167,7 +167,7 @@ class DashboardStyles(unittest.TestCase):
         w.journal_state = 'live'
         self.step()
         self.step()
-        for highlight in ('#ffc53d', '#812dee', '#ffffff', '#123456'):
+        for highlight in ('#ffc53d', '#812dee', '#ffffff', '#123456', *list(TRACE_HIGHLIGHTS.values())[12:]):
             with self.subTest(highlight=highlight):
                 w.apply_theme('The Developer', highlight)
                 w.refresh()
@@ -186,6 +186,58 @@ class DashboardStyles(unittest.TestCase):
         w.refresh()
         self.settle()
         self.assertGreater(self.solid_pixels(t.journal, c.warn), 170)
+
+    def test_developer_highlight_follows_preview_and_rolls_back_on_failure(self):
+        original = replace(settings(), theme='The Developer', developer_highlight='#3e81f6',
+                           trace_developer_highlight=TRACE_HIGHLIGHTS['Forest Green'])
+        w = self.open(original)
+        legacy = appearance('The Developer', original.developer_highlight)
+        trace = appearance('The Developer', original.theme_accent)
+        self.assertEqual(w.colors, trace)
+
+        def preview(dialog):
+            dialog.ui_style.setCurrentText('Legacy')
+            self.assertEqual(w.colors, legacy)
+            dialog.ui_style.setCurrentText('Trace')
+            self.assertEqual(w.colors, trace)
+            dialog._preview_highlight(TRACE_HIGHLIGHTS['Magenta'])
+            self.assertEqual(w.colors, appearance('The Developer', TRACE_HIGHLIGHTS['Magenta']))
+            dialog.ui_style.setCurrentText('Legacy')
+            self.assertEqual(w.colors, legacy)
+            return result
+
+        for result in (QDialog.DialogCode.Rejected, QDialog.DialogCode.Accepted):
+            with patch.object(app.SettingsDialog, 'exec', preview), patch.object(
+                    app, 'save_preferences', side_effect=OSError('read only')), patch.object(
+                        app.QMessageBox, 'warning') as warning:
+                w.open_preferences()
+                self.assertEqual(warning.called, result == QDialog.DialogCode.Accepted)
+            self.assertEqual(w.settings, original)
+            self.assertEqual(w.ui_style, 'Trace')
+            self.assertEqual(w.colors, trace)
+
+    def test_trace_version_precedes_credit_and_legacy_keeps_its_footer(self):
+        w = self.open(replace(settings(), theme='The Developer'), (840, 680))
+        version, credit = w.version_label, w.brand_credit
+        layout = w.footer.layout()
+        for style in ('Trace', 'Legacy', 'Trace', 'Legacy', 'Trace'):
+            w.apply_theme(ui_style=style)
+            self.settle()
+            left, right = (version, credit) if style == 'Trace' else (credit, version)
+            self.assertEqual(layout.indexOf(left) + 1, layout.indexOf(right))
+            if style == 'Trace':
+                self.assertEqual(layout.indexOf(credit), layout.count() - 1)
+            self.assertLess(left.geometry().right(), right.geometry().left())
+            self.assertTrue(w.footer.rect().contains(right.geometry()))
+            self.assertIs(left.nextInFocusChain(), right)
+        version.set_download('1.1.0-rc.1', 38)
+        self.settle()
+        self.assertIn('38%', version.accessibleName())
+        self.assertLess(version.geometry().right(), credit.geometry().left())
+        version.set_download('', 0)
+        with patch('linkwatch.brandcredit.QDesktopServices.openUrl', return_value=True) as launch:
+            credit.click()
+            self.assertEqual(launch.call_args.args[0].toString(), 'https://iruixos.com')
 
     def test_developer_trace_panel_edges_and_layout_are_scoped_to_the_style(self):
         w = self.open()

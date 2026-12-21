@@ -993,7 +993,7 @@ class MainWindow(QMainWindow):
         # Preview a preference without changing the monitor's saved settings.
         theme = theme or self.settings.theme
         self.ui_style = ui_style or self.settings.ui_style
-        saved = self.settings.developer_highlight if theme == 'The Developer' else self.settings.accent
+        saved = self.settings.highlight_for(self.ui_style) if theme == 'The Developer' else self.settings.accent
         self.colors = appearance(theme, accent or saved)
         app = QApplication.instance()
         colors = self.colors

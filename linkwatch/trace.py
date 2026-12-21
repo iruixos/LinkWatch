@@ -1107,9 +1107,12 @@ class TraceDashboard(QObject):
         foot.setSpacing(13 if enabled else 4)
         foot.setContentsMargins(*( (15, 2, 12, 2) if enabled else (0, 0, 0, 0) ))
         if changed:
-            for position, item in enumerate((w.brand_credit, w.version_label)):
+            # Trace puts the credit at the far right. Legacy keeps its original footer.
+            links = (w.version_label, w.brand_credit) if enabled else (w.brand_credit, w.version_label)
+            for position, item in enumerate(links):
                 foot.removeWidget(item)
                 foot.insertWidget(-1 if enabled else 2+position, item)
+            QWidget.setTabOrder(*links)
         w.read_only.setText('READ-ONLY' if axi else 'Read-only' if enabled else '·  read-only monitoring')
         for shortcut in self.shortcuts:
             shortcut.setEnabled(enabled)

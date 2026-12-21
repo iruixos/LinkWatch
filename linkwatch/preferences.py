@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QDialogBut
     QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy, QSpinBox,
     QStackedWidget, QVBoxLayout, QWidget)
 
-from .appearance import ACCENTS, HIGHLIGHTS, UI_STYLES, appearance, preferences_style
+from .appearance import ACCENTS, UI_STYLES, appearance, developer_highlights, preferences_style
 from .core import APP, VERSION, Settings, snapshot, valid_iface
 from .discovery import adapter_identity, bind_adapter, inventory_signature, needs_review
 from .header_art import brand_icon
@@ -233,8 +233,9 @@ class SettingsDialog(QDialog):
         self.highlight = _button('', 'chooseHighlight')
         self.highlight.clicked.connect(self.choose_highlight)
         _row(developer, 'Highlight colour', self.highlight)
-        self.developer_highlight = self.draft.developer_highlight
-        developer.addWidget(_text('Choose a preset or enter a custom hex colour for The Developer.'))
+        self.highlights = {style: self.draft.highlight_for(style) for style in UI_STYLES}
+        self.highlight_note = _text('')
+        developer.addWidget(self.highlight_note)
         traffic = _card(page)
         self.graph_views = {'Trace': self.draft.trace_traffic_view, 'Legacy': self.draft.traffic_view}
         self.graph_style = self.draft.ui_style
@@ -259,9 +260,13 @@ class SettingsDialog(QDialog):
         self.display_preview.emit(self.graph_views['Trace'], self.graph_views['Legacy'],
                                   self.density.currentText(), self.reduce_motion.isChecked())
 
+    @property
+    def developer_highlight(self):
+        return self.highlights[self.ui_style.currentText()]
+
     def choose_highlight(self):
         original = self.developer_highlight
-        dialog = HighlightDialog(self, original)
+        dialog = HighlightDialog(self, original, self.ui_style.currentText())
         dialog.preview.connect(self._preview_highlight)
         try:
             if dialog.exec() != QDialog.DialogCode.Accepted or not dialog.apply.isEnabled():
@@ -271,7 +276,7 @@ class SettingsDialog(QDialog):
 
     def _preview_highlight(self, rgb):
         if rgb != self.developer_highlight:
-            self.developer_highlight = rgb
+            self.highlights[self.ui_style.currentText()] = rgb
             self._preview()
 
     def _preview(self):
@@ -291,13 +296,17 @@ class SettingsDialog(QDialog):
         self.accent.setEnabled(dark)
         self.highlight_panel.setVisible(developer)
         if developer:
-            name = next((name for name, rgb in HIGHLIGHTS.items() if rgb == accent), accent.upper())
+            presets = developer_highlights(self.ui_style.currentText())
+            name = next((name for name, rgb in presets.items() if rgb == accent),
+                        accent.upper() if trace else 'Saved colour')
             swatch = QPixmap(32, 32)
             swatch.fill(QColor(accent))
             self.highlight.setIcon(QIcon(swatch))
             self.highlight.setText(name + '…')
             self.highlight.setAccessibleName(f'Highlight colour · {name}')
-            self.highlight.setToolTip(f'Change highlight colour · {accent.upper()}')
+            self.highlight.setToolTip(f'Change highlight colour · {accent.upper() if trace else name}')
+            self.highlight_note.setText('Choose a preset or enter a custom hex colour for Trace.'
+                                        if trace else 'Choose a highlight preset for Legacy.')
         colors = appearance(theme, accent)
         # Keep the selected section legible even with a bright accent.
         selection = QColor(colors.panel)
@@ -576,7 +585,7 @@ class SettingsDialog(QDialog):
         # separately managed update settings. No writes until Save.
         defaults = Settings()
         self.ui_style.setCurrentText(defaults.ui_style)
-        self.developer_highlight = defaults.developer_highlight
+        self.highlights = {style: defaults.highlight_for(style) for style in UI_STYLES}
         self.accent.setCurrentText(defaults.accent)
         self.theme.setCurrentText(defaults.theme)
         self._preview()
@@ -713,7 +722,8 @@ class SettingsDialog(QDialog):
                        activity_mode=self.activity_mode.currentData(), activity_interval=self.activity_interval.value(),
                        save_adapter_usage=self.save_adapter_usage.isChecked(),
                        save_app_usage=self.save_app_usage.isChecked(),
-                       developer_highlight=self.developer_highlight,
+                       developer_highlight=self.highlights['Legacy'],
+                       trace_developer_highlight=self.highlights['Trace'],
                        accent=self.accent.currentText(), traffic_view=self.graph_views['Legacy'],
                        trace_traffic_view=self.graph_views['Trace'],
                        table_density=self.density.currentText(), reduce_motion=self.reduce_motion.isChecked(),

@@ -26,6 +26,15 @@ HIGHLIGHTS = {
     'Gold Bronze': '#d4a017',
     'Electric Cyan': '#22d3ee',
 }
+# Legacy keeps the original Axi grid, including its keyboard order. Put
+# LinkWatch's additional Trace colours on a separate row.
+TRACE_HIGHLIGHTS = {
+    **HIGHLIGHTS,
+    'Sakura Pink': '#ffb7c5',
+    'Magenta': '#f527a5',
+    'Forest Green': '#228b22',
+    'Garnet Red': '#9b1b30',
+}
 DEFAULT_HIGHLIGHT = HIGHLIGHTS['Axi Gold']
 AXI_INK = '#0c0e12'
 AXI_PANEL = 4
@@ -35,6 +44,10 @@ AXI_CONTROL_OFFSET = 3
 AXI_HOVER_OFFSET = 10
 AXI_CONTROL_HOVER = 6
 AXI_RULE = 2
+
+
+def developer_highlights(ui_style):
+    return TRACE_HIGHLIGHTS if ui_style == 'Trace' else HIGHLIGHTS
 
 
 def valid_highlight(value: str) -> bool:

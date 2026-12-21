@@ -7,7 +7,7 @@ from dataclasses import asdict, replace
 from pathlib import Path
 from unittest.mock import patch
 
-from linkwatch.appearance import DEFAULT_HIGHLIGHT, HIGHLIGHTS, THEME_NAMES, appearance
+from linkwatch.appearance import DEFAULT_HIGHLIGHT, HIGHLIGHTS, THEME_NAMES, TRACE_HIGHLIGHTS, appearance
 from linkwatch.core import Settings, Snapshot
 from linkwatch.discovery import Adapter, inventory_signature
 
@@ -16,7 +16,7 @@ try:
     from PySide6.QtCore import QEvent, QPoint, Qt
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QFrame, QMessageBox,
-                                    QScrollArea, QStyle, QStyleOptionSpinBox, QWidget)
+                                    QLineEdit, QScrollArea, QStyle, QStyleOptionSpinBox, QWidget)
     from linkwatch.app import SettingsDialog
     from linkwatch.preference_widgets import HighlightDialog
 except ModuleNotFoundError as exc:
@@ -75,7 +75,10 @@ class AppearanceSettingsTests(unittest.TestCase):
             return (b + .05) / (a + .05)
 
         self.assertEqual(len(HIGHLIGHTS), 12)
-        for value in (*HIGHLIGHTS.values(), '#000000', '#ffffff', '#b1bfce', '#35d4ee', '#ff8ba1'):
+        self.assertEqual(list(TRACE_HIGHLIGHTS.items())[:12], list(HIGHLIGHTS.items()))
+        self.assertEqual(list(TRACE_HIGHLIGHTS)[12:], ['Sakura Pink', 'Magenta', 'Forest Green', 'Garnet Red'])
+        self.assertEqual(len(set(TRACE_HIGHLIGHTS.values())), 16)
+        for value in (*TRACE_HIGHLIGHTS.values(), '#000000', '#ffffff', '#b1bfce', '#35d4ee', '#ff8ba1'):
             with self.subTest(rgb=value):
                 colors = appearance('The Developer', value)
                 self.assertEqual(len({colors.traffic_total, colors.accent, colors.tx}), 3)
@@ -86,6 +89,28 @@ class AppearanceSettingsTests(unittest.TestCase):
         self.assertTrue(colors.light)
         for ink in (colors.fg, colors.accent, colors.tx, colors.muted, colors.good, colors.warn, colors.bad):
             self.assertGreaterEqual(contrast(ink, colors.card), 4.5)
+
+    def test_beta10_highlight_migrates_without_rewriting_the_legacy_colour(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'settings.json'
+            payload = {'theme': 'Dark', 'theme_v2': 'The Developer', 'developer_highlight': '#B13CCE',
+                       'ui_style': 'Legacy', 'aliases': {'wired': 'Study'}}
+            path.write_text(json.dumps(payload))
+            earlier = Settings.load(path)
+            self.assertEqual(earlier.theme_accent, '#b13cce')
+            self.assertEqual(replace(earlier, ui_style='Trace').theme_accent, '#b13cce')
+            self.assertEqual(json.loads(path.read_text()), payload)
+            for shade in list(TRACE_HIGHLIGHTS.values())[12:]:
+                new = replace(earlier, ui_style='Trace', trace_developer_highlight=shade.upper())
+                new.save(path)
+                saved = Settings.load(path)
+                self.assertEqual(saved, new)
+                self.assertEqual(saved.theme_accent, shade)
+                self.assertEqual(replace(saved, ui_style='Legacy').theme_accent, earlier.theme_accent)
+                self.assertEqual(json.loads(path.read_text())['developer_highlight'], earlier.theme_accent)
+                self.assertEqual(replace(saved, theme='Dark').theme_accent, 'Pink')
+            earlier.save(path)
+            self.assertNotIn('trace_developer_highlight', json.loads(path.read_text()))
 
     def test_legacy_accents_migrate_without_changing_device_settings(self):
         original = Settings(interface='eth1', adapter_id='nic', notifications=False,
@@ -122,6 +147,7 @@ class AppearanceSettingsTests(unittest.TestCase):
             path = Path(tmp) / 'settings.json'
             for key, value in [('theme', 'Neon'), ('theme', []), ('accent', 'Green'), ('accent', {}),
                                ('developer_highlight', []), ('developer_highlight', '#xyzxyz'),
+                               ('trace_developer_highlight', []), ('trace_developer_highlight', '#123'),
                                ('developer_highlight', '#ff000000'), ('developer_highlight', '#ffffff\n')]:
                 with self.subTest(key=key, value=value):
                     path.write_text(json.dumps({key: value}))
@@ -252,7 +278,7 @@ class AppearanceDialogTests(unittest.TestCase):
             self.assertEqual(picker.presets.checkedButton().text(), 'Violet Purple')
             QTest.keyClick(picker.presets.checkedButton(), Qt.Key.Key_Up)
             self.assertEqual(picker.field.text(), HIGHLIGHTS['Refined Cyan'].upper())
-            for i, (name, ink) in enumerate(HIGHLIGHTS.items()):
+            for i, (name, ink) in enumerate(TRACE_HIGHLIGHTS.items()):
                 tile = picker.presets.button(i)
                 QTest.mouseClick(tile, Qt.MouseButton.LeftButton)
                 self.assertEqual(picker.field.text(), ink.upper())
@@ -278,7 +304,8 @@ class AppearanceDialogTests(unittest.TestCase):
             for cancel in (True, False):
                 dialog.choose_highlight()
                 expected = original.developer_highlight if cancel else '#10ab09'
-                self.assertEqual(dialog.settings().developer_highlight, expected)
+                self.assertEqual(dialog.settings().theme_accent, expected)
+                self.assertEqual(dialog.settings().developer_highlight, original.developer_highlight)
                 self.assertEqual(changes[-1], ('The Developer', expected))
         dialog.theme.setCurrentText('Skyline')
         self.assertFalse(dialog.accent.isVisible() or dialog.highlight.isVisible())
@@ -289,7 +316,68 @@ class AppearanceDialogTests(unittest.TestCase):
         self.assertEqual(dialog.draft.developer_highlight, original.developer_highlight)
         dialog.restore_defaults()
         self.assertEqual(dialog.settings().developer_highlight, DEFAULT_HIGHLIGHT)
+        self.assertIsNone(dialog.settings().trace_developer_highlight)
         self.assertEqual(dialog.settings().theme, 'Dark')
+
+    def test_legacy_picker_has_no_hex_control_and_preserves_a_previous_custom_value(self):
+        original = Settings(theme='The Developer', ui_style='Legacy', developer_highlight='#123456')
+        dialog = self.dialog(original)
+        self.assertNotIn('hex', dialog.highlight_note.text().lower())
+        self.assertEqual(dialog.highlight.text(), 'Saved colour…')
+
+        def edit(picker):
+            picker.show()
+            self.qt.processEvents()
+            self.assertEqual([tile.text() for tile in picker.presets.buttons()], list(HIGHLIGHTS))
+            self.assertFalse(picker.findChildren(QLineEdit))
+            self.assertIsNone(picker.presets.checkedButton())
+            self.assertEqual(picker.value, original.developer_highlight)
+            if action != 'keep':
+                picker.reset.click()
+                self.assertEqual(picker.value, DEFAULT_HIGHLIGHT)
+                QTest.keyClick(picker.presets.button(0), Qt.Key.Key_End)
+                self.assertEqual(picker.value, HIGHLIGHTS['Electric Cyan'])
+                self.assertEqual(dialog.highlight.text(), 'Electric Cyan…')
+            if action == 'cancel':
+                picker.reject()
+            else:
+                picker.apply.click()
+            return picker.result()
+
+        with patch.object(HighlightDialog, 'exec', edit):
+            for action in ('keep', 'cancel', 'save'):
+                dialog.choose_highlight()
+                expected = HIGHLIGHTS['Electric Cyan'] if action == 'save' else '#123456'
+                self.assertEqual(dialog.settings().theme_accent, expected)
+        dialog.ui_style.setCurrentText('Trace')
+        self.assertEqual(dialog.settings().theme_accent, '#123456')
+        self.assertIn('hex', dialog.highlight_note.text().lower())
+
+    def test_trace_only_swatches_and_keyboard_navigation_follow_the_layout(self):
+        # An older custom hex matching a new preset must stay unnamed in Legacy.
+        old = TRACE_HIGHLIGHTS['Sakura Pink']
+        dialog = self.dialog(Settings(theme='The Developer', developer_highlight=old))
+
+        def edit(picker):
+            picker.show()
+            self.qt.processEvents()
+            self.assertIsNotNone(picker.findChild(QLineEdit, 'highlightHex'))
+            self.assertEqual(picker.presets.checkedButton().text(), 'Sakura Pink')
+            QTest.keyClick(picker.presets.checkedButton(), Qt.Key.Key_End)
+            self.assertEqual(picker.presets.checkedButton().text(), 'Garnet Red')
+            self.assertEqual(picker.field.text(), TRACE_HIGHLIGHTS['Garnet Red'].upper())
+            picker.apply.click()
+            return picker.result()
+
+        with patch.object(HighlightDialog, 'exec', edit):
+            dialog.choose_highlight()
+        for style, label in [('Legacy', 'Saved colour'), ('Trace', 'Garnet Red')]:
+            dialog.ui_style.setCurrentText(style)
+            self.assertEqual(dialog.highlight.text(), label + '…')
+            self.assertEqual(dialog.theme.highlight, dialog.developer_highlight)
+        saved = dialog.settings()
+        self.assertEqual(saved.theme_accent, TRACE_HIGHLIGHTS['Garnet Red'])
+        self.assertEqual(saved.developer_highlight, old)
 
     def test_adapter_review_and_drafts_survive_page_and_device_switches(self):
         devices = {'eth0': Adapter('eth0', 'wired', 'Ethernet', True, False),
