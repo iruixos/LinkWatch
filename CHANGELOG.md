@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.1.0-beta.9 · December 20, 2026
+
+**Trace is the new dashboard.** New profiles open in Trace with iruixos Dark and the Pink accent. Updates keep your existing colours. Choose **Preferences → Appearance → UI Style → Legacy** to return to the banner, metric cards and line graph.
+
+- Switch monitored adapters from General. Inspect recent events and network details beside the live chart. In iruixos Dark, receive bars are magenta above zero and send bars are orange below. Green marks positive states such as Link up and Journal live.
+- Freeze just the chart, change its time window or follow a marked link loss to its outage record. Pin live traffic above another section or press **Ctrl+M** for the compact monitor.
+- Select a row in Events or Network activity to read details alongside the table on wide screens. Expand an application and process to inspect a socket. Hostname lookups still require an explicit request.
+- Preview both layouts with any theme. **Graphite** brings the orange controls and blue receive bars from the original Trace design. Cancel restores the previous appearance.
+
 ## 1.1.0-beta.8 · December 20, 2026
 
 **Monitor more than one adapter.** In Preferences → Adapter, tick the links you want to follow. Use the dashboard selector to change views without interrupting the other graphs. Compare adapters side by side and filter the event log by adapter or VPN.

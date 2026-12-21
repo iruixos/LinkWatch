@@ -203,7 +203,7 @@ class ApplicationModel(QAbstractItemModel):
             return ALIGN.AlignRight | ALIGN.AlignVCenter
         if role == ROLE.ForegroundRole and self.colors:
             if col >= 3 and node.rates[col-3] is not None:
-                return QColor(self.colors.accent if col == 3 else self.colors.tx)
+                return QColor((self.colors.rx or self.colors.accent) if col == 3 else self.colors.tx)
             if col == 1 or col >= 3:
                 return QColor(self.colors.muted)
         return None
@@ -219,7 +219,7 @@ class _RateDelegate(QStyledItemDelegate):
         if rate and peak and model.colors and not option.state & QStyle.StateFlag.State_Selected:
             rect = option.rect.adjusted(3, 4, -3, -4)
             rect.setWidth(max(2, round(rect.width() * rate / peak)))
-            color = QColor(model.colors.tx if side else model.colors.accent)
+            color = QColor(model.colors.tx if side else (model.colors.rx or model.colors.accent))
             if model.colors.ink:
                 rect.setTop(rect.bottom() - 1)
             else:
@@ -257,6 +257,14 @@ class Applications(QTreeView):
         self.empty.setAlignment(ALIGN.AlignCenter)
         self.empty.setWordWrap(True)
         self.empty.hide()
+
+    def selected_socket(self):
+        rows = self.selectionModel().selectedRows()
+        if rows:
+            node = rows[0].internalPointer()
+            if node.level == 2:
+                return node.flows[0].socket
+        return None
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -520,7 +528,7 @@ class UsageView(QWidget):
                     cell.setTextAlignment((ALIGN.AlignRight if 1 <= col <= 3 else ALIGN.AlignLeft) |
                                           ALIGN.AlignVCenter)
                     if self.colors:
-                        color = (self.colors.accent if col == 1 else self.colors.tx if col == 2
+                        color = ((self.colors.rx or self.colors.accent) if col == 1 else self.colors.tx if col == 2
                                  else self.colors.muted if col == 4 else self.colors.fg)
                         cell.setForeground(QColor(color))
                         font = cell.font()

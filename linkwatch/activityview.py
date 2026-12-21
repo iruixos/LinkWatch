@@ -2,15 +2,18 @@
 from __future__ import annotations
 
 from datetime import datetime
+from functools import lru_cache
 from html import escape
 
-from PySide6.QtCore import QAbstractTableModel, QModelIndex, QEvent, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QKeySequence, QShortcut
+from PySide6.QtCore import QAbstractTableModel, QModelIndex, QEvent, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QIcon, QKeySequence, QPainter, QPixmap, QShortcut
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QCheckBox,
     QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
     QPushButton, QSizePolicy, QTableView, QVBoxLayout)
 
 from .activity import plain
+from .trafficgraph import format_rate
+from .tracewidgets import Inspector, icon, mono, status_color, tint
 from .activitycontroller import ActivityController, ReverseNames, ViewState
 from .activitystore import UsageWorker
 from .core import state_dir
@@ -59,6 +62,28 @@ def _cells(row, listening):
             state, item.route.label if listening else row.direction, item.route.label)
 
 
+def _pid(socket):
+    return socket.owners[0].pid if len(socket.owners) == 1 else None
+
+
+@lru_cache(maxsize=128)
+def _initial(letter, ink, panel):
+    # Cache a single glyph, never a process name, address or owner record.
+    pix = QPixmap(42, 42)
+    pix.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pix)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor(tint(panel, ink, .14)))
+    p.drawRoundedRect(pix.rect(), 6, 6)
+    p.setPen(QColor(ink))
+    p.setFont(mono(25))
+    p.drawText(pix.rect(), Qt.AlignmentFlag.AlignCenter, letter)
+    p.end()
+    pix.setDevicePixelRatio(2)
+    return QIcon(pix)
+
+
 class SocketModel(QAbstractTableModel):
     headings = (('Application', 'Protocol', 'Local endpoint', 'Remote endpoint', 'State', 'Direction', 'Route hint'),
                 ('Application', 'Protocol', 'Local endpoint', 'Bind scope', 'State', 'Adapter hint', 'Route hint'))
@@ -75,6 +100,7 @@ class SocketModel(QAbstractTableModel):
         self.column = 0
         self.descending = False
         self.colors = None
+        self.trace = False
 
     def rowCount(self, parent=QModelIndex()):
         return 0 if parent.isValid() else len(self.keys)
@@ -84,6 +110,10 @@ class SocketModel(QAbstractTableModel):
 
     def headerData(self, section, orientation, role=Qt.ItemDataRole.DisplayRole):
         if orientation == Qt.Orientation.Horizontal and role == Qt.ItemDataRole.DisplayRole:
+            if self.trace and section == 5:
+                return 'PID'
+            if self.trace and self.listening and section == 6:
+                return 'Adapter hint'
             return self.headings[self.listening][section]
         return None
 
@@ -98,10 +128,25 @@ class SocketModel(QAbstractTableModel):
             return None
         col = index.column()
         if role == Qt.ItemDataRole.DisplayRole:
+            if self.trace and col == 5:
+                return str(_pid(row.socket) or '—')
             return _cells(row, self.listening)[col]
+        if self.trace and role == Qt.ItemDataRole.FontRole and col in (1, 2, 3, 5, 6):
+            return mono(12)
+        if self.trace and self.colors and role == Qt.ItemDataRole.DecorationRole:
+            c = self.colors
+            if col == 0:
+                name = row.socket.application
+                inks = (c.accent, c.tx, c.warn, c.rx or c.muted)
+                ink = inks[sum(map(ord, name)) % len(inks)] if row.socket.owners else c.muted
+                return _initial(name[:1].upper(), ink, c.panel)
+            if col == 6 and row.socket.route.vpn:
+                return icon('vpn', c.accent, 15)
         if role == Qt.ItemDataRole.ToolTipRole:
-            if col == (5 if self.listening else 6):
+            if col == (5 if self.listening and not self.trace else 6):
                 return _tooltip(row.socket.route.detail)
+            if self.trace and col == 5:
+                return _tooltip(_owner_text(row))
             return _tooltip(_owner_text(row) if col == 0 else _cells(row, self.listening)[col])
         if role == Qt.ItemDataRole.ForegroundRole and self.colors:
             if row.missing_since is not None or row.stale:
@@ -137,6 +182,8 @@ class SocketModel(QAbstractTableModel):
             return item.local.sort_key
         if self.column == 3 and not self.listening:
             return item.peer.sort_key if item.peer else (0,)
+        if self.trace and self.column == 5:
+            return _pid(item) or 0
         return _cells(row, self.listening)[self.column].casefold()
 
     def sort(self, column, order=Qt.SortOrder.AscendingOrder):
@@ -195,6 +242,15 @@ class SocketModel(QAbstractTableModel):
             self.dataChanged.emit(self.index(changed[0], 0), self.index(changed[-1], 6))
 
 
+def _socket_rates(row, traffic):
+    """Only pair a rate with the exact socket observation that supplied it."""
+    current = not row.socket.listener and row.missing_since is None and not row.stale
+    flow = next((f for f in traffic.flows if f.socket is row.socket), None) if current else None
+    rates = flow.rates(traffic.elapsed) if flow and traffic.elapsed > 0 else None
+    reason = flow.reason if flow else 'No current TCP interval for this socket.'
+    return format_rate(rates[0] if rates else None), format_rate(rates[1] if rates else None), reason
+
+
 class SocketDetails(QDialog):
     """Freeze one observation so a selection change cannot retarget a lookup."""
     def __init__(self, row, resolver, parent):
@@ -243,6 +299,9 @@ class SocketDetails(QDialog):
         else:
             detail('Remote endpoint', str(item.peer) if item.peer else '—')
             detail('Direction', row.direction + (f'  ·  observed {row.evidence}' if row.evidence else ''))
+            if parent.model.trace and item.protocol == 'TCP':
+                rx, tx, reason = _socket_rates(row, parent.state.traffic)
+                detail('TCP rates', f'RX {rx}    Sent (ACK) {tx}').setToolTip(_tooltip(reason))
         detail('Bound interface', item.interface or ('No explicit binding' if item.has_cookie else 'Unavailable'))
         detail('Adapter hint' if item.listener else 'Route hint', item.route.detail)
         detail('First observed', _time(row.first, True))
@@ -301,6 +360,85 @@ class SocketDetails(QDialog):
         self.lookup.setEnabled(True)
 
 
+class SocketInspector(Inspector):
+    """Follow a selected socket key. Never let a name cross row boundaries."""
+    def __init__(self, page):
+        super().__init__('Connection details', page.table)
+        self.resolver = ReverseNames(self)
+        self.resolver.finished.connect(self._resolved)
+        self.target = None
+        self.rates = _label('')
+        self.rates.setTextFormat(Qt.TextFormat.RichText)
+        self.rates.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.box.insertWidget(1, self.rates)
+        self.name = QLineEdit()
+        self.name.setAccessibleName('Reverse name')
+        self.name.setReadOnly(True)
+        self.name.hide()
+        self.box.insertWidget(self.box.count()-1, self.name)
+        self.copy = QPushButton('Copy address')
+        self.copy.clicked.connect(page.copy_address)
+        self.lookup = QPushButton('Look up name')
+        self.lookup.setToolTip('Send this IP to your system resolver. A reverse name can change.')
+        self.lookup.clicked.connect(self.request)
+        self.actions.addWidget(self.copy)
+        self.actions.addWidget(self.lookup)
+
+    def clear(self):
+        if self.target is not None:
+            self.resolver.clear()
+            self.target = None
+            self.name.clear()
+            self.name.hide()
+            self.rates.clear()
+            self.rates.setToolTip('')
+            super().clear()
+
+    def request(self):
+        if self.target and self.lookup.isEnabled():
+            self.name.setText('Looking up…')
+            self.name.show()
+            self.lookup.setEnabled(False)
+            self.resolver.lookup(self.target[1])
+
+    def _resolved(self, value):
+        if self.target:
+            self.name.setText(value)
+            self.name.setCursorPosition(0)
+            self.lookup.setEnabled(True)
+
+    def show_row(self, row, traffic, c):
+        item = row.socket
+        endpoint = item.peer or item.local
+        target = row.key, endpoint.address
+        changed = self.target != target
+        if changed:
+            self.clear()
+            self.target = target
+            self.lookup.setEnabled(not endpoint.ip.is_unspecified)
+        self.heading.setText('Listening port' if item.listener else 'Connection details')
+        fields = [('Process ID', _pid(item) or '—'), ('Protocol', item.protocol+str(item.local.ip.version)),
+                  ('Local endpoint', item.local),
+                  ('Bind scope', item.binding) if item.listener else ('Remote endpoint', item.peer or '—')]
+        if not item.listener:
+            fields.append(('Direction', row.direction))
+        fields += [('State', _cells(row, item.listener)[4]), ('Adapter hint' if item.listener else 'Route hint', item.route.label),
+                   ('First observed', _time(row.first)), ('Last observed', _time(row.last))]
+        rx, tx, reason = _socket_rates(row, traffic)
+        self.rates.setVisible(not item.listener)
+        self.rates.setText(f'<span style="color:{c.rx or c.accent}">↙ RX {rx}</span>'
+                           f' &nbsp; &nbsp; <span style="color:{c.tx}">↗ Sent (ACK) {tx}</span>')
+        self.rates.setToolTip(reason)
+        note = item.route.detail
+        if item.listener:
+            note += ' A local bind does not establish reachability.'
+        elif item.protocol == 'UDP':
+            note += ' A default peer does not prove transfer.'
+        if not endpoint.ip.is_unspecified:
+            note += '\n\nLook up name sends this IP to your system resolver.'
+        self.present(item.application, fields, note, changed=changed, colors=c)
+
+
 class ActivityPage(QFrame):
     clear_failed = Signal()
 
@@ -331,6 +469,7 @@ class ActivityPage(QFrame):
         layout.setSpacing(5)
 
         nav = QHBoxLayout()
+        self.nav = nav
         nav.setSpacing(6)
         self.views = QButtonGroup(self)
         for i, caption in enumerate(('Connections', 'Listening ports', 'Applications', 'Usage')):
@@ -351,6 +490,7 @@ class ActivityPage(QFrame):
         layout.addLayout(nav)
 
         bar = QHBoxLayout()
+        self.filters = bar
         bar.setSpacing(6)
         self.scope = QComboBox()
         self.scope.setAccessibleName('Adapter and VPN filter')
@@ -417,7 +557,12 @@ class ActivityPage(QFrame):
         self.empty.setWordWrap(True)
         self.empty.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.table.viewport().installEventFilter(self)
-        layout.addWidget(self.table, 1)
+        content = QHBoxLayout()
+        content.setSpacing(8)
+        content.addWidget(self.table, 1)
+        self.inspector = SocketInspector(self)
+        content.addWidget(self.inspector)
+        layout.addLayout(content, 1)
         layout.addWidget(self.applications, 1)
         layout.addWidget(self.usage, 1)
         self.applications.hide()
@@ -435,9 +580,12 @@ class ActivityPage(QFrame):
         footer.addWidget(self.copy)
         footer.addWidget(self.details)
         layout.addLayout(footer)
-        shortcut = QShortcut(QKeySequence.StandardKey.Copy, self.table)
-        shortcut.setContext(Qt.ShortcutContext.WidgetShortcut)
-        shortcut.activated.connect(self.copy_address)
+        self.applications.activated.connect(self.inspect)
+        self.applications.selectionModel().selectionChanged.connect(self._selection)
+        for view in (self.table, self.applications):
+            shortcut = QShortcut(QKeySequence.StandardKey.Copy, view)
+            shortcut.setContext(Qt.ShortcutContext.WidgetShortcut)
+            shortcut.activated.connect(self.copy_address)
         self.controller.changed.connect(self.present)
         self.controller.invalidated.connect(self._cancel)
         self._filter()
@@ -451,6 +599,36 @@ class ActivityPage(QFrame):
         if self.usage.result:
             self.usage.present(self.usage.result)
 
+    def set_trace(self, enabled):
+        if enabled != self.model.trace:
+            self.model.trace = enabled
+            header = self.table.horizontalHeader()
+            header.moveSection(header.visualIndex(5), 1 if enabled else 5)
+            self.table.setColumnHidden(6, self.model.listening and not enabled)
+            self.table.setIconSize(QSize(21, 21) if enabled else QSize(16, 16))
+            self.table.verticalHeader().setDefaultSectionSize(32 if enabled else 25)
+            self.model.headerDataChanged.emit(Qt.Orientation.Horizontal, 0, 6)
+            self.filters.removeWidget(self.search)
+            self.filters.insertWidget(0 if enabled else 1, self.search, 1)
+            if enabled:
+                self.nav.addWidget(self.pause)
+            else:
+                self.filters.addWidget(self.pause)
+            self.layout().setSpacing(9 if enabled else 5)
+            self.layout().setContentsMargins(10, 9 if enabled else 6, 10, 9 if enabled else 6)
+            self._fit_columns(self.table.viewport().width())
+            self._filter()
+        else:
+            self._selection()
+            self._summary()
+        self._pause_icon()
+
+    def _pause_icon(self):
+        if self.model.trace and self.model.colors:
+            self.pause.setIcon(icon('play' if self.controller.paused else 'pause', self.model.colors.muted, 14))
+        else:
+            self.pause.setIcon(QIcon())
+
     def eventFilter(self, obj, event):
         if obj is self.table.viewport() and event.type() == QEvent.Type.Resize:
             self.empty.setGeometry(obj.rect().adjusted(6, 0, -6, 0))
@@ -460,6 +638,13 @@ class ActivityPage(QFrame):
 
     def _fit_columns(self, width):
         # The final column expands. Users can widen address columns for IPv6.
+        if self.model.trace:
+            flexible = max(325, width-374)
+            app = int(.26*flexible)
+            local = int(.37*flexible)
+            for i, size in enumerate((app, 81, local, flexible-app-local, 107, 66, 117)):
+                self.table.setColumnWidth(i, size)
+            return
         fixed = (78, 102, 106, 0 if self.model.listening else 117)
         flexible = max(330, width - sum(fixed))
         app = int(.28 * flexible)
@@ -562,6 +747,7 @@ class ActivityPage(QFrame):
         return {value[3:]} if value.startswith('if:') else value
 
     def _cancel(self):
+        self.inspector.clear()
         self.resolver.clear()
         if self.dialog is not None:
             self.dialog.close()
@@ -576,6 +762,7 @@ class ActivityPage(QFrame):
             self.table.clearSelection()
 
     def shutdown(self):
+        self.inspector.clear()
         self.clear_timer.stop()
         self.usage.set_active(False)
         self.controller.shutdown()
@@ -599,9 +786,9 @@ class ActivityPage(QFrame):
         if index < 2 and self.model.listening != bool(index):
             self.model.listening = bool(index)
             self.model.headerDataChanged.emit(Qt.Orientation.Horizontal, 0, 6)
-            self.table.setColumnHidden(6, bool(index))
+            self.table.setColumnHidden(6, bool(index) and not self.model.trace)
             self._fit_columns(self.table.viewport().width())
-            if index and self.model.column == 6:
+            if index and not self.model.trace and self.model.column == 6:
                 self.table.sortByColumn(5, self.table.horizontalHeader().sortIndicatorOrder())
             self.table.setAccessibleName('Listening ports' if index else 'Live connections')
         self.set_active(self.active or self.controller.visible)
@@ -612,6 +799,7 @@ class ActivityPage(QFrame):
         self.usage.paused = self.controller.paused
         self.pause.setChecked(self.controller.paused)
         self.pause.setText('Resume' if self.controller.paused else 'Pause')
+        self._pause_icon()
         self.pause.setEnabled(self.controller.mode != 'off')
         self.pause.setToolTip('Start a fresh socket inventory' if self.controller.paused
                               else 'Freeze the view and pause all socket monitoring, including background checks')
@@ -659,6 +847,9 @@ class ActivityPage(QFrame):
         self._selection()
 
     def _summary(self):
+        colors = self.model.colors
+        status_color(self.status, colors.state_ink(self.state.status)
+                     if colors and self.model.trace and self.view != 3 else '')
         if self.view == 3:
             a = 'Saved' if self.usage.save_adapter else 'Session'
             b = 'Saved' if self.usage.save_apps else 'Session'
@@ -684,6 +875,11 @@ class ActivityPage(QFrame):
         self.adapter.setText(metrics.elidedText(graph, Qt.TextElideMode.ElideRight, space))
 
     def selected(self):
+        if self.view == 2 and self.model.trace:
+            sock = self.applications.selected_socket()
+            if sock is not None:
+                return next((row for row in self.state.rows if row.socket is sock), None)
+            return None
         selected = self.table.selectionModel().selectedRows()
         return self.model.row_at(selected[0]) if selected else None
 
@@ -691,14 +887,23 @@ class ActivityPage(QFrame):
         if self._batch:
             return
         row = self.selected()
-        self._selected_key = row.key if row else None
+        self._selected_key = row.key if row and self.view < 2 else None
+        inline = bool(row and self.model.trace and self.model.colors and self.width() >= 1100 and self.view < 2)
+        if inline:
+            self.inspector.show_row(row, self.state.traffic, self.model.colors)
+        else:
+            self.inspector.clear()
+        application = self.view == 2 and self.model.trace
+        self.copy.setVisible((self.view < 2 or application) and not inline)
+        self.details.setVisible(self.view < 2 or application)
         self.copy.setEnabled(row is not None)
         self.details.setEnabled(row is not None)
         if self.controller.paused:
             text = 'All socket monitoring is paused, including background checks. Adapter sampling continues.'
         elif self.view == 2:
-            text = ('Expand an app to inspect routes. Mixed means more than one adapter or evidence type. '
-                    'Only TCP rates can be measured.')
+            text = ('Expand an app and process to inspect a socket. Mixed means multiple routes or evidence types.'
+                    if self.model.trace else 'Expand an app to inspect routes. Mixed means more than one adapter '
+                    'or evidence type. Only TCP rates can be measured.')
         elif row:
             text = (f'{_owner_text(row)}  ·  First {_time(row.first)}  ·  Last observed {_time(row.last)}'
                     + ('  ·  Shared' if row.socket.owner_status == 'Shared' else ''))

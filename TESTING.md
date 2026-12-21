@@ -1,4 +1,4 @@
-# Verifying LinkWatch 1.1.0-beta.8
+# Verifying LinkWatch 1.1.0-beta.9
 
 ## Automated checks
 
@@ -11,7 +11,22 @@ QT_QPA_PLATFORM=offscreen /usr/bin/python3 -m unittest discover -s tests -v
 (cd dist && sha256sum -c SHA256SUMS)
 ```
 
-The version command should print `1.1.0-beta.8`. The suite exercises the Qt dashboard, adapter discovery, journal parsing, outage timing, SQLite storage, CSV export, installer and traffic counters. LLDP fixtures include multiple neighbors, escaped fields, a port move, repeated observations and missing discovery data.
+The version command should print `1.1.0-beta.9`. The suite exercises the Qt dashboard, adapter discovery, journal parsing, outage timing, SQLite storage, CSV export, installer and traffic counters. LLDP fixtures include multiple neighbors, escaped fields, a port move, repeated observations and missing discovery data.
+
+## Trace and Legacy
+
+Run the focused checks with synthetic devices and sockets.
+
+```sh
+QT_QPA_PLATFORM=offscreen PYTHONPATH=.:tests python3 -B -m unittest -v test_trace
+```
+
+1. Start with a fresh profile. Check **General**, **Trace**, **iruixos Dark** and **Pink**. Watch for magenta receive bars, orange send bars, green positive states and a labelled warning when journal data is missing. Try an existing Beta 8 profile with a custom accent or Developer highlight. The colour choices, aliases and monitored group must survive the upgrade.
+2. Preview **Legacy** in [Appearance](docs/preferences.png). Check the banner and line graph against [the previous layout](docs/legacy.png). Change each layout’s graph view, density and motion settings. Cancel, try an unwritable preferences file and then save to a writable test profile. Check the original focus, selected event and sample history after each switch. Relaunch after Save.
+3. Freeze Trace, change the time window and inspect adjacent samples using the arrow keys. Verify monitoring continues. Open a loss marker, inspect paired recovery and repeat with an unpaired loss. Check an adapter with no journal records in sampled mode. Unknown downtime and uptime must remain unavailable.
+4. Pin the graph over an event list. Enter [compact mode](docs/monitor.png) with **Ctrl+M**, change adapter and return with **Esc**. Check geometry, selected tab and pin state. Exercise every section with **Alt+1** through **Alt+6** at 840 × 680 and 1360 × 906.
+5. Select a connection and inspect the [wide details pane](docs/socket-inspector.png). Confirm no automatic name lookup. Change rows during a lookup and check that a late answer cannot populate a different row. Repeat at a narrow width with **Details…**. Expand an application and process, then open and copy a socket. A group or stale row must never get a different socket’s data.
+6. Toggle the full hardware report, filter counters and compare tunnel evidence with physical loss totals. Verify that the default live-only mode stops socket sampling and clears displayed addresses when entering compact mode or hiding the window.
 
 ## Window state and adapters
 
@@ -73,12 +88,12 @@ QT_QPA_PLATFORM=offscreen PYTHONPATH=tests python3 -B -m unittest -v test_activi
 ## Preferences and header themes
 
 1. From the dashboard or tray, open **Preferences**. For an unreviewed adapter, check the interface and speed on **Adapter**, then save. Open Preferences again and check that **Appearance** is selected.
-2. Preview all six themes using the mouse and arrow keys. Compare the [theme tiles](docs/preferences.png) with the [headers](docs/theme-headers.png). Try all three Dark accents, switch themes and return to Dark. Confirm that **Cancel**, **Esc** and closing the window restore the original header and retain traffic history.
+2. Preview all seven themes using the mouse and arrow keys. Compare the [Trace tiles](docs/preferences.png) with their charts and the Legacy tiles with the [headers](docs/theme-headers.png). Try all three Dark accents, switch themes and return to Dark. Confirm that **Cancel**, **Esc** and closing the window restore the original style and retain traffic history.
 3. Test a short window at 110% and 125% desktop scaling. Scroll each page and check that the sidebar and footer stay accessible. Use Tab to reach the settings and verify both arrows on a numeric field.
 4. Change two adapters’ friendly names and speed profiles, switch sections and save. Reopen Preferences to check both. Enter an exclusion longer than 200 characters, switch to Startup and try saving. LinkWatch should return to the Events field for correction.
-5. Preview **Skyline** with a connected and disconnected test adapter. Check the link text and stripe, graph lines, selected rows, version picker and update reminder against the white panels.
+5. Preview **Skyline** with a connected and disconnected test adapter. Check the link text, Legacy stripe, graph series, selected rows, version picker and update reminder against the white panels.
 6. Select **The Developer → Highlight colour**. Use arrows, a preset, a custom colour and **Use default**. Verify incomplete hex input disables **Use colour**. Cancel the picker, then accept a colour and cancel Preferences. Both steps should restore their previous colours. Compare Axi Gold and the 11 other swatches with the [upstream palette](https://github.com/darkharasho/axi-design/blob/c1aee40d7e7cc64ab363607dabdc8ab017ff86d8/accents.json). Verify dark highlights retain readable text, the graph uses neutral comparisons and both General and Events fit in a compact window. Save a custom colour, relaunch and switch between Dark and The Developer. Each should remember its own highlight.
-7. Open a copy of a profile saved with either new theme in 1.0.10 or Beta 5. Check that Dark loads with the saved accent and the adapter, thresholds and update preferences are intact.
+7. Open a copy of a profile saved with Skyline, The Developer or Graphite in 1.0.10 or Beta 5. Check that Dark loads with the saved accent and the adapter, thresholds and update preferences are intact.
 8. Choose **Restore defaults** and then **Cancel**. Check the previously saved preferences, login entry, event history and update settings.
 
 ## Exercise AppImage updates
@@ -96,13 +111,13 @@ The [pilot](tests/upgrade_pilot.py) builds five disposable AppImages with a temp
 
 The simulated GitHub tag is independent of the signed label. Both the app and `sign_updates.py verify --github` must find a stable release under a different tag. Removing its AppImage must produce a specific error and leave the running file intact. Automatic stable checks must skip Atom.
 
-With **Include pre-releases** on, the beta pilot follows the Atom entry for `beta-1.1.0-8` to a signed `1.1.0-beta.8` build. Check that the app retains the existing profile at the original path. Turning off the option must avoid a downgrade. The pilot tests a manual stable replacement and an explicit return through the version picker. It interrupts the feed while browsing, checks the warning and **Retry** action, then restores the feed before choosing stable. It checks that the signed previous AppImage is reused, the regular profile remains intact and the next check stays on stable. After opting in again, the matching final release must replace the candidate, turn off pre-releases and check only stable releases on the following launch. The unit tests also cover malformed XML, unsafe links, modified signatures, numeric version ordering and clearing a pending early build when the user opts out.
+With **Include pre-releases** on, the beta pilot follows the Atom entry for `beta-1.1.0-9` to a signed `1.1.0-beta.9` build. Check that the app retains the existing profile at the original path. Turning off the option must avoid a downgrade. The pilot tests a manual stable replacement and an explicit return through the version picker. It interrupts the feed while browsing, checks the warning and **Retry** action, then restores the feed before choosing stable. It checks that the signed previous AppImage is reused, the regular profile remains intact and the next check stays on stable. After opting in again, the matching final release must replace the candidate, turn off pre-releases and check only stable releases on the following launch. The unit tests also cover malformed XML, unsafe links, modified signatures, numeric version ordering and clearing a pending early build when the user opts out.
 
 The pilot disconnects its local transport, checks for a silent one-minute retry and restores the connection before advancing the timer. It checks the target version in the footer at 0% and 100%, the local publication date in the picker and the absence of date lookups on ordinary checks. The final stable upgrade skips the preview feed.
 
 The pilot checks silent background downloads, a modal restart prompt, opt-out, deferred installation, reuse of the staged file, one startup request pair, version detection, same-path relaunch, settings, SQLite history and the login entry. For each successful restart, it checks that the confirmation shows only the matching changelog entry. Its final signed build passes the version probe and then exits before GUI readiness. Confirm that the previous image restarts, displays the recovery dialog and skips the failed download on the next check.
 
-To test Beta 7 → Beta 8, repeat the opt-in check on a disposable Beta 7 AppImage of each edition. Confirm `beta-1.1.0-8` is offered and all three editions keep their own runtime. To test 1.0.10 → 1.1.0-beta.8, use a disposable writable 1.0.10 AppImage. Confirm **Include pre-releases** off offers only stable versions. Turn it on and confirm **Pre-release 1.1.0-beta.8** before **Restart & install**. Check the release notes, close the confirmation, quit and relaunch at the same path. The regular profile should remain in use. Separately launch a freshly downloaded beta at a different path and confirm an independent instance, login option, settings and event database. The standalone source installer must also leave a regular installation alone.
+To test Beta 8 → Beta 9, repeat the opt-in check on a disposable Beta 8 AppImage of each edition. Confirm `beta-1.1.0-9` is offered and all three editions keep their own runtime. To test 1.0.10 → 1.1.0-beta.9, use a disposable writable 1.0.10 AppImage. Confirm **Include pre-releases** off offers only stable versions. Turn it on and confirm **Pre-release 1.1.0-beta.9** before **Restart & install**. Check the release notes, close the confirmation, quit and relaunch at the same path. The regular profile should remain in use. Separately launch a freshly downloaded beta at a different path and confirm an independent instance, login option, settings and event database. The standalone source installer must also leave a regular installation alone.
 
 On the portable beta, verify that 1.0.10 offers no cross-edition download. On the system Qt and v3 betas, open **Choose version…**. Check **Back** and Escape, preview filtering, expired metadata, missing editions, changing Latest after selection, a damaged local copy and a failed settings save. No download should occur when browsing. Confirm the current and target versions before choosing **Restart & downgrade**. Reopen 1.0.10 at the same path, check the event count and confirm **Include pre-releases** is off. In all themes, test the error buttons and verify no action is clipped at 850 × 680.
 
@@ -116,7 +131,7 @@ With automatic checks enabled, confirm one check as soon as the primary launcher
 
 Check that the interval persists across launches and that **On startup only** disables repeats. Turning off automatic checks should stop both timers without disabling manual checks. Check each theme, reduced motion, minimise and restore. The reminder should stay steady with reduced motion, stop animating while hidden, resume when restored and disappear as installation begins.
 
-The offscreen tests use long notes in all six themes at 850 × 680. Only the notes should scroll, starting at the top. The heading and **Close** should stay visible. A missing, empty or unreadable entry should still confirm the installed version.
+The offscreen tests use long notes in all seven themes at 850 × 680. Only the notes should scroll, starting at the top. The heading and **Close** should stay visible. A missing, empty or unreadable entry should still confirm the installed version.
 
 The dashboard tests compare module positions and scroll ranges before, during and after the updates dialog in each theme. At 1160 × 830 the Events tab should fit without a vertical scrollbar. At 850 × 680, opening or dismissing the dialog should preserve the existing scroll position. Try **Later**, **Esc** and the window close control. Reopen the same download from the version link or the tray’s **Updates…** action. A hidden or minimised dashboard should wait for you to return before presenting the prompt.
 
@@ -143,6 +158,6 @@ Use a temporary desktop profile or test account. Install with `./install.sh --au
 
 ## Verify Local only and Internet only
 
-On a fresh profile, select separate traffic tabs in Preferences. On a machine without the helper, All traffic should report adapter rates while the split tabs show dashes and offer **Helper setup**. From a source installation, run `./install.sh --with-traffic-helper`. For an AppImage, follow the extraction command shown in the graph. Leave LinkWatch running during setup.
+On a fresh profile, check Trace with Mirrored bars, then Legacy with Separate tabs. On a machine without the helper, All traffic should report adapter rates while the split views show dashes and offer helper instructions through the Trace info button or Legacy’s **Helper setup**. From a source installation, run `./install.sh --with-traffic-helper`. For an AppImage, follow the extraction command shown in the graph. Leave LinkWatch running during setup.
 
 Once the helper starts, open a file on a LAN host and then transfer a file from a public Internet host. Check the Local and Internet tabs for the corresponding RX or TX rates. An idle, successfully measured interval can show zero. The automated tests also exercise both scopes using distinct known rates, a missing helper, its automatic recovery, and a fresh source archive.

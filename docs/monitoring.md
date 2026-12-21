@@ -1,6 +1,6 @@
 # Monitoring adapters and VPNs in LinkWatch
 
-**General** opens at the far left of the dashboard. It follows the adapter named under the banner. To compare Wi-Fi and Ethernet while a VPN is running, keep all three checked and switch the dashboard between them.
+**General** opens at the far left of the dashboard. It follows the adapter selected at the top of the window. [Trace](../README.md#using-trace) is the default style. Choose **Preferences → Appearance → UI Style → Legacy** for the previous dashboard. To compare Wi-Fi and Ethernet while a VPN is running, keep all three checked and switch the dashboard between them.
 
 ## Choose what to monitor
 
@@ -11,7 +11,15 @@
 
 ![Adapter checkboxes and the dashboard selector with example devices](preferences-adapters.png)
 
-The selector under the banner changes the displayed adapter while all checked devices keep sampling. Its last selection becomes the dashboard adapter for the next launch of a pinned group. Each adapter has its own rate history, counters, speed reference and hardware readings. A switch of focus does not restart sampling or add a second copy of an interval to Usage.
+The header selector or an adapter card in Trace changes the displayed adapter while all checked devices keep sampling. Its last selection becomes the dashboard adapter for the next launch of a pinned group. Each adapter has its own rate history, counters, speed reference and hardware readings. A switch of focus does not restart sampling or add a second copy of an interval to Usage.
+
+## Follow a drop in Trace
+
+The default graph displays received traffic above the baseline and sent traffic below. Hover over a bar or focus the chart and use the arrow keys. A blank interval has no reading. Freezing the graph keeps that view still while monitoring and event collection continue. Resume to return to the latest readings. Changing the dashboard adapter also resumes the chart.
+
+Select a marked loss to open its kernel record, or select a row in **Recent events** to open that entry in Events. **View outage** looks for the corresponding loss or recovery. An unpaired kernel record cannot establish a duration. On a tunnel, open **Outages & stability** for session evidence and **VPN history** for retained observations.
+
+In **Network activity**, choose a connection or listening port to inspect its endpoints. A wide window opens the [side inspector](socket-inspector.png). Use **Details…** for a separate snapshot. **Ctrl+M** opens the [compact monitor](monitor.png) and clears the displayed network details. Returning to General requests fresh readings.
 
 ## Read the local configuration
 
@@ -35,11 +43,11 @@ A dash means unavailable or unconfigured. Changing focus clears the previous val
 
 ![Adapters and VPN overview showing example physical and tunnel devices](adapters.png)
 
-Use **Adapters & VPN** to see monitored rates together. The list can show **Monitored**, **VPNs and tunnels** or **All adapters**. Select a row to see how LinkWatch identified it. Double-click a monitored row or use **Show on dashboard** to focus it. Tick an unmonitored adapter in Preferences before expecting history or alerts.
+Use **Adapters & VPN** to see monitored rates together. The list can show **Monitored**, **VPNs and tunnels** or **All adapters**. Select a row to see how LinkWatch identified it. Double-click a monitored row or choose **Show on General** (**Show on dashboard** in Legacy) to focus it. Tick an unmonitored adapter in Preferences before expecting history or alerts.
 
 | View | Scope |
 | --- | --- |
-| General, graph, hardware and stability | The dashboard adapter. The stability view uses kernel link events. |
+| General, graph, hardware and stability | The dashboard adapter. Trace shows session evidence for tunnels and kernel link events for other interfaces. |
 | Events | The dashboard adapter, or every checked adapter with **All monitored**. **VPN history** opens Events with the VPN source selected across retained boots. |
 | Adapters & VPN | Current devices plus missing monitored devices, with an optional display filter. |
 | Connections, Listening ports and Applications | Visible sockets in the current network namespace, with independent adapter and VPN filters. |
@@ -93,6 +101,6 @@ All of these features run as the desktop user. Basic monitoring works without th
 - LinkWatch uses local kernel state, `ip`, `nmcli`, `busctl`, `resolvectl`, `wg` and readable system files when available. Helpers share a bounded background time budget. No VPN client commands, configuration-file imports, password prompts or public connectivity probes are used.
 - General details and route estimates are transient. Copying details uses the system clipboard. LinkWatch retains checked interfaces, identities, aliases, speed profiles and detection choices with settings. Tunnel events use interface names and fixed evidence labels. No peer keys, VPN profile names or endpoint lists are added to those events. Review existing system journal messages and manually exported files before sharing them.
 - Route estimation runs only for live socket views, with a limited lookup budget. Permission errors and timeouts leave partial evidence. **Look up name** remains a separate, explicit request to the system resolver. [Usage storage choices](../README.md#usage) are independent.
-- Returning to an older version can hide the new preferences. An older build may drop them the next time it saves settings. Review the monitored group and VPN choices after returning to Beta 8.
+- Returning to an older version can hide the new preferences. An older build may drop them the next time it saves settings. Review the layout, monitored group and VPN choices after returning to Beta 9. Profiles without a saved UI Style open in Trace with their existing colours.
 
 For implementation details see [NetworkManager active VPN state](https://networkmanager.dev/docs/api/latest/gdbus-org.freedesktop.NetworkManager.VPN.Connection.html), [VPN state values](https://networkmanager.dev/docs/api/latest/nm-vpn-dbus-types.html), [nmcli](https://networkmanager.dev/docs/api/latest/nmcli.html), [WireGuard’s wg utility](https://man7.org/linux/man-pages/man8/wg.8.html) and [Linux routing queries](https://man7.org/linux/man-pages/man8/ip-route.8.html).

@@ -37,7 +37,7 @@ class AppearanceSettingsTests(unittest.TestCase):
                 self.assertEqual(Settings.load(path), settings)
                 self.assertEqual(settings.theme_accent, '#3e81f6' if name == 'The Developer' else 'Coral')
                 data = json.loads(path.read_text())
-                if name in ('Skyline', 'The Developer'):
+                if name in ('Skyline', 'The Developer', 'Graphite'):
                     self.assertEqual((data['theme'], data['theme_v2']), ('Dark', name))
                 else:
                     self.assertEqual(data['theme'], name)
@@ -206,9 +206,9 @@ class AppearanceDialogTests(unittest.TestCase):
         changes = []
         dialog.theme_preview.connect(lambda theme, accent: changes.append((theme, accent)))
         QTest.mouseClick(dialog.theme.button(1), Qt.MouseButton.LeftButton, pos=QPoint(20, 15))
-        self.assertEqual(changes, [('Retro Terminal', 'Pink')])
+        self.assertEqual(changes, [('Graphite', 'Pink')])
         self.assertFalse(dialog.accent.isVisible())
-        self.assertEqual(dialog.theme.columns, 3)
+        self.assertEqual(dialog.theme.columns, 4)
         for key, expected in ((Qt.Key.Key_Down, 'Skyline'), (Qt.Key.Key_Left, 'Vapourwave'),
                               (Qt.Key.Key_Up, 'Dark'), (Qt.Key.Key_End, 'The Developer'),
                               (Qt.Key.Key_Home, 'Dark')):
@@ -218,11 +218,11 @@ class AppearanceDialogTests(unittest.TestCase):
         dialog.accent.setCurrentText('Coral')
         self.assertEqual(changes[-1], ('Dark', 'Coral'))
 
-    def test_six_tiles_reflow_and_keyboard_follows_visible_rows(self):
+    def test_theme_tiles_reflow_and_keyboard_follows_visible_rows(self):
         dialog = self.dialog(Settings())
         self.assertEqual(tuple(t.text() for t in dialog.theme.buttons()), THEME_NAMES)
         self.assertEqual(THEME_NAMES[-2:], ('Skyline', 'The Developer'))
-        for width, columns in ((792, 3), (560, 2), (669, 2), (670, 3), (792, 3)):
+        for width, columns in ((792, 4), (560, 2), (669, 2), (670, 3), (769, 3), (770, 4), (792, 4)):
             dialog.resize(width, 586)
             self.qt.processEvents()
             self.assertEqual(dialog.theme.columns, columns)
@@ -327,6 +327,7 @@ class AppearanceDialogTests(unittest.TestCase):
     def test_defaults_are_reversible_and_do_not_reset_devices_or_updates(self):
         settings = Settings(adapter_id='nic', aliases={'nic': 'Lab'}, expected_speed=500,
                             auto_speed=False, interval=7, hardware_interval=120, auto_select=False,
+                            ui_style='Legacy', table_density='Compact', reduce_motion=True, trace_traffic_view='overlay',
                             theme='Aero', accent='Coral', traffic_view='tabs', notifications=False,
                             log_drops=True, exclude_firewall=False, journal_exclusions=('noise',),
                             startup_mode='window', automatic_updates=False, include_prereleases=True,
@@ -342,6 +343,7 @@ class AppearanceDialogTests(unittest.TestCase):
         self.assertTrue(dialog.autostart.isChecked())
         defaults = Settings()
         for field in ('interval', 'hardware_interval', 'auto_select', 'theme', 'accent', 'traffic_view',
+                      'ui_style', 'trace_traffic_view', 'table_density', 'reduce_motion',
                       'notifications', 'log_drops', 'exclude_firewall', 'journal_exclusions', 'startup_mode'):
             self.assertEqual(getattr(new, field), getattr(defaults, field), field)
         for field in ('interface', 'adapter_id', 'aliases', 'speed_profiles', 'expected_speed',

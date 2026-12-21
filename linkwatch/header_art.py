@@ -29,7 +29,8 @@ def branded_svg(filename, colors):
     if colors.light and filename == 'icon.svg':
         # Bright signal lamp, dark keyline, white face and a solid red bezel.
         svg = svg.replace(b'stroke="#141116"', b'stroke="#060c1c"')
-        mapping.update({b'#141116': b'#ffffff', b'#ff99cb': b'#060c1c', b'#94dbac': b'#68d40d'})
+        mapping.update({original.bg.encode(): b'#ffffff', original.accent.encode(): b'#060c1c',
+                        original.good.encode(): b'#68d40d'})
     return re.sub(rb'#[0-9a-f]{6}', lambda match: mapping.get(match[0], match[0]), svg)
 
 
@@ -338,7 +339,7 @@ def banner_art(size, ratio, theme, colors, network, reserved=0):
     p.save()
     p.translate(centre, 0)
     p.scale(scale, scale)
-    if theme == 'Dark':
+    if theme in ('Dark', 'Graphite'):
         span = min(228 - left, 1180)
         network.render(p, QRectF(228 - span, 0, span, 160))
         if colors.selected != appearance('Dark', 'Pink').selected:

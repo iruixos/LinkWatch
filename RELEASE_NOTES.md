@@ -1,31 +1,32 @@
-![LinkWatch Beta](https://raw.githubusercontent.com/iruixos/LinkWatch/beta-1.1.0-8/docs/readme-header-beta.png)
+![LinkWatch Beta](https://raw.githubusercontent.com/iruixos/LinkWatch/beta-1.1.0-9/docs/readme-header-beta.png)
 
-# LinkWatch 1.1.0 Beta 8
+# LinkWatch 1.1.0 Beta 9
 
-December 20, 2026 · `1.1.0-beta.8` · Pre-release
+December 20, 2026 · `1.1.0-beta.9` · Pre-release
 
-## Monitor several adapters together
+## Meet Trace
 
-Open **Preferences → Adapter** and tick the links you want to watch. Switch between Wi-Fi, Ethernet and a tunnel under the banner. Each graph keeps its own history. Compare rates in **Adapters & VPN**, or turn on **All monitored** in Events to review a dropout across several links.
+**Trace** opens on General with the live chart, recent events and a link inspector together. New profiles use **iruixos Dark**. Magenta bars show received traffic above the baseline, orange bars show sent traffic below it and green marks positive states such as **Link up** and **Journal live**.
 
-**General** is the first tab on the left and opens at launch. It shows the focused adapter’s local IPv4 and IPv6 addresses, netmasks, MAC address, gateways, DNS and DHCPv4 server when available. **Copy details** copies the visible settings, so check them before sharing.
+![Trace in iruixos Dark with example traffic and a marked link loss](https://raw.githubusercontent.com/iruixos/LinkWatch/beta-1.1.0-9/docs/dashboard.png)
 
-## Review VPN interruptions
+- **Follow a dropout.** Freeze the chart while monitoring continues. Point at a reading, or use the arrow keys with the chart focused. Choose a red loss marker to inspect the corresponding outage.
+- **Keep traffic in sight.** Select another monitored adapter to see its history. On another tab, use the rates in the header to pin the chart. Press **Ctrl+M** for the compact monitor and press it again to return.
+- **Inspect a record.** Select an event, connection or listening port to see details beside the list in a wide window. In Applications, expand an app and process to open a socket. Name lookups still require your explicit choice.
+- **Check hardware and VPNs.** Filter driver counters, open the full report or compare monitored links. Tunnel interruptions stay separate from kernel carrier losses.
 
-- Select a tunnel to see the detection evidence. For WireGuard, the dashboard shows the most recent peer handshake when readable by your desktop account. An idle peer alone never triggers a disconnection.
-- Open **VPN history** to compare interruptions with nearby physical link losses. **Preferences → Events → VPN alerts** controls tunnel notifications when desktop alerts are enabled.
-- Filter **Network activity** by adapter or VPN. Connections and Applications can show a local route estimate. Listening ports shows binding information.
+## Choose your layout
 
-Client names are hints. A local interface can be up while its peer is unavailable. Route estimates cannot verify that an application is protected by a VPN. See the [monitoring guide](https://github.com/iruixos/LinkWatch/blob/beta-1.1.0-8/docs/monitoring.md) for evidence, overrides and privacy.
+Open **Preferences → Appearance → UI Style**. Choose **Legacy** for the previous dashboard with its banner, metric cards and line graph. Switch back to Trace at any time. Both styles share the same adapters, event history and seven themes. Each remembers its own traffic view. **Graphite** adds the orange and blue palette from the Trace mockup.
 
-## The Developer
+Existing profiles open in Trace unless you have already saved a style. LinkWatch keeps your theme, accent and custom Developer highlight. Preview changes before saving. Cancel restores the previous appearance.
 
-The revised theme follows the outlined [Axi design](https://github.com/darkharasho/axi-design) by darkharasho. It includes square charcoal panels, solid offset shadows, a new Axi Gold default and 12 presets. Your saved highlight stays in place. Choose **Use default** in the highlight picker to try Axi Gold.
+[Appearance settings](https://raw.githubusercontent.com/iruixos/LinkWatch/beta-1.1.0-9/docs/preferences.png) · [Legacy](https://raw.githubusercontent.com/iruixos/LinkWatch/beta-1.1.0-9/docs/legacy.png) · [Compact monitor](https://raw.githubusercontent.com/iruixos/LinkWatch/beta-1.1.0-9/docs/monitor.png)
 
-## Get Beta 8
+## Get Beta 9
 
-For a fresh installation, download **LinkWatch-1.1.0-beta.8-x86_64.AppImage** and its matching **.sha256**. See [Linux requirements and verification](https://github.com/iruixos/LinkWatch/blob/beta-1.1.0-8/README.md#run-the-appimage). Keep a standalone beta at a separate path. It uses the beta profile, with automatic checks and notifications off on first use.
+For a fresh installation, download **LinkWatch-1.1.0-beta.9-x86_64.AppImage** and its matching **.sha256**. See [Linux requirements and verification](https://github.com/iruixos/LinkWatch/blob/beta-1.1.0-9/README.md#run-the-appimage). Keep a standalone beta at a separate path. It uses the beta profile, with automatic checks and notifications off on first use.
 
-To update in place, click the version number, enable **Include pre-releases** and **Check for updates**. Confirm **1.1.0-beta.8** before restarting. The update keeps your current edition, path and profile.
+To update in place, click the version number, enable **Include pre-releases** and choose **Check for updates**. Confirm **1.1.0-beta.9** before restarting. The update keeps your edition, path and profile.
 
-System Qt and v3 users can return to 1.0.10 through **Choose version…**. Stable 1.0.10 has no matching portable edition. To leave a standalone beta, quit it and reopen your compatible stable AppImage. Older versions can forget the new adapter group and VPN settings when saving.
+System Qt and v3 users can return to 1.0.10 through **Choose version…**. Stable 1.0.10 has no matching portable edition. To leave a standalone beta, quit it and reopen your compatible stable AppImage. Saving settings with an older version may discard preferences it does not recognise.

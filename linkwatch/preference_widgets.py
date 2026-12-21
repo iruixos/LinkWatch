@@ -101,6 +101,10 @@ class Check(QCheckBox):
             self.initStyleOption(option)
             rect = self.style().subElementRect(QStyle.SubElement.SE_CheckBoxIndicator, option, self)
             p = _control_painter(self)
+            if self.isEnabled() and self.window().property('checkInk'):
+                pen = p.pen()
+                pen.setColor(QColor(self.window().property('checkInk')))
+                p.setPen(pen)
             if self.window().property('outlined'):
                 p.setPen(QPen(self.palette().highlightedText().color(), 2.2, Qt.PenStyle.SolidLine,
                               Qt.PenCapStyle.FlatCap, Qt.PenJoinStyle.MiterJoin))
@@ -156,11 +160,30 @@ class _GridTile(QRadioButton):
             target.click()
 
 
+def _trace_sample(size, ratio, colors):
+    """Miniature of the split receive/send chart, in the actual theme inks."""
+    pix = QPixmap(size * ratio)
+    pix.setDevicePixelRatio(ratio)
+    pix.fill(QColor(colors.bg))
+    painter = QPainter(pix)
+    mid = size.height() * .62
+    peaks = (6, 11, 16, 10, 8, 12, 15, 18, 22, 20, 14, 17, 12, 7, 5, 9, 15, 13, 18, 21, 15, 11, 12, 8)
+    peaks *= max(1, round(size.width()/145))
+    step = max(1., (size.width() - 12) / len(peaks))
+    for i, height in enumerate(peaks):
+        x = 6 + i * step
+        painter.fillRect(QRectF(x, mid - height, step * .68, height), QColor(colors.rx or colors.accent))
+        painter.fillRect(QRectF(x, mid + 2, step * .68, peaks[-1-i] * .44), QColor(colors.tx))
+    painter.end()
+    return pix
+
+
 class _ThemeTile(_GridTile):
-    """A native radio button with a miniature of LinkWatch's network banner."""
+    """Native radio button with a sample of the selected UI style."""
 
     def __init__(self, name, artwork):
         super().__init__(name)
+        self.setAccessibleName('iruixos Dark' if name == 'Dark' else name)
         self.artwork = artwork
         self.sample = None
         self.setAccessibleDescription('Preview this theme. Use the arrow keys to change themes.')
@@ -181,7 +204,8 @@ class _ThemeTile(_GridTile):
                 or self.sample.devicePixelRatio() != ratio):
             accent = self.group().highlight if self.text() == 'The Developer' else self.group().accent
             palette = appearance(self.text(), accent)
-            self.sample = banner_art(size, ratio, self.text(), palette, self.artwork)
+            self.sample = (_trace_sample(size, ratio, palette) if self.group().trace
+                           else banner_art(size, ratio, self.text(), palette, self.artwork))
         p.drawPixmap(0, 0, self.sample)
         if self.isChecked():
             p.setPen(QPen(QColor(colors.bg), 1.4))
@@ -198,11 +222,11 @@ class _ThemeTile(_GridTile):
         font.setUnderline(self.hasFocus())
         for px in (13, 12, 11):
             font.setPixelSize(px)
-            if QFontMetrics(font).horizontalAdvance(self.text()) <= self.width() - 6:
+            if QFontMetrics(font).horizontalAdvance(self.accessibleName()) <= self.width() - 6:
                 break
         p.setFont(font)
         p.setPen(QColor(colors.ink if colors.ink and self.isChecked() else colors.fg))
-        p.drawText(0, self.height() - 27, self.width(), 26, Qt.AlignmentFlag.AlignCenter, self.text())
+        p.drawText(0, self.height() - 27, self.width(), 26, Qt.AlignmentFlag.AlignCenter, self.accessibleName())
         p.setClipping(False)
         p.setBrush(Qt.BrushStyle.NoBrush)
         edge = colors.accent if self.isChecked() or self.underMouse() else colors.border
@@ -218,6 +242,7 @@ class ThemePicker(QButtonGroup):
     def __init__(self, layout, theme):
         super().__init__(layout)
         self.setObjectName('themePicker')
+        self.trace = False
         self.artwork = QSvgRenderer(str(_ASSETS / 'network-hardware.svg'), self)
         self.accent = 'Pink'
         self.highlight = DEFAULT_HIGHLIGHT
@@ -237,7 +262,11 @@ class ThemePicker(QButtonGroup):
             self.columns = columns
             for index, tile in enumerate(self.buttons()):
                 self.grid.removeWidget(tile)
-                self.grid.addWidget(tile, *divmod(index, columns))
+                row, col = divmod(index, columns)
+                span = columns-col if index == len(self.buttons())-1 else 1
+                self.grid.addWidget(tile, row, col, 1, span)
+            for column in range(4):
+                self.grid.setColumnStretch(column, int(column < columns))
 
     def _toggled(self, button, checked):
         if checked:
@@ -248,6 +277,12 @@ class ThemePicker(QButtonGroup):
 
     def setCurrentText(self, name):
         self.button(THEME_NAMES.index(name)).setChecked(True)
+
+    def set_trace(self, enabled):
+        if enabled != self.trace:
+            self.trace = enabled
+            for tile in self.buttons():
+                tile.sample = None
 
     def set_appearance(self, colors, selection, accent, highlight):
         if self.accent != accent:

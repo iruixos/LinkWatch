@@ -19,12 +19,12 @@ from operator import itemgetter
 from pathlib import Path
 from typing import TYPE_CHECKING, Iterable
 
-from .appearance import ACCENTS, DEFAULT_HIGHLIGHT, THEME_NAMES, valid_highlight
+from .appearance import ACCENTS, DEFAULT_HIGHLIGHT, THEME_NAMES, UI_STYLES, valid_highlight
 
 if TYPE_CHECKING:
     from .neighbors import NeighborSnapshot
 
-VERSION = '1.1.0-beta.8'
+VERSION = '1.1.0-beta.9'
 IS_BETA = '-beta.' in VERSION
 APP = 'iruixos LinkWatch Beta' if IS_BETA else 'iruixos LinkWatch'
 # A separate beta download has its own settings, event database and login
@@ -150,6 +150,10 @@ class Settings:
     monitored: dict[str, str] = field(default_factory=dict)
     tunnel_modes: dict[str, str] = field(default_factory=dict)
     vpn_notifications: bool = True
+    ui_style: str = 'Trace'
+    trace_traffic_view: str = 'tabs'
+    table_density: str = 'Standard'
+    reduce_motion: bool = False
 
     @property
     def interfaces(self) -> tuple[str, ...]:
@@ -160,6 +164,10 @@ class Settings:
         return self.developer_highlight if self.theme == 'The Developer' else self.accent
 
     def __post_init__(self):
+        if self.ui_style not in UI_STYLES:
+            raise ValueError('Unknown UI style.')
+        if self.table_density not in ('Standard', 'Compact') or type(self.reduce_motion) is not bool:
+            raise ValueError('Invalid display preferences.')
         if (not isinstance(self.monitored, dict) or len(self.monitored) > 1000
                 or any(not valid_iface(k) or k == 'lo' or not isinstance(v, str)
                        or not 0 < len(v) <= 200 for k, v in self.monitored.items())):
@@ -183,7 +191,7 @@ class Settings:
             raise ValueError('Invalid automatic update interval.')
         if self.startup_mode not in ('window', 'tray', 'login-tray'):
             raise ValueError('Unknown startup mode.')
-        if self.traffic_view not in ('overlay', 'tabs'):
+        if any(mode not in ('overlay', 'tabs') for mode in (self.traffic_view, self.trace_traffic_view)):
             raise ValueError('Unknown live traffic view.')
         if not isinstance(self.accent, str) or self.accent not in ACCENTS:
             raise ValueError('Unknown Dark theme accent.')
@@ -217,8 +225,11 @@ class Settings:
         speed = data.get('expected_speed', 0)
         interval = data.get('interval', defaults.interval)
         theme = data.get('theme', defaults.theme)
-        if theme == 'Dark' and data.get('theme_v2') in ('Skyline', 'The Developer'):
+        if theme == 'Dark' and data.get('theme_v2') in ('Skyline', 'The Developer', 'Graphite'):
             theme = data['theme_v2']
+        # Earlier versions have no style. A newer layout name must not
+        # invalidate the user's monitoring choices on downgrade.
+        style = data.get('ui_style', defaults.ui_style)
         notifications = data.get('notifications', defaults.notifications)
         log_drops = data.get('log_drops', defaults.log_drops)
         if not isinstance(name, str) or not valid_iface(name):
@@ -260,6 +271,9 @@ class Settings:
                    auto_select, auto_speed, adapter_id, {k:tuple(v) for k,v in raw_profiles.items()}, aliases,
                    reviewed_inventory, reviewed_adapter, legacy, accent=data.get('accent', defaults.accent),
                    traffic_view=data.get('traffic_view', defaults.traffic_view),
+                   trace_traffic_view=data.get('trace_traffic_view', defaults.trace_traffic_view),
+                   table_density=data.get('table_density', defaults.table_density),
+                   reduce_motion=data.get('reduce_motion', defaults.reduce_motion),
                    startup_mode=data.get('startup_mode', defaults.startup_mode),
                    automatic_updates=data.get('automatic_updates', defaults.automatic_updates),
                    include_prereleases=data.get('include_prereleases', defaults.include_prereleases),
@@ -270,7 +284,8 @@ class Settings:
                    save_app_usage=data.get('save_app_usage', defaults.save_app_usage),
                    developer_highlight=data.get('developer_highlight', defaults.developer_highlight),
                    monitored=monitored, tunnel_modes=data.get('tunnel_modes', {}),
-                   vpn_notifications=data.get('vpn_notifications', True))
+                   vpn_notifications=data.get('vpn_notifications', True),
+                   ui_style=style if style in UI_STYLES else defaults.ui_style)
 
     def save(self, path: Path | None = None) -> None:
         path = path or config_dir() / 'settings.json'
@@ -282,7 +297,7 @@ class Settings:
                 # 1.0.10 and earlier betas reject the whole profile for an
                 # unknown theme. Give them a usable theme after a downgrade.
                 data = vars(self).copy()
-                if self.theme in ('Skyline', 'The Developer'):
+                if self.theme in ('Skyline', 'The Developer', 'Graphite'):
                     data.update(theme='Dark', theme_v2=self.theme)
                 json.dump(data, stream, indent=2)
                 stream.write('\n')

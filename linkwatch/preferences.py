@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QDialogBut
     QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy, QSpinBox,
     QStackedWidget, QVBoxLayout, QWidget)
 
-from .appearance import ACCENTS, HIGHLIGHTS, appearance, preferences_style
+from .appearance import ACCENTS, HIGHLIGHTS, UI_STYLES, appearance, preferences_style
 from .core import APP, VERSION, Settings, snapshot, valid_iface
 from .discovery import adapter_identity, bind_adapter, inventory_signature, needs_review
 from .header_art import brand_icon
@@ -94,6 +94,7 @@ def _interval(box, title, minimum, maximum, value, description):
 
 class SettingsDialog(QDialog):
     theme_preview = Signal(str, str)
+    display_preview = Signal(str, str, str, bool)
 
     def __init__(self, settings: Settings, parent, adapters, current_snapshot):
         super().__init__(parent)
@@ -130,6 +131,10 @@ class SettingsDialog(QDialog):
         self.update_speed_note()
         self.theme.currentTextChanged.connect(self._preview)
         self.accent.currentTextChanged.connect(self._preview)
+        self.ui_style.currentTextChanged.connect(self._preview)
+        self.traffic_view.currentIndexChanged.connect(self.preview_display)
+        self.density.currentTextChanged.connect(self.preview_display)
+        self.reduce_motion.toggled.connect(self.preview_display)
         self._preview()
 
         room = self.screen().availableGeometry().size() - QSize(24, 48)
@@ -140,7 +145,7 @@ class SettingsDialog(QDialog):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         compact = self.width() < 670
-        self.theme.set_columns(2 if compact else 3)
+        self.theme.set_columns(2 if compact else 3 if self.width() < 770 else 4)
         for i in range(self.pages.count()):
             self.pages.widget(i).widget().layout().setContentsMargins(
                 13 if compact else 24, 20, 13 if compact else 24, 20)
@@ -196,8 +201,16 @@ class SettingsDialog(QDialog):
         return layout
 
     def _appearance_page(self):
-        page = self._page('Appearance', 'Preview a theme. Cancel restores your previous colours.')
+        page = self._page('Appearance', 'Preview a layout and theme. Cancel restores both.')
         page.setSpacing(11)
+        self.ui_style = Choice()
+        self.ui_style.setObjectName('uiStyle')
+        self.ui_style.setAccessibleName('UI Style')
+        self.ui_style.addItems(UI_STYLES)
+        self.ui_style.setCurrentText(self.draft.ui_style)
+        self.ui_style.setToolTip('Trace has a compact dashboard and mirrored traffic bars. '
+                                 'Legacy keeps the banner, metric cards and line graph.')
+        _row(page, 'UI Style', self.ui_style)
         self.theme = ThemePicker(page, self.draft.theme)
         accent_box = _card(page)
         self.accent_panel = accent_box.parentWidget()
@@ -214,7 +227,7 @@ class SettingsDialog(QDialog):
             self.accent.addItem(QIcon(swatch), name)
         self.accent.setCurrentText(self.draft.accent)
         self.form = _row(accent_box, 'Accent', self.accent)
-        accent_box.addWidget(_text('Choose the highlight colour for the Dark theme.'))
+        accent_box.addWidget(_text('Choose the highlight colour for iruixos Dark.'))
         developer = _card(page)
         self.highlight_panel = developer.parentWidget()
         self.highlight = _button('', 'chooseHighlight')
@@ -223,14 +236,28 @@ class SettingsDialog(QDialog):
         self.developer_highlight = self.draft.developer_highlight
         developer.addWidget(_text('Choose a preset or enter a custom hex colour for The Developer.'))
         traffic = _card(page)
+        self.graph_views = {'Trace': self.draft.trace_traffic_view, 'Legacy': self.draft.traffic_view}
+        self.graph_style = self.draft.ui_style
         self.traffic_view = Choice()
         self.traffic_view.addItem('Overlay (combined graph)', 'overlay')
         self.traffic_view.addItem('Separate tabs', 'tabs')
-        self.traffic_view.setCurrentIndex(self.traffic_view.findData(self.draft.traffic_view))
+        self.traffic_view.setCurrentIndex(self.traffic_view.findData(self.graph_views[self.graph_style]))
         self.traffic_view.setToolTip('Local covers the adapter’s subnets and private or local-scope peers. '
                                      'Internet covers other IP peers visible on this adapter.')
         _row(traffic, 'Live traffic view', self.traffic_view)
-        traffic.addWidget(_text('Compare traffic on one graph or use a separate tab for each view.'))
+        self.graph_note = _text('')
+        traffic.addWidget(self.graph_note)
+        self.density = Choice()
+        self.density.addItems(('Standard', 'Compact'))
+        self.density.setCurrentText(self.draft.table_density)
+        _row(traffic, 'Table density', self.density)
+        self.reduce_motion = _check(traffic, 'Reduce motion', self.draft.reduce_motion,
+                                    'Use still controls for review and update indicators.')
+
+    def preview_display(self, *_):
+        self.graph_views[self.graph_style] = self.traffic_view.currentData()
+        self.display_preview.emit(self.graph_views['Trace'], self.graph_views['Legacy'],
+                                  self.density.currentText(), self.reduce_motion.isChecked())
 
     def choose_highlight(self):
         original = self.developer_highlight
@@ -249,6 +276,14 @@ class SettingsDialog(QDialog):
 
     def _preview(self):
         theme = self.theme.currentText()
+        trace = self.ui_style.currentText() == 'Trace'
+        self.graph_views[self.graph_style] = self.traffic_view.currentData()
+        self.graph_style = self.ui_style.currentText()
+        self.traffic_view.setItemText(1, 'Mirrored bars' if trace else 'Separate tabs')
+        self.traffic_view.setCurrentIndex(self.traffic_view.findData(self.graph_views[self.graph_style]))
+        self.graph_note.setText('Trace shows receive above zero and send below. Overlay compares all three scopes.'
+                                if trace else 'Legacy can combine traffic or show each scope in its own tab.')
+        self.theme.set_trace(trace)
         developer = theme == 'The Developer'
         accent = self.developer_highlight if developer else self.accent.currentText()
         dark = theme == 'Dark'
@@ -270,6 +305,7 @@ class SettingsDialog(QDialog):
         selection.setRgb(*(round(base * .77 + ink * .23)
                            for base, ink in zip(selection.getRgb()[:3], highlight.getRgb()[:3])))
         self.setProperty('outlined', developer)
+        self.setProperty('checkInk', colors.good if dark else '')
         self.theme.set_appearance(colors, colors.selected if developer else selection.name(), self.accent.currentText(), self.developer_highlight)
         icon = brand_icon(colors)
         self.mark.setPixmap(icon.pixmap(QSize(28, 28), self.devicePixelRatioF()))
@@ -279,6 +315,7 @@ class SettingsDialog(QDialog):
             item.setIcon(section_icon(item.text(), colors.accent, selected_ink=colors.ink or None))
         self.setStyleSheet(preferences_style(theme, colors, colors.card if developer else selection.name()))
         self.theme_preview.emit(theme, accent)
+        self.preview_display()
 
     def _adapter_page(self):
         settings = self.draft
@@ -483,9 +520,11 @@ class SettingsDialog(QDialog):
         info.addWidget(_text('Select the version at the bottom of the dashboard to manage app updates.'))
         helper = _card(page)
         status = 'Installed' if os.access(HELPER, os.X_OK) else 'Not available'
-        helper.addWidget(_text(f'Traffic helper  ·  {status}', 'settingsCaption'))
+        helper.addWidget(_text(f'Traffic helper  ·  {status}', 'settingsGood' if status == 'Installed'
+                               else 'settingsCaption'))
         helper.addWidget(_text('The optional helper separates local and Internet traffic. '
-                               'If setup is needed, select Helper setup below the traffic graph.'))
+                               'If setup is needed, use the info button on the Trace chart '
+                               'or Helper setup in Legacy.'))
         links = QHBoxLayout()
         for title, name, address in (
                 ('iruixos.com', 'website', 'https://iruixos.com/#linkwatch'),
@@ -536,11 +575,16 @@ class SettingsDialog(QDialog):
         # Preserve per-device calibration, aliases, the login entry and the
         # separately managed update settings. No writes until Save.
         defaults = Settings()
+        self.ui_style.setCurrentText(defaults.ui_style)
         self.developer_highlight = defaults.developer_highlight
         self.accent.setCurrentText(defaults.accent)
         self.theme.setCurrentText(defaults.theme)
         self._preview()
-        self.traffic_view.setCurrentIndex(self.traffic_view.findData(defaults.traffic_view))
+        self.graph_views = {'Trace': defaults.trace_traffic_view, 'Legacy': defaults.traffic_view}
+        self.traffic_view.setCurrentIndex(self.traffic_view.findData(self.graph_views[self.graph_style]))
+        self.density.setCurrentText(defaults.table_density)
+        self.reduce_motion.setChecked(defaults.reduce_motion)
+        self.preview_display()
         self.interval.setValue(defaults.interval)
         self.hw_interval.setValue(defaults.hardware_interval)
         self.activity_mode.setCurrentIndex(self.activity_mode.findData(defaults.activity_mode))
@@ -660,15 +704,19 @@ class SettingsDialog(QDialog):
 
     def settings(self):
         self.remember_draft()
+        self.graph_views[self.graph_style] = self.traffic_view.currentData()
         selected = {name: adapter_identity(self.draft, name, self.adapters)
                     for name, check in self.checks.items() if check.isChecked()}
         return replace(self.draft, interval=self.interval.value(), theme=self.theme.currentText(),
+                       ui_style=self.ui_style.currentText(),
                        monitored=selected if len(selected) > 1 else {}, vpn_notifications=self.vpn_notify.isChecked(),
                        activity_mode=self.activity_mode.currentData(), activity_interval=self.activity_interval.value(),
                        save_adapter_usage=self.save_adapter_usage.isChecked(),
                        save_app_usage=self.save_app_usage.isChecked(),
                        developer_highlight=self.developer_highlight,
-                       accent=self.accent.currentText(), traffic_view=self.traffic_view.currentData(),
+                       accent=self.accent.currentText(), traffic_view=self.graph_views['Legacy'],
+                       trace_traffic_view=self.graph_views['Trace'],
+                       table_density=self.density.currentText(), reduce_motion=self.reduce_motion.isChecked(),
                        startup_mode=self.startup_mode.currentData(),
                        notifications=self.notify.isChecked(), log_drops=self.drops.isChecked(),
                        exclude_firewall=self.firewall.isChecked(), journal_exclusions=self.exclusion_terms(),

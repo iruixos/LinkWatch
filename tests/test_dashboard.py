@@ -39,7 +39,9 @@ class DashboardTests(unittest.TestCase):
         self.profile = Path(temp.name)
         device = Adapter('enp6s0', 'test-adapter', 'Intel Corporation 82599 10 Gigabit Network Connection', True, False)
         self.adapters = {device.name: device}
-        settings = Settings(interface=device.name, adapter_id=device.identity, notifications=False,
+        # Exercise the original dashboard and its banner, graph and footer.
+        # Trace and transitions between the two styles have their own suite.
+        settings = Settings(interface=device.name, adapter_id=device.identity, notifications=False, ui_style='Legacy',
                             reviewed_adapter=device.identity, reviewed_inventory=inventory_signature(self.adapters))
         current = Snapshot(device.name, state='UP', speed=10000, driver='ixgbe')
         neighbors = patch.object(app, 'collect_neighbors', return_value=NeighborSnapshot(
@@ -1314,7 +1316,7 @@ class DashboardTests(unittest.TestCase):
         def edit(dialog):
             dialog.show()
             self.qt.processEvents()
-            QTest.mouseClick(dialog.theme.button(2), Qt.MouseButton.LeftButton)
+            QTest.mouseClick(dialog.theme.button(THEME_NAMES.index('Aero')), Qt.MouseButton.LeftButton)
             self.qt.processEvents()
             self.assertEqual(w.settings, initial)
             self.assertEqual(w.banner.theme, 'Aero')

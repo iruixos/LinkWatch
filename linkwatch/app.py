@@ -37,11 +37,13 @@ from .startup import APP_ID, save_preferences
 from .monitor import DeviceWatch
 from .traffic import TrafficClassifier
 from .trafficgraph import TrafficGraph
+from .trace import TraceDashboard
+from .tracewidgets import trace_style
 from .brandcredit import BrandCredit, VersionButton
 from .brandheader import BrandHeader
 from .header_art import brand_icon
 from .updates import EXIT_UPDATE, UpdateDialog, parent_channel
-from .core import (APP, PROFILE, VERSION, Settings, Snapshot, Event, Store, LABELS,
+from .core import (APP, PROFILE, VERSION, Settings, Event, Store, LABELS,
     config_dir, state_dir, boot_id, snapshot, journal_event,
     changes, counter_delta, byte_rates, duration, local_time, export_csv, csv_text, sampled_uptime)
 from .hardware import collect, hardware_changes, Hardware, SUMMARY, module_alarms
@@ -141,6 +143,14 @@ class DashboardPage(QWidget):
 
 
 class DashboardTabs(QTabWidget):
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if self.objectName() == 'traceTabs':
+            painter = QPainter(self)
+            painter.fillRect(0, 0, self.width(), self.tabBar().height()-1,
+                             self.palette().color(QPalette.ColorRole.Window))
+            painter.end()
+
     def heightForWidth(self, width):
         # Word-wrapped notes on General and Adapters make Qt measure the
         # tallest hidden tab. Only the active page needs extra room to wrap.
@@ -400,6 +410,8 @@ class MainWindow(QMainWindow):
     def __init__(self, settings: Settings, store: Store, current_boot: str, adapters=None):
         super().__init__()
         self.settings = settings
+        self.ui_style = settings.ui_style
+        self.low_speed = False
         self.adapters = adapters if adapters is not None else discover()
         self.waiting_for_adapter = settings.auto_select and not self.adapters
         self.inventory_at = 0.0
@@ -434,7 +446,7 @@ class MainWindow(QMainWindow):
         self.prune_at = 0.0
         self.setWindowTitle(f'{APP}  ·  {VERSION}')
         self.resize(1160, 830)
-        self.setMinimumSize(850, 680)
+        self.setMinimumSize(840, 680)
         self.updates = UpdateDialog(self)
         self._build()
         self.apply_theme()
@@ -469,12 +481,14 @@ class MainWindow(QMainWindow):
         page.setSpacing(0)
         self.banner = BrandHeader('LinkWatch', 'network-hardware.svg')
         page.addWidget(self.banner)
-        outer = QVBoxLayout()
+        self.outer = outer = QVBoxLayout()
         outer.setContentsMargins(20, 8, 20, 8)
         outer.setSpacing(7)
         page.addLayout(outer, 1)
 
-        toolbar = QHBoxLayout()
+        self.header = QFrame()
+        toolbar = QHBoxLayout(self.header)
+        toolbar.setContentsMargins(0, 0, 0, 0)
         toolbar.setSpacing(12)
         self.adapter_caption = label('MONITORED ADAPTER', 'section')
         toolbar.addWidget(self.adapter_caption)
@@ -490,7 +504,14 @@ class MainWindow(QMainWindow):
         self.prefs = QPushButton('Preferences')
         self.prefs.clicked.connect(self.open_preferences)
         toolbar.addWidget(self.prefs)
-        outer.addLayout(toolbar)
+        outer.addWidget(self.header)
+
+        self.legacy_summary = QWidget()
+        self.legacy_summary.setObjectName('legacySummary')
+        summary = QVBoxLayout(self.legacy_summary)
+        summary.setContentsMargins(0, 0, 0, 0)
+        summary.setSpacing(7)
+        outer.addWidget(self.legacy_summary)
 
         metrics = QGridLayout()
         metrics.setSpacing(9)
@@ -517,7 +538,7 @@ class MainWindow(QMainWindow):
             self.metrics[key] = (val, detail)
             metrics.addWidget(panel, 0, i)
             metrics.setColumnStretch(i, 1)
-        outer.addLayout(metrics)
+        summary.addLayout(metrics)
 
         mid = QHBoxLayout()
         mid.setSpacing(10)
@@ -547,7 +568,7 @@ class MainWindow(QMainWindow):
         self.graph.set_mode(self.settings.traffic_view)
         tv.addWidget(self.graph, 1)
         mid.addWidget(traffic, 3)
-        outer.addLayout(mid)
+        summary.addLayout(mid)
 
         status_panel = DashboardCard()
         status_layout = QVBoxLayout(status_panel)
@@ -560,13 +581,13 @@ class MainWindow(QMainWindow):
         self.status_detail = label('Sampled carrier / counters are separate observations, not additional kernel outages.', 'muted')
         self.status_detail.setWordWrap(True)
         status_layout.addWidget(self.status_detail)
-        outer.addWidget(status_panel)
+        summary.addWidget(status_panel)
 
         history = DashboardCard()
         history_box = QVBoxLayout(history)
         history_box.setContentsMargins(12, 10, 12, 10)
         history_box.setSpacing(8)
-        bar = QHBoxLayout()
+        self.event_bar = bar = QHBoxLayout()
         self.event_title = label('EVENT HISTORY', 'section')
         bar.addWidget(self.event_title)
         self.all_events = QPushButton('All monitored')
@@ -586,7 +607,7 @@ class MainWindow(QMainWindow):
         self.search.setPlaceholderText('Search events…')
         self.search.setClearButtonEnabled(True)
         self.search.setMaximumWidth(210)
-        export = QPushButton('Export CSV')
+        self.event_export = export = QPushButton('Export CSV')
         export.clicked.connect(self.export_history)
         for widget in (self.scope, self.severity, self.source, self.search, export):
             bar.addWidget(widget)
@@ -611,7 +632,9 @@ class MainWindow(QMainWindow):
         h.setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
         self.table.setWordWrap(False)
         self.table.itemSelectionChanged.connect(self.show_selected)
-        history_box.addWidget(self.table, 1)
+        self.event_content = QHBoxLayout()
+        self.event_content.addWidget(self.table, 1)
+        history_box.addLayout(self.event_content, 1)
         self.detail = QPlainTextEdit()
         self.detail.setReadOnly(True)
         self.detail.setMaximumHeight(78)
@@ -634,7 +657,8 @@ class MainWindow(QMainWindow):
         self.outages_page = self.build_outages()
         self.tabs.addTab(self.events_page, 'Events')
         self.tabs.addTab(self.outages_page, 'Outages && stability')
-        self.tabs.addTab(self.build_hardware(), 'Hardware diagnostics')
+        self.hardware_page = self.build_hardware()
+        self.tabs.addTab(self.hardware_page, 'Hardware diagnostics')
         self.activity = ActivityPage(self.boot, data_path=self.store.path.with_name('activity.sqlite3'))
         self.activity.configure(self.settings)
         self.activity.usage.preferences.connect(lambda: self.open_preferences(monitoring=True))
@@ -644,13 +668,15 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self.activity, 'Network activity')
         self.overview = AdaptersPage()
         self.overview.manage_requested.connect(lambda: self.open_preferences(adapters=True))
-        self.overview.focus_requested.connect(self.show_adapter)
+        self.overview.focus_requested.connect(self._overview_focus)
         self.overview.history_requested.connect(self.show_vpn_history)
         self.tabs.addTab(self.overview, 'Adapters && VPN')
         self.fit_active_tab()
         self.tabs.currentChanged.connect(self.tab_changed)
         outer.addWidget(self.tabs, 1)
-        footer = QHBoxLayout()
+        self.footer = QFrame()
+        footer = QHBoxLayout(self.footer)
+        footer.setContentsMargins(0, 0, 0, 0)
         footer.setSpacing(4)
         self.brand_credit = BrandCredit()
         footer.addWidget(self.brand_credit)
@@ -659,11 +685,13 @@ class MainWindow(QMainWindow):
         self.updates.ready_changed.connect(self.version_label.set_ready)
         self.updates.download_changed.connect(self.version_label.set_download)
         footer.addWidget(self.version_label)
-        footer.addWidget(label('·  read-only monitoring', 'muted'))
+        self.read_only = label('·  read-only monitoring', 'muted')
+        footer.addWidget(self.read_only)
         footer.addStretch()
         self.session_label = label('', 'muted')
         footer.addWidget(self.session_label)
-        outer.addLayout(footer)
+        outer.addWidget(self.footer)
+        self.trace = TraceDashboard(self)
         dashboard.setWidget(body)
         for widget in (self.scope, self.severity, self.source):
             widget.currentIndexChanged.connect(self.invalidate_history)
@@ -674,13 +702,14 @@ class MainWindow(QMainWindow):
         layout = QVBoxLayout(panel)
         layout.setContentsMargins(10,8,10,8)
         row = QHBoxLayout()
-        row.addWidget(label('KERNEL OUTAGES  ·  RELATED OBSERVATIONS', 'section'))
+        self.outage_title = label('KERNEL OUTAGES  ·  RELATED OBSERVATIONS', 'section')
+        row.addWidget(self.outage_title)
         row.addStretch()
         self.outage_scope = QComboBox()
         self.outage_scope.addItems(['24 hours', '7 days', 'This boot', 'All retained'])
         self.outage_scope.currentIndexChanged.connect(self.invalidate_outages)
         row.addWidget(self.outage_scope)
-        export = QPushButton('Export outages CSV')
+        self.outage_export = export = QPushButton('Export outages CSV')
         export.clicked.connect(self.export_outages)
         row.addWidget(export)
         layout.addLayout(row)
@@ -701,7 +730,9 @@ class MainWindow(QMainWindow):
         for i in range(4): h.setSectionResizeMode(i,QHeaderView.ResizeMode.ResizeToContents)
         h.setSectionResizeMode(4,QHeaderView.ResizeMode.Stretch)
         self.outage_table.itemSelectionChanged.connect(self.show_outage)
-        layout.addWidget(self.outage_table,1)
+        self.outage_content = QHBoxLayout()
+        self.outage_content.addWidget(self.outage_table, 1)
+        layout.addLayout(self.outage_content, 1)
         self.outage_detail = QPlainTextEdit()
         self.outage_detail.setReadOnly(True)
         self.outage_detail.setMaximumHeight(116)
@@ -714,12 +745,13 @@ class MainWindow(QMainWindow):
         layout = QVBoxLayout(panel)
         layout.setContentsMargins(10,8,10,8)
         bar = QHBoxLayout()
-        bar.addWidget(label('DRIVER / FIRMWARE / TRANSCEIVER', 'section'))
+        self.hardware_title = label('DRIVER / FIRMWARE / TRANSCEIVER', 'section')
+        bar.addWidget(self.hardware_title)
         bar.addStretch()
-        refresh = QPushButton('Refresh hardware')
+        self.hardware_refresh = refresh = QPushButton('Refresh hardware')
         refresh.clicked.connect(self.force_hardware)
         bar.addWidget(refresh)
-        export = QPushButton('Export diagnostic report')
+        self.hardware_export = export = QPushButton('Export diagnostic report')
         export.clicked.connect(self.export_diagnostics)
         bar.addWidget(export)
         layout.addLayout(bar)
@@ -818,6 +850,7 @@ class MainWindow(QMainWindow):
 
     def tab_changed(self, *_):
         self.fit_active_tab()
+        self.trace.show_page()
         self.sync_activity()
         self.general.show_link(self.settings.interface)
         if self.tabs.currentWidget() in (self.general, self.overview, self.activity):
@@ -841,10 +874,14 @@ class MainWindow(QMainWindow):
 
     def refresh_outages(self):
         now = time.time()
+        if self.trace.enabled and self.trace.show_tunnel():
+            self.outage_revision = -1
+            return
         if self.outage_revision != self.store.revision or now >= getattr(self,'outage_at',0):
             selected = self.outage_table.selectionModel().selectedRows()
             old = self.outage_rows[selected[0].row()] if selected else None
             rows = self.selected_outages()
+            self.trace.outage_summary.present(rows)
             self.outage_rows = rows[:1000]
             self.outage_revision = self.store.revision
             self.outage_at = now + 60
@@ -892,7 +929,9 @@ class MainWindow(QMainWindow):
     def show_outage(self):
         selected = self.outage_table.selectionModel().selectedRows()
         if not selected:
-            self.outage_detail.clear(); return
+            self.outage_detail.clear()
+            self.trace.outage_details(None)
+            return
         o=self.outage_rows[selected[0].row()]
         observations=self.store.related(self.settings.interface, o)
         lines=[f'Kernel outage: {local_time(o.start)} · {duration(o.seconds)} · boot {o.boot}',
@@ -911,6 +950,7 @@ class MainWindow(QMainWindow):
                 lines.extend(f'  {local_time(r["timestamp"])}  RX {r["rx"]:.1f}  TX {r["tx"]:.1f} Mb/s' for r in samples)
             else: lines.append(f'{title} (60s): no retained throughput samples')
         self.outage_detail.setPlainText('\n'.join(lines))
+        self.trace.outage_details(o)
 
     def export_outages(self):
         import csv
@@ -957,9 +997,10 @@ class MainWindow(QMainWindow):
         self.tray.messageClicked.connect(self.show_window)
         self.tray.show()
 
-    def apply_theme(self, theme=None, accent=None):
+    def apply_theme(self, theme=None, accent=None, ui_style=None):
         # Preview a preference without changing the monitor's saved settings.
         theme = theme or self.settings.theme
+        self.ui_style = ui_style or self.settings.ui_style
         saved = self.settings.developer_highlight if theme == 'The Developer' else self.settings.accent
         self.colors = appearance(theme, accent or saved)
         app = QApplication.instance()
@@ -977,7 +1018,10 @@ class MainWindow(QMainWindow):
         ):
             native.setColor(key, QColor(value))
         app.setPalette(native)
-        app.setStyleSheet(stylesheet(theme, colors))
+        css = stylesheet(theme, colors)
+        if self.ui_style == 'Trace':
+            css += trace_style(colors, theme in ('Retro Terminal', 'The Developer'))
+        app.setStyleSheet(css)
         for card in self.findChildren(DashboardCard):
             card.developer = theme == 'The Developer'
             card.ground = QColor(colors.bg)
@@ -991,12 +1035,30 @@ class MainWindow(QMainWindow):
         self.outage_chart.colors = self.colors
         self.outage_chart.update()
         self.activity.set_appearance(self.colors)
+        self.trace.apply(self.ui_style == 'Trace')
+        self.restore_display()
         # Severity colours are stored in table items. Reapply them at the next
         # visible history refresh, even if there are no new events.
         self.event_revision = -1
         if hasattr(self, 'tray'):
             self._tray_color = None
-            self.update_status()
+            self.refresh()
+
+    def restore_display(self):
+        s = self.settings
+        self.preview_display(s.trace_traffic_view, s.traffic_view, s.table_density, s.reduce_motion)
+
+    def preview_display(self, trace_mode, legacy_mode, density, reduce):
+        if self.graph.mode != legacy_mode:
+            self.graph.set_mode(legacy_mode)
+        if self.trace.traffic.overlay != (trace_mode == 'overlay'):
+            self.trace.traffic.set_mode(trace_mode, self.trace.compact)
+        self.trace.set_density(density == 'Compact')
+        if self.brand_credit.property('reduceMotion') != reduce:
+            for button in (self.brand_credit, self.version_label):
+                button.setProperty('reduceMotion', reduce)
+            self.brand_credit.update_lid()
+            self.version_label.update_motion()
 
     def drain_counters(self):
         for watch in self.watches.values():
@@ -1004,6 +1066,11 @@ class MainWindow(QMainWindow):
 
     def _focus_changed(self, index):
         self.show_adapter(self.focus_choice.itemData(index))
+
+    def _overview_focus(self, name):
+        self.show_adapter(name)
+        if self.trace.enabled:
+            self.tabs.setCurrentWidget(self.general)
 
     def show_adapter(self, name):
         """Focus a running monitor without sampling, restarting or replaying the journal."""
@@ -1037,7 +1104,7 @@ class MainWindow(QMainWindow):
         self.focus_choice.setCurrentIndex(self.focus_choice.findData(s.interface))
         self.focus_choice.blockSignals(False)
         multiple = len(self.watches) > 1
-        self.focus_choice.setVisible(multiple)
+        self.focus_choice.setVisible(multiple or self.trace.enabled)
         self.adapter_caption.setText(f'MONITORING {len(self.watches)}' if multiple else 'MONITORED ADAPTER')
         self._set_adapter_title()
         self.event_title.setVisible(not multiple)
@@ -1054,6 +1121,7 @@ class MainWindow(QMainWindow):
         self.outage_table.clearSelection()
         self.outage_detail.clear()
         self.table.clearSelection()
+        self.trace.reset()
         self.render_hardware()
 
     def _profile(self, watch):
@@ -1135,6 +1203,8 @@ class MainWindow(QMainWindow):
     def on_journal_status(self, status, detail):
         previous = self.journal_state
         self.journal_state, self.journal_detail = status, detail
+        if status != previous:
+            self.outage_revision = -1
         if status == 'checking':
             # Each retry replays the whole boot. Keep outage evidence from
             # disconnected periods, but only notify for this connection.
@@ -1171,7 +1241,7 @@ class MainWindow(QMainWindow):
         device = self.adapters.get(name)
         tunnel = self.tunnels.get(name)
         text = self.friendly_name()
-        if len(self.watches) > 1:
+        if len(self.watches) > 1 or self.trace.enabled:
             text = 'Not present' if not device else self.settings.aliases.get(device.identity) or (
                 tunnel.title if tunnel else device.friendly)
         elif tunnel and device and device.identity not in self.settings.aliases:
@@ -1291,14 +1361,15 @@ class MainWindow(QMainWindow):
 
     def update_review(self):
         pending = needs_review(self.settings, self.adapters)
-        self.prefs.setText('Preferences •' if pending else 'Preferences')
+        self.prefs.setText('' if self.trace.enabled else 'Preferences •' if pending else 'Preferences')
+        self.prefs.setAccessibleName('Preferences · review needed' if pending else 'Preferences')
         self.prefs.setToolTip('Review monitored interface and expected speed' if pending else 'Open LinkWatch preferences')
-        if pending and not self.preferences_open and self.isVisible():
+        if pending and not self.preferences_open and self.isVisible() and self.brand_credit.allows_motion():
             if not self.pulse_timer.isActive():
                 self.pulse_timer.start()
         else:
             self.pulse_timer.stop()
-            self.prefs.setStyleSheet('')
+            self.prefs.setStyleSheet(f'border-color: {self.colors.accent};' if pending else '')
         if pending and not self.review_announced:
             self.review_announced = True
             if self.settings.notifications and self.tray.isVisible():
@@ -1360,7 +1431,7 @@ class MainWindow(QMainWindow):
         split = watch.classifier.sample(self.settings.interval)
         # A reset, transition or suspend also breaks the split timeline.
         point = (sample, split.local, split.internet) if sample is not None else (None, None, None)
-        watch.history.append(point)
+        watch.record_traffic(new.wall, point)
         watch.graph_status = split.status or ('Waiting for a complete traffic interval…' if sample is None else '')
         self.store.sample(new, self.boot, sample)
         watch.previous = watch.current = new
@@ -1424,6 +1495,7 @@ class MainWindow(QMainWindow):
     def refresh_network(self):
         self.network_next = 0.
         self.general.status.setText('Refreshing…')
+        self.general.link_changed.emit()
         self.tick_network()
 
     def show_vpn_history(self):
@@ -1488,7 +1560,7 @@ class MainWindow(QMainWindow):
         self.tunnels = tunnels
         self._update_routes()
         self._set_adapter_title()
-        if (report.general and self.tabs.currentWidget() is self.general
+        if (report.general and self.tabs.currentWidget() is self.general and not self.trace.compact
                 and self.isVisible() and not self.isMinimized()):
             name = self.settings.interface
             link = report.links.get(name)
@@ -1512,8 +1584,9 @@ class MainWindow(QMainWindow):
 
     def tick_network(self):
         now = time.monotonic()
-        general = self.tabs.currentWidget() is self.general and self.isVisible() and not self.isMinimized()
-        overview = self.tabs.currentWidget() is self.overview and self.isVisible() and not self.isMinimized()
+        visible = self.isVisible() and not self.isMinimized() and not self.trace.compact
+        general = self.tabs.currentWidget() is self.general and visible
+        overview = self.tabs.currentWidget() is self.overview and visible
         offset = time.clock_gettime(time.CLOCK_BOOTTIME) - now
         if abs(self.network_offset - offset) > 1:
             self.network_offset = offset
@@ -1608,14 +1681,13 @@ class MainWindow(QMainWindow):
         self.update_neighbor_row()
         expected = self.settings.expected_speed
         low = s.state == 'UP' and s.speed is not None and expected > 0 and s.speed < expected and not (s.wireless and self.settings.auto_speed)
-        link_color = self.colors.good if s.state == 'UP' else self.colors.bad if s.state == 'DOWN' else self.colors.warn
+        self.low_speed = low
+        link_color = self.colors.state_ink(s.state)
         tray_color = self.colors.warn if s.state == 'UP' and (low or self.journal_state != 'live') else link_color
         device = self.adapters.get(s.interface)
         tunnel = self.tunnels.get(s.interface)
         if tunnel:
-            link_color = (self.colors.good if tunnel.state == 'Connected' else
-                          self.colors.bad if tunnel.state in ('Disconnected', 'Interface down')
-                          else self.colors.warn)
+            link_color = self.colors.state_ink(tunnel.state)
             tray_color = link_color
         else:
             self.metric_titles['link'].setText('CURRENT LINK')
@@ -1663,6 +1735,8 @@ class MainWindow(QMainWindow):
             line = f'{s.state} · {speed_text(s.speed)}\nKernel link losses this boot: {count}'
         self.tray.setToolTip(f'{APP}\n{self.friendly_name()}: {line}\n{prefix}'
                              + ('\nPreferences review needed' if needs_review(self.settings, self.adapters) else ''))
+        if self.trace.enabled and self.isVisible() and not self.isMinimized():
+            self.trace.present()
 
     def refresh(self):
         self.update_review()
@@ -1682,7 +1756,7 @@ class MainWindow(QMainWindow):
             self.metrics['downtime'][1].setText(f'Last {duration(stats.last_duration)} · max {duration(stats.longest) if stats.completed else "—"}')
         self.session_label.setText('App session ' + duration(time.monotonic() - self.session_start))
         self.update_status()
-        if self.isVisible():
+        if self.isVisible() and not self.trace.compact:
             if self.tabs.currentWidget() is self.events_page and self.event_revision != self.store.revision:
                 self.refresh_table()
             elif self.tabs.currentWidget() is self.outages_page:
@@ -1713,12 +1787,17 @@ class MainWindow(QMainWindow):
             cols = [local_time(row['timestamp']), row['severity'].upper(),
                     {'kernel': 'Kernel', 'sysfs': 'Sampled', 'monitor': 'Monitor', 'ethtool': 'Hardware', 'lldp': 'LLDP', 'vpn': 'VPN'}.get(row['source'], row['source']),
                     LABELS.get(row['kind'], row['kind']), row['message']]
-            if self.all_events.isChecked():
+            if self.trace.enabled:
+                cols.append(row['adapter'])
+                cols[1] = row['severity'].capitalize()
+            elif self.all_events.isChecked():
                 cols[-1] = f'{row["adapter"]}  ·  {cols[-1]}'
             for j, text in enumerate(cols):
                 item = QTableWidgetItem(text)
                 if j == 1:
                     item.setForeground(QColor({'critical': self.colors.bad, 'warning': self.colors.warn, 'info': self.colors.muted}.get(row['severity'], self.colors.fg)))
+                if self.trace.enabled:
+                    self.trace.format_event(item, row, j)
                 item.setToolTip(f'<span>{escape(text)}</span>')
                 self.table.setItem(i, j, item)
             if row['id'] == old_id:
@@ -1733,7 +1812,8 @@ class MainWindow(QMainWindow):
 
     def show_selected(self):
         selected = self.table.selectionModel().selectedRows()
-        self.detail.setVisible(bool(selected))
+        inline = self.trace.event_details(self.displayed_rows[selected[0].row()] if selected else None)
+        self.detail.setVisible(bool(selected) and not inline)
         if selected:
             row = self.displayed_rows[selected[0].row()]
             self.detail.setPlainText(f'{local_time(row["timestamp"])} · {row["adapter"]} · {row["source"]} · boot {row["boot"]}\n{row["message"]}')
@@ -1754,7 +1834,7 @@ class MainWindow(QMainWindow):
         if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(state_dir()))):
             QMessageBox.information(self, APP, f'Data directory: {state_dir()}')
 
-    def open_preferences(self, *, monitoring=False, adapters=False):
+    def open_preferences(self, *, monitoring=False, adapters=False, about=False):
         if self.preferences_open or self.updates.active_dialog.isVisible():
             return
         self.preferences_open = True
@@ -1768,7 +1848,11 @@ class MainWindow(QMainWindow):
                 dialog.sections.setCurrentRow(dialog.monitoring_index)
             elif adapters:
                 dialog.sections.setCurrentRow(dialog.adapter_index)
-            dialog.theme_preview.connect(self.apply_theme)
+            elif about:
+                dialog.sections.setCurrentRow(dialog.sections.count()-1)
+            dialog.theme_preview.connect(lambda theme, accent: self.apply_theme(
+                theme, accent, dialog.ui_style.currentText()))
+            dialog.display_preview.connect(self.preview_display)
             try:
                 if dialog.exec() != QDialog.DialogCode.Accepted:
                     return
@@ -1781,9 +1865,10 @@ class MainWindow(QMainWindow):
         finally:
             self.preferences_open = False
             # Cancel, window close and failed writes all roll back the preview.
-            if self.colors != appearance(self.settings.theme, self.settings.theme_accent):
+            if (self.ui_style != self.settings.ui_style or
+                    self.colors != appearance(self.settings.theme, self.settings.theme_accent)):
                 self.apply_theme()
-                self.refresh()
+            self.restore_display()
             self.update_review()
 
     def _save_editor_settings(self, new, login_change, clear_usage=False):
@@ -1817,8 +1902,7 @@ class MainWindow(QMainWindow):
                         self.tunnels.pop(name, None)
                         self.timeline.keep(set(new.interfaces) - {name})
                 self._update_routes()
-            if new.traffic_view != old.traffic_view:
-                self.graph.set_mode(new.traffic_view)
+            self.restore_display()
             self._set_adapter_title()
             monitor_fields = ('interface', 'adapter_id', 'monitored', 'interval', 'expected_speed', 'auto_speed',
                               'log_drops', 'exclude_firewall', 'journal_exclusions', 'hardware_interval')
@@ -1826,7 +1910,10 @@ class MainWindow(QMainWindow):
                 self.journal.stop()
                 self._journal_warned = False
                 self.start_monitor(preserve=old.interval == new.interval)
-            self.refresh()
+            if self.ui_style != new.ui_style or self.colors != appearance(new.theme, new.theme_accent):
+                self.apply_theme()
+            else:
+                self.refresh()
 
     def tray_clicked(self, reason):
         if reason in (QSystemTrayIcon.ActivationReason.Trigger, QSystemTrayIcon.ActivationReason.DoubleClick):
@@ -1851,6 +1938,8 @@ class MainWindow(QMainWindow):
     def show_window(self):
         # Preferences and repeat launches also use this path. Unminimize
         # without clearing the user's maximized or full-screen state.
+        if self.trace.compact:
+            self.trace.set_compact(False)
         if self.isMinimized():
             self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)
         if not self.isVisible():
@@ -1862,11 +1951,14 @@ class MainWindow(QMainWindow):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        self.banner.fit_window_height(event.size().height())
+        if hasattr(self, 'banner'):
+            self.banner.fit_window_height(event.size().height())
+        if hasattr(self, 'trace'):
+            self.trace.fit()
 
     def sync_activity(self):
         if hasattr(self, 'activity'):
-            visible = self.isVisible() and not self.isMinimized()
+            visible = self.isVisible() and not self.isMinimized() and not self.trace.compact
             self.activity.set_active(self.tabs.currentWidget() is self.activity and visible)
             if hasattr(self, 'general') and self.tabs.currentWidget() is self.general:
                 if visible:

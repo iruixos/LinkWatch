@@ -24,6 +24,7 @@ class DeviceWatch:
     current: Snapshot = field(init=False)
     previous: Snapshot | None = None
     history: deque = field(default_factory=lambda: deque(maxlen=90))
+    sample_times: deque = field(default_factory=lambda: deque(maxlen=90))
     graph_status: str = ''
     wifi_future: Future | None = None
     wifi_generation: int = 0
@@ -47,6 +48,10 @@ class DeviceWatch:
     def __post_init__(self):
         self.current = Snapshot(self.name)
         self.hardware = Hardware(self.name)
+
+    def record_traffic(self, timestamp, sample):
+        self.history.append(sample)
+        self.sample_times.append(timestamp)
 
     def reset_hardware(self):
         self.hw_generation += 1

@@ -3,6 +3,8 @@ from dataclasses import dataclass, replace
 from functools import lru_cache
 import re
 
+UI_STYLES = ('Trace', 'Legacy')
+
 # These are the original LinkWatch accents from the iruixos Plasma colour schemes.
 ACCENTS = {'Pink': ('#ff99cb', '#f527a5'), 'Coral': ('#ff9bad', '#fb4a79'),
            'Tangerine': ('#ffb382', '#ff923e')}
@@ -75,14 +77,31 @@ class Palette:
     traffic_total: str = ''
     ink: str = ''
     meta: str = ''
+    rx: str = ''
+
+    def state_ink(self, state: str) -> str:
+        """Status colours are independent of traffic direction and the accent."""
+        if state in ('UP', 'Up', 'Interface up', 'Enabled', 'Connected', 'Available', 'Live', 'Installed',
+                     'Established', 'Listening', 'Bound'):
+            return self.good
+        if state in ('DOWN', 'Down', 'MISSING', 'Disconnected', 'Interface down'):
+            return self.bad
+        if state in ('—', 'Unmonitored', 'Not monitored', 'Off', 'Last observed'):
+            return self.muted
+        return self.warn
 
 
 _PALETTES = {
     'Dark': Palette(
         bg='#141116', panel='#211c23', card='#322a33', border='#473b49',
-        fg='#f9f6fa', muted='#b2a8b6', good='#94dbac', warn='#ffae79', bad='#ff898d',
-        accent=ACCENTS['Pink'][0], selected=ACCENTS['Pink'][1], tx='#94dbac',
+        fg='#f9f6fa', muted='#b2a8b6', good='#94dbac', warn='#ffd66e', bad='#ff7b83',
+        accent=ACCENTS['Pink'][0], selected=ACCENTS['Pink'][1], rx='#ff62bc', tx='#ff923e',
         brand=('#f527a5', '#fb4a79', '#ff923e'), cube_inside='#843451'),
+    'Graphite': Palette(
+        bg='#131517', panel='#1b1e21', card='#272b2f', border='#373c41',
+        fg='#f0f1ee', muted='#b2b9c0', good='#a7d88d', warn='#ffd075', bad='#ff7d76',
+        accent='#ff995d', selected='#ff995d', rx='#83d5ee', tx='#ffa36e',
+        brand=('#ffb678', '#ff995d', '#ff7042'), cube_inside='#973f20'),
     'Retro Terminal': Palette(
         bg='#011a0f', panel='#06271a', card='#103a28', border='#57856a',
         fg='#befbd3', muted='#80b896', good='#8af9b5', warn='#ffdc93', bad='#ff9b88',
@@ -133,7 +152,10 @@ def appearance(theme: str, accent: str) -> Palette:
         ink, highlight = ACCENTS[accent]
         brand = {'Coral': ('#fb4a79', '#ff736c', '#ffac94'),
                  'Tangerine': ('#ff923e', '#ffb450', '#ffdf86')}.get(accent, palette.brand)
-        return replace(palette, accent=ink, selected=highlight, brand=brand)
+        # Keep the two directions distinct when the user chooses orange.
+        rx, tx = {'Tangerine': (palette.tx, palette.rx),
+                  'Coral': (ink, palette.tx)}.get(accent, (palette.rx, palette.tx))
+        return replace(palette, accent=ink, selected=highlight, brand=brand, rx=rx, tx=tx)
     if theme == 'The Developer':
         return _developer(accent if valid_highlight(accent) else DEFAULT_HIGHLIGHT)
     return palette
@@ -152,6 +174,7 @@ def stylesheet(theme: str, p: Palette) -> str:
     QWidget {{ background: {p.panel}; color: {p.fg}; font-size: 13px;
         selection-background-color: {p.selected}; selection-color: {p.bg}; }}
     QMainWindow, QWidget#body {{ background: {p.bg}; }}
+    QWidget#legacySummary, QFrame#legacyHeader, QFrame#legacyFooter {{ background: transparent; }}
     QLabel {{ background: transparent; }}
     QLabel[role="muted"] {{ color: {p.muted}; font-size: 12px; }}
     QAbstractButton#versionLink {{ font-size: 12px; background: transparent; }}
@@ -345,6 +368,7 @@ def preferences_style(theme: str, p: Palette, selection: str) -> str:
     QDialog#settingsDialog QLabel#settingsRailTitle {{ font-size: 20px; font-weight: 700; }}
     QDialog#settingsDialog QLabel#settingsHeading {{ font-size: 17px; font-weight: 700; }}
     QDialog#settingsDialog QLabel#settingsCaption {{ font-weight: 700; }}
+    QDialog#settingsDialog QLabel#settingsGood {{ font-weight: 700; color: {p.good}; }}
     QDialog#settingsDialog QLabel#reviewNote {{ background: {selection}; color: {p.fg};
         border: 1px solid {p.accent}; border-radius: 9px; padding: 8px 12px; font-size: 13px; }}
     QDialog#settingsDialog QLabel#settingsStatus {{ color: {p.warn}; font-weight: 700; font-size: 13px; }}
@@ -353,7 +377,8 @@ def preferences_style(theme: str, p: Palette, selection: str) -> str:
     QDialog#settingsDialog QCheckBox:hover {{ color: {p.accent}; }}
     QCheckBox::indicator {{ width: 16px; height: 16px; }}
     QCheckBox::indicator:unchecked {{ border: 1px solid {text}; background: {p.panel}; border-radius: 4px; }}
-    QCheckBox::indicator:checked {{ border: 1px solid {p.accent}; background: {selection}; border-radius: 4px; }}
+    QCheckBox::indicator:checked {{ border: 1px solid {p.good if theme == 'Dark' else p.accent};
+        background: {p.card if theme == 'Dark' else selection}; border-radius: 4px; }}
     QDialog#settingsDialog QPushButton, QDialog#settingsDialog QComboBox,
     QDialog#settingsDialog QSpinBox, QDialog#settingsDialog QLineEdit,
     QDialog#settingsDialog QPlainTextEdit {{ background: {p.card}; border: 1px solid {control};

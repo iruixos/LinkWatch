@@ -14,11 +14,13 @@ PROGRAM_FILES = ('__init__.py', '__main__.py', 'core.py', 'startup.py', 'updates
                  'activity.py', 'socketdiag.py', 'activitycontroller.py', 'activityview.py',
                  'monitor.py', 'adapterview.py', 'networkinfo.py', 'tunnels.py', 'routes.py', 'usage.py', 'activitystore.py', 'usageview.py',
                  'brandheader.py', 'header_art.py', 'appearance.py', 'preferences.py', 'preference_widgets.py',
+                 'trace.py', 'tracegraph.py', 'tracewidgets.py', 'tracepages.py',
                  'traffic.py', 'trafficgraph.py', 'discovery.py', 'hardware.py', 'neighbors.py', 'icon.svg',
                  'brand-cube.svg', 'brand-wordmark.svg', 'network-hardware.svg', 'skyline.png')
 SUPPORT_FILES = ('README.md', 'CHANGELOG.md', 'RELEASE_NOTES.md', 'TESTING.md', 'LICENSE',
                  'docs/axi-design.txt', 'docs/dashboard.png', 'docs/readme-header.png', 'docs/preferences.png',
                  'docs/monitoring.md', 'docs/general.png', 'docs/preferences-adapters.png',
+                 'docs/legacy.png', 'docs/monitor.png', 'docs/socket-inspector.png',
                  'docs/adapters.png', 'docs/connections.png', 'docs/applications.png', 'docs/usage.png',
                  'docs/skyline-dashboard.png', 'docs/developer-dashboard.png', 'docs/highlights.png',
                  'docs/theme-headers.png', 'docs/update-ready.png',

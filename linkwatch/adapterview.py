@@ -5,10 +5,14 @@ from html import escape
 import time
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QColor
+from PySide6.QtGui import QColor, QIcon
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QFrame, QGridLayout,
     QHBoxLayout, QHeaderView, QLabel, QPushButton, QScrollArea, QSizePolicy,
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+
+from .tracepages import HistoryDelegate
+from .tracewidgets import icon
+from .trafficgraph import format_rate
 
 
 def _text(value='', role=''):
@@ -17,16 +21,6 @@ def _text(value='', role=''):
     if role:
         item.setProperty('role', role)
     return item
-
-
-def _rate(mbps):
-    if mbps is None:
-        return '—'
-    if 0 < mbps < .001:
-        return f'{mbps * 1_000_000:,.0f} b/s'
-    if 0 < mbps < 1:
-        return f'{mbps * 1000:,.1f} kb/s'
-    return f'{mbps:,.1f} Mb/s'
 
 
 def _join(values):
@@ -49,11 +43,18 @@ def general_values(link, resolvers):
 
 class GeneralPage(QFrame):
     refresh_requested = Signal()
+    link_changed = Signal()
 
     def __init__(self):
         super().__init__()
-        self.setObjectName('activityPane')
-        layout = QVBoxLayout(self)
+        self.setObjectName('generalHost')
+        container = QVBoxLayout(self)
+        container.setSpacing(0)
+        container.setContentsMargins(0, 0, 0, 0)
+        self.legacy = QFrame()
+        self.legacy.setObjectName('activityPane')
+        container.addWidget(self.legacy)
+        layout = QVBoxLayout(self.legacy)
         layout.setContentsMargins(11, 7, 11, 8)
         layout.setSpacing(6)
         header = QHBoxLayout()
@@ -126,11 +127,15 @@ class GeneralPage(QFrame):
             if field.text() != value:
                 field.setText(value)
                 field.setToolTip(escape(value))
+        self.link_changed.emit()
 
     def copy_details(self):
+        if not self.copy.isEnabled():
+            return
         lines = [self.heading.text()] + [f'{k} · {v.text()}' for k, v in self.fields.items()]
         QApplication.clipboard().setText('\n'.join(lines))
         self.status.setText('Copied network details')
+        self.link_changed.emit()
 
 
 class AdaptersPage(QFrame):
@@ -144,6 +149,7 @@ class AdaptersPage(QFrame):
         self.rows = {}
         self.focused = ''
         self.saved = None
+        self.trace = False
         layout = QVBoxLayout(self)
         layout.setContentsMargins(11, 7, 11, 7)
         layout.setSpacing(6)
@@ -200,6 +206,32 @@ class AdaptersPage(QFrame):
         self.focus.setEnabled(False)
         footer.addWidget(self.focus)
         layout.addLayout(footer)
+
+    def set_trace(self, enabled):
+        if self.trace == enabled:
+            return
+        self.trace = enabled
+        if enabled:
+            self.table.setColumnCount(7)
+            self.table.setHorizontalHeaderItem(6, QTableWidgetItem('Receive history'))
+            self.table.horizontalHeader().moveSection(6, 3)
+            self.table.setColumnWidth(6, 140)
+            if not self.table.itemDelegateForColumn(6):
+                self.table.setItemDelegateForColumn(6, HistoryDelegate(self))
+        else:
+            self.table.setColumnCount(6)
+        self.table.verticalHeader().setDefaultSectionSize(47 if enabled else 30)
+        self.focus.setText('Show on General' if enabled else 'Show on dashboard')
+        self._fit()
+        self._refilter()
+
+    def _fit(self):
+        if self.trace:
+            self.table.setColumnHidden(6, self.width() < 990)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._fit()
 
     def _selected(self):
         item = self.table.item(self.table.currentRow(), 0)
@@ -267,8 +299,8 @@ class AdaptersPage(QFrame):
             label = name if not alias else f'{name} · {alias}'
             self.rows[name] = bool(watch), reason
             pair = watch.history[-1][0] if watch and watch.history and watch.current.state == 'UP' else None
-            values = (label, kind, state, _rate(pair[0] if pair else None),
-                      _rate(pair[1] if pair else None), handshake)
+            values = (label, kind, state, format_rate(pair[0] if pair else None),
+                      format_rate(pair[1] if pair else None), handshake)
             for col, value in enumerate(values):
                 item = table.item(row, col)
                 if item is None:
@@ -281,16 +313,20 @@ class AdaptersPage(QFrame):
                 item.setToolTip(escape(value + ' · ' + reason))
                 if col == 0:
                     item.setData(Qt.ItemDataRole.UserRole, name)
+                    if self.trace:
+                        glyph = (('vpn' if tunnel.vpn else 'tunnel') if tunnel else
+                                 'wifi' if device and device.wireless else 'ethernet')
+                        item.setIcon(icon(glyph, colors.accent if name == self.focused else colors.muted))
+                    elif not item.icon().isNull():
+                        item.setIcon(QIcon())
                     font = item.font()
                     font.setBold(name == self.focused)
                     item.setFont(font)
                 ink = colors.muted if not watch else colors.fg
                 if watch and col == 2:
-                    ink = (colors.good if state in ('UP', 'Connected') else
-                           colors.bad if state in ('MISSING', 'DOWN', 'Disconnected', 'Interface down')
-                           else colors.warn)
+                    ink = colors.state_ink(state)
                 if watch and col in (3, 4) and pair:
-                    ink = colors.accent if col == 3 else colors.tx
+                    ink = (colors.rx or colors.accent) if col == 3 else colors.tx
                 item.setForeground(QColor(ink))
         if names:
             chosen = old if old in names else self.focused if self.focused in names else names[0]

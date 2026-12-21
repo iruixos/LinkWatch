@@ -26,6 +26,8 @@ class FooterButton(QAbstractButton):
         self.update()
 
     def allows_motion(self):
+        if self.property('reduceMotion'):
+            return False
         hints = QApplication.styleHints()
         if (hasattr(hints, 'accessibility') and
                 hints.accessibility().motionPreference() == Qt.MotionPreference.ReducedMotion):
