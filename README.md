@@ -21,16 +21,18 @@
 
 LinkWatch is a Linux desktop monitor for investigating intermittent network links. It shows carrier state, negotiated speed, the connected switch and port when advertised, and a history of link losses and recoveries. Use it to answer questions such as *When did Ethernet go down?*, *How long did recovery take?* and *Which switch port did the adapter see afterward?*
 
-**1.1.0 Beta 12** adds [per-application usage charts and custom date ranges](#usage) and fixes the empty space above the Applications and Usage tables. New profiles open in [Trace](#using-trace) with **iruixos Dark**. Existing profiles keep their colours and layout. To return to the earlier dashboard, select **Preferences → Appearance → UI Style → Legacy**. [Release notes](RELEASE_NOTES.md) · [Monitoring guide](docs/monitoring.md)
+**Beta 13 — The Big One** adds [Wi-Fi networks](#wi-fi-networks) and an optional [Firewall](#firewall) tab with reviewed changes, recovery snapshots and local threat alerts. Monitoring remains read-only. The new controls can change your network configuration when you explicitly use them.
+
+New profiles open in [Trace](#using-trace) with **iruixos Dark**. Existing profiles keep their colours and layout. To return to the earlier dashboard, select **Preferences → Appearance → UI Style → Legacy**. [Release notes](RELEASE_NOTES.md) · [Monitoring guide](docs/monitoring.md)
 
 ## Run the AppImage
 
-For most Linux desktops, download **LinkWatch-1.1.0-beta.12-x86_64.AppImage** and its matching `.sha256` from [Beta 12](https://github.com/iruixos/LinkWatch/releases/tag/beta-1.1.0-12). This edition includes Python, Qt 6.8.3 and the tools for signed updates. Save it in a folder you own, separately from stable, and run it as your desktop user.
+For most Linux desktops, download **LinkWatch-1.1.0-beta.13-x86_64.AppImage** and its matching `.sha256` from [Beta 13](https://github.com/iruixos/LinkWatch/releases/tag/beta-1.1.0-13). This edition includes Python, Qt 6.8.3 and the tools for signed updates. Save it in a folder you own, separately from stable, and run it as your desktop user.
 
 ```sh
-sha256sum -c LinkWatch-1.1.0-beta.12-x86_64.AppImage.sha256
-chmod +x LinkWatch-1.1.0-beta.12-x86_64.AppImage
-./LinkWatch-1.1.0-beta.12-x86_64.AppImage
+sha256sum -c LinkWatch-1.1.0-beta.13-x86_64.AppImage.sha256
+chmod +x LinkWatch-1.1.0-beta.13-x86_64.AppImage
+./LinkWatch-1.1.0-beta.13-x86_64.AppImage
 ```
 
 Run one beta edition at a time. Separate beta downloads share a beta profile. For a login shortcut, open **Preferences → Startup**. If you integrate a copy with Gear Lever, replace an existing entry only when you intend to update that installation.
@@ -80,7 +82,7 @@ For an AppImage upgraded in place, click the **version number** at the bottom of
 
 **The portable x86_64 edition starts with Beta 7.** Stable 1.0.10 has no matching portable build. To leave the beta, quit and open a separate compatible stable copy if you have one. In-app switches between editions are unavailable.
 
-For the system Qt and v3 editions, returning from **1.1.0-beta.12** to **1.0.10** preserves the regular profile, login path and event history. Older versions show their original dashboard and use Dark for unsupported themes such as Graphite. Saving there can discard the layout, newer theme, highlight, monitored group and VPN choices. The older release has its original Updates window. Enable **Include pre-releases** there if you want to try the beta again. Automatic checks may offer a newer stable build, and always ask before restarting. To stay on a particular older build without further offers, disable automatic checks.
+For the system Qt and v3 editions, returning from **1.1.0-beta.13** to **1.0.10** preserves the regular profile, login path and event history. Older versions show their original dashboard and use Dark for unsupported themes such as Graphite. Saving there can discard the layout, newer theme, highlight, monitored group and VPN choices. The older release has its original Updates window. Enable **Include pre-releases** there if you want to try the beta again. Automatic checks may offer a newer stable build, and always ask before restarting. To stay on a particular older build without further offers, disable automatic checks.
 
 For a **separate beta**, quit it and open your usual stable copy. Switching that separate AppImage to stable replaces only its executable and opens the regular profile. Close any running stable copy first. The beta profile stays separate.
 
@@ -129,14 +131,14 @@ The supplied installer needs Bash, `/usr/bin/python3` 3.10+ and PySide6 6.4+ wit
 sudo pacman -S --needed python pyside6 qt6-svg unzip
 ```
 
-Download **Source code (zip)** from the [Beta 12 release](https://github.com/iruixos/LinkWatch/releases/tag/beta-1.1.0-12), extract the archive and run `./install.sh` inside the extracted folder as your regular desktop user. The repository root contains the full source.
+Download **Source code (zip)** from the [Beta 13 release](https://github.com/iruixos/LinkWatch/releases/tag/beta-1.1.0-13), extract the archive and run `./install.sh` inside the extracted folder as your regular desktop user. The repository root contains the full source.
 
 If you have the separate maintainer archive and its matching `SHA256SUMS`, you can use these commands. The checksum applies only to that archive. GitHub generates its own source archives with different filenames and bytes.
 
 ```sh
 sha256sum -c SHA256SUMS
-unzip iruixos-linkwatch-1.1.0-beta.12.zip
-cd iruixos-linkwatch-1.1.0-beta.12
+unzip iruixos-linkwatch-1.1.0-beta.13.zip
+cd iruixos-linkwatch-1.1.0-beta.13
 ./install.sh
 ```
 
@@ -158,6 +160,9 @@ To try LinkWatch directly from the extracted source, run `/usr/bin/python3 -m li
 | Switch and port discovery | NetworkManager, `nmcli`, receive-side LLDP on the selected wired connection, and a peer that advertises LLDP |
 | Hardware diagnostics | `ethtool` and driver support for the requested counters or module information |
 | Wi-Fi link rate | `iw` and a driver that reports the TX bitrate |
+| Wi-Fi networks | NetworkManager, `busctl` with JSON support, a desktop Wi-Fi agent for credentials and `nmcli` for profile edits |
+| Firewall | Active UFW, firewalld or nftables and the matching native tool. Protected operations need polkit, `pkexec` and a desktop authentication agent |
+| Local list matching | Selected public lists over HTTPS, socket observations, optional local `resolvectl` cache access and readable block logs |
 | Local and Internet traffic breakdown | Optional native counter helper, described below |
 
 On Arch-based systems, `ethtool` and `iw` can be installed with `sudo pacman -S --needed ethtool iw`. The `networkmanager` package provides `nmcli`. LinkWatch also works with basic Linux interface telemetry when NetworkManager is unavailable.
@@ -191,7 +196,7 @@ With one adapter and automatic selection enabled, LinkWatch samples existing tra
 | Check link health | Select the negotiated speed for hardware diagnostics. The other readings open stability history. Sampled uptime covers known intervals over the past 24 hours. Kernel loss and downtime totals cover this boot. Tunnel readings use session observations. |
 | Follow traffic on another tab | Click the rates in the header to pin or hide the chart above that tab. |
 | Keep a small window open | Press **Ctrl+M** or use the compact monitor button. The [compact monitor](docs/monitor.png) shows live totals and lets you change adapters. Press **Esc** or **Ctrl+M** to restore the dashboard. |
-| Work with the keyboard | Use **Alt+1** through **Alt+6** for sections, **Ctrl+F** to search, **Ctrl+,** for Preferences and **F1** for shortcuts. **Ctrl+C** copies a selected event or socket endpoint. |
+| Work with the keyboard | Use **Alt+1** through **Alt+6** for dashboard sections, **Alt+7** for Firewall when enabled, **Ctrl+F** to search, **Ctrl+,** for Preferences and **F1** for shortcuts. **Ctrl+C** copies a selected event or socket endpoint. |
 
 The graph freeze applies only to the chart. **Pause** in Network activity stops socket collection. The default **Live views only** mode stops socket sampling when you enter compact mode.
 
@@ -259,6 +264,24 @@ Open **Monitoring…** from Usage or **Preferences → Monitoring** to change th
 - Saved totals use a private `activity.sqlite3` in the current profile. LinkWatch keeps up to 90 local calendar days, pruning on open and during use. Records include hourly and daily totals, coverage, dates, aggregation zone and keyed identifiers. Daily application records also contain short executable names. No socket history, numeric addresses, process IDs, command lines, raw paths or reverse names are stored in the usage database. Existing diagnostics and CSV exports omit usage records.
 - **Clear usage…** applies to all adapters and applications in this profile. Confirm, then choose **Save preferences**. You can undo the request before Save. Clearing leaves events, outages and update settings alone. If the database is busy or unavailable, check the warning in Usage. Adapter monitoring continues.
 
+## Wi-Fi networks
+
+Open **Adapters & VPN → Wi-Fi…** or **Wi-Fi networks…** from the Trace menu. Select an interface and choose **Scan now**. Use **Same SSID** to compare signal, BSSID, channel, band and security across access points advertising the same name. Scans are on demand. The window keeps a short signal history until you close it.
+
+![Compare access points sharing a network name](docs/wifi-compare.png)
+
+Choose **Connect…** to review the access point and profile. New connections are temporary unless you ask to save a profile. **Edit configuration…** changes the profile name, automatic connection, priority, metering or BSSID restriction. **Disconnect…** ends an active session. **Forget…** permanently removes a saved profile after confirmation. NetworkManager handles credentials. [Wi-Fi controls and limitations](docs/wifi.md)
+
+## Firewall
+
+**Preferences → Firewall** shows the status of the selected manager. The module starts off and never enables or disables the system firewall. To use it, select **Show Firewall in LinkWatch**, read and acknowledge the risks, then save. Start with read access. **Admin…** allows supported changes on an active firewall for up to five minutes. Keep a separate way to recover local access.
+
+![Firewall showing rules on an example system](docs/firewall.png)
+
+Right-click a connection, listening port or application socket to draft a rule. Check **Review** before applying any change. Higher-risk operations such as blocking a gateway or matching an entire address family require typing **APPLY**. **Verify change…** checks the resulting state. **Snapshots…** lets you inspect or restore a previously captured view. The default limit is seven days, 32 snapshots or 32 MiB, whichever is reached first.
+
+Threat alerts are optional. Selected IPsum, ShadowWhisperer and HaGeZi lists update daily. LinkWatch checks observed peers against these lists locally. A match alone never changes firewall rules. [Setup, permissions, alerts and snapshot recovery](docs/firewall.md)
+
 ## Preferences
 
 Open **Preferences** from the dashboard or tray. Choose a section in the sidebar. Each section scrolls independently so you can always reach **Save preferences** and **Cancel**.
@@ -270,6 +293,7 @@ Open **Preferences** from the dashboard or tray. Choose a section in the sidebar
 - **Monitoring** controls adapter and hardware polling, live socket sampling and optional usage storage. Kernel events continue between samples.
 - **Events** controls desktop notifications, VPN alerts, packet drop logging and kernel message filters.
 - **Startup** controls the login launcher and whether the dashboard opens or starts in the tray.
+- **Firewall** shows system status and controls the optional tab, manager choice, snapshot retention and threat lists.
 - **About** shows the app version, traffic helper availability and project links.
 
 **Save preferences** applies changes across all sections. **Cancel**, **Esc** and closing the window discard the draft and restore the previous layout, colours and graph settings. **Restore defaults** resets general choices in the draft and keeps the selected adapter, friendly names, speed profiles, login registration and [update settings](#appimage-updates).
@@ -368,7 +392,7 @@ The portable AppImage includes a prebuilt counter. Its installer checks the extr
 **AppImage install.** An existing helper works across upgrades. For a first installation, extract the helper files and their license to a new directory. Use the path to your AppImage, including its Gear Lever filename if you integrated it.
 
 ```sh
-./LinkWatch-1.1.0-beta.12-x86_64.AppImage --appimage-extract-and-run --extract-traffic-helper ./LinkWatch-helper && sudo ./LinkWatch-helper/install-traffic-helper.sh
+./LinkWatch-1.1.0-beta.13-x86_64.AppImage --appimage-extract-and-run --extract-traffic-helper ./LinkWatch-helper && sudo ./LinkWatch-helper/install-traffic-helper.sh
 ```
 
 LinkWatch retries automatically and starts drawing the split graphs after a complete sampling interval. Earlier gaps stay blank.
@@ -387,10 +411,12 @@ The following paths apply to a separately installed beta. The beta installer lea
 | Preferences | `~/.config/iruixos-linkwatch-beta/settings.json` |
 | Event database | `~/.local/state/iruixos-linkwatch-beta/events.sqlite3` |
 | Optional saved usage | `~/.local/state/iruixos-linkwatch-beta/activity.sqlite3` |
+| Optional firewall snapshots | `~/.local/state/iruixos-linkwatch-beta/firewall-snapshots/` |
+| Downloaded public lists | `~/.cache/iruixos-linkwatch-beta/lists/` |
 | Application log | `~/.local/state/iruixos-linkwatch-beta/app.log` |
 | Menu and optional autostart entries | `~/.local/share/applications/org.iruixos.linkwatch.beta.desktop`, `~/.config/autostart/org.iruixos.linkwatch.beta.desktop` |
 
-The installer honors `XDG_DATA_HOME`, `XDG_CONFIG_HOME` and `XDG_STATE_HOME`. Use **Open data folder** to locate the current state directory. To back up, quit LinkWatch and copy the entire state and settings directories. Event history persists locally. Sampled carrier and throughput observations are retained for 14 days.
+The installer honors `XDG_DATA_HOME`, `XDG_CONFIG_HOME` and `XDG_STATE_HOME`. Local lists use `XDG_CACHE_HOME`. Snapshots can contain private addresses and firewall details. Back them up securely. Wi-Fi scan results and threat matches stay in memory. NetworkManager manages its own saved profiles. Use **Open data folder** to locate the current state directory. To back up, quit LinkWatch and copy the entire state and settings directories. Event history persists locally. Sampled carrier and throughput observations are retained for 14 days.
 
 To uninstall the source beta, quit LinkWatch Beta, then run `./uninstall.sh` as your desktop user from the release or installed application directory. The uninstaller preserves settings and recorded events. Keep the shared helper if your regular installation still uses it. To remove it system-wide, run the following from the release directory.
 
@@ -407,7 +433,7 @@ QT_QPA_PLATFORM=offscreen /usr/bin/python3 -m unittest discover -s tests -v
 /usr/bin/python3 build_release.py
 ```
 
-The build writes `dist/iruixos-linkwatch-1.1.0-beta.12.zip` and `dist/SHA256SUMS`. The repository root contains the official source. Archived development builds and generated release artifacts are excluded from the release payload. [Verification guide](TESTING.md) · [Release notes](RELEASE_NOTES.md) · [Sign and publish an AppImage update](UPDATES.md)
+The build writes `dist/iruixos-linkwatch-1.1.0-beta.13.zip` and `dist/SHA256SUMS`. The repository root contains the official source. Archived development builds and generated release artifacts are excluded from the release payload. [Verification guide](TESTING.md) · [Release notes](RELEASE_NOTES.md) · [Sign and publish an AppImage update](UPDATES.md)
 
 Build AppImages using Python 3.11+ and OpenSSL 3+. Each image includes the public verification key. Run `--update-info` on the finished AppImage to inspect its edition, version, revision and key fingerprint.
 

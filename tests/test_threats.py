@@ -1,0 +1,316 @@
+"""No network, journal or resolver access. All observations use documentation ranges."""
+from dataclasses import replace
+from ipaddress import ip_address
+import json
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Event
+import time
+import unittest
+from unittest.mock import Mock, patch
+
+from linkwatch import threats
+from linkwatch.core import Settings
+from linkwatch.firewall import Draft, FirewallError
+from test_activity import example, sample
+from test_firewall import native, payload, ufw, zones
+
+os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+try:
+    from PySide6.QtWidgets import QApplication
+    from PySide6.QtTest import QTest
+    from linkwatch import threatwatch
+except ModuleNotFoundError as exc:
+    if exc.name != 'PySide6':
+        raise
+    QApplication=None
+
+
+def ips():
+    return '\n'.join(f'203.0.113.{i}' for i in range(1, 125)).encode()
+
+
+def domains():
+    return ('# title\n0.0.0.0 bad.example\n*.wild.example\n' +
+            '\n'.join(f'Host{i}.Example.' for i in range(1,125))).encode()
+
+
+def blocked(incoming=True):
+    packet=('IN=eth0 OUT= SRC=203.0.113.4 DST=192.0.2.1 PROTO=TCP SPT=55321 DPT=22' if incoming else
+            'IN= OUT=eth0 SRC=192.0.2.1 DST=203.0.113.4 PROTO=UDP SPT=55321 DPT=53')
+    return {'_BOOT_ID':'boot','_TRANSPORT':'kernel','MESSAGE':'[UFW BLOCK] '+packet,
+            '__MONOTONIC_TIMESTAMP':int(time.monotonic()*1e6)}
+
+
+class Lists(unittest.TestCase):
+    def test_syntax_case_wildcards_hosts_and_domain_boundaries(self):
+        for key in threats.FEEDS:
+            if key.endswith('ips'):
+                self.assertIn(ip_address('203.0.113.4'),threats.parse(key,ips()))
+                continue
+            values=threats.parse(key,domains())
+            for name in ('bad.example','WWw.BAD.example.','a.wild.example','host12.example'):
+                self.assertTrue(threats.listed(name,values))
+            for name in ('badexample','notbad.example','bad.example.com','bad.example/path','127.0.0.1'):
+                self.assertFalse(threats.listed(name,values))
+        self.assertEqual(threats.domain('Bücher.example'),'xn--bcher-kva.example')
+        self.assertEqual(threats.domain('a..example'),'')
+        self.assertEqual(threats.canonical('::ffff:203.0.113.4'),ip_address('203.0.113.4'))
+
+    def test_reject_short_corrupt_html_unknown_and_oversized(self):
+        for kind,body in [('ips',b''),('ips',b'1.2.3.4'),('domains',b'bad.site\n'*200),
+                          ('ips',b'<html>bad response</html>\n'*200),('custom',ips()),('domains',b'\xff')]:
+            with self.assertRaises(FirewallError):
+                threats.parse(kind,body)
+        with patch.object(threats,'MAX_BYTES',20),self.assertRaises(FirewallError):
+            threats.parse('ips',ips())
+
+    def test_download_uses_fixed_https_origin_never_follows_redirects(self):
+        response=Mock(status=302,length=None)
+        with patch.object(threats,'HTTPSConnection') as connection:
+            request=connection.return_value
+            request.getresponse.return_value.__enter__.return_value=response
+            with self.assertRaises(FirewallError):
+                threats.download('hagezi_ips',Event())
+            connection.assert_called_once_with('raw.githubusercontent.com',timeout=10)
+            args=request.request.call_args
+            self.assertEqual(args.args,('GET','/hagezi/dns-blocklists/main/ips/tif.txt'))
+            self.assertEqual(args.kwargs['headers'],{'User-Agent':'LinkWatch','Accept-Encoding':'identity'})
+            request.close.assert_called_once()
+            response.status=200
+            response.read1.side_effect=[ips(),b'']
+            self.assertEqual(threats.download('hagezi_ips',Event()),ips())
+            response.read1.side_effect=[b'']
+            response.length=120
+            with self.assertRaises(FirewallError):
+                threats.download('hagezi_ips',Event())
+            response.length=threats.MAX_BYTES+1
+            with self.assertRaises(FirewallError):
+                threats.download('hagezi_ips',Event())
+
+    def test_daily_cache_manual_refresh_failure_expiry_and_permissions(self):
+        with TemporaryDirectory() as d:
+            folder=Path(d)
+            fetch=Mock(return_value=ips())
+            result=threats.load('ips',Event(),directory=folder,fetch=fetch)
+            path=folder/'ips.txt'
+            self.assertEqual(path.stat().st_mode & 0o777,0o600)
+            self.assertEqual(path.read_bytes(),ips())
+            self.assertEqual(len(result.entries),124)
+            threats.load('ips',Event(),directory=folder,fetch=fetch)
+            self.assertEqual(fetch.call_count,1)
+            threats.load('ips',Event(),True,directory=folder,fetch=fetch)
+            self.assertEqual(fetch.call_count,2)
+            for days in (1,7):
+                stamp=time.time()-days*86400-1
+                os.utime(path,(stamp,stamp))
+                fetch.return_value=b'incomplete'
+                feed=threats.load('ips',Event(),directory=folder,fetch=fetch)
+                self.assertEqual(feed.usable(time.time()),days<7)
+                self.assertIn('failed',feed.status(time.time()))
+                self.assertEqual(path.read_bytes(),ips())
+            self.assertEqual(fetch.call_count,4)
+
+    def test_cancelled_list_cannot_replace_previous_data(self):
+        with TemporaryDirectory() as d:
+            stop=Event()
+            stop.set()
+            with self.assertRaises(FirewallError):
+                threats.load('ips',stop,True,directory=Path(d),fetch=Mock(return_value=ips()))
+            self.assertFalse(list(Path(d).iterdir()))
+
+    def test_cache_limits_to_live_dns_answers_for_listed_names(self):
+        def record(name,ip,until=150):
+            return {'rrs':[{'rr':{'key':{'name':name},'address':list(ip_address(ip).packed)}}],
+                    'until':until*1_000_000}
+        data=[{'protocol':'dns','cache':[record('bad.example','203.0.113.4'),
+               record('go.bad.example','2001:db8::4',300),record('ok.example','192.0.2.1'),
+               record('bad.example','203.0.113.77',70),{'until':123,'rrs':None}]},
+              {'protocol':'mdns','cache':[record('bad.example','192.0.2.2')]}]
+        hits=threats.cache_matches(json.dumps(data),{'bad.example'},100)
+        self.assertEqual(hits,{ip_address('203.0.113.4'):('bad.example',150),
+                               ip_address('2001:db8::4'):('go.bad.example',160)})
+        with self.assertRaises(FirewallError):
+            threats.cache_matches('text',set(),100)
+
+
+class Evidence(unittest.TestCase):
+    def test_direction_ports_and_mapped_peers(self):
+        outbound=threats.socket_draft(example(state=2))
+        self.assertEqual(outbound,Draft('Browser','203.0.113.4','tcp',52021,443,'out'))
+        self.assertEqual(threats.socket_draft(example()).direction,'')
+        self.assertEqual(threats.socket_draft(example(state=3)).direction,'in')
+        self.assertIsNone(threats.socket_draft(example(state=10)))
+        mapped=replace(example(),peer=replace(example().peer,ip=ip_address('::ffff:203.0.113.4')))
+        self.assertEqual(threats.socket_draft(mapped).peer,'203.0.113.4')
+
+    def test_only_fresh_kernel_block_messages(self):
+        for incoming in (True,False):
+            record=blocked(incoming)
+            hit=threats.blocked_record(record,'boot',0)
+            self.assertEqual(hit.peer,'203.0.113.4')
+            self.assertEqual(hit.direction,'in' if incoming else 'out')
+            self.assertEqual(hit.local_port if incoming else hit.peer_port,22 if incoming else 53)
+            self.assertIsNone(threats.blocked_record(record,'different',0))
+            self.assertIsNone(threats.blocked_record(record,'boot',time.monotonic()+1))
+        record=blocked()
+        for attrs in ({'_TRANSPORT':'journal'},{'MESSAGE':record['MESSAGE'].replace('BLOCK','ALLOW')},
+                      {'MESSAGE':record['MESSAGE'].replace('OUT= ','OUT=eth1 ')},{'MESSAGE':[]},
+                      {'__MONOTONIC_TIMESTAMP':'x'}, {'MESSAGE':record['MESSAGE'].replace('DPT=22','DPT=0')}):
+            self.assertIsNone(threats.blocked_record({**record,**attrs},'boot',0))
+
+    def test_explicit_deny_requires_scope_and_direction(self):
+        draft=threats.socket_draft(example(state=2))
+        row=('203.0.113.0/24 443/tcp','DENY OUT','Anywhere')
+        self.assertEqual(threats.assess(ufw(row),draft),'Likely block')
+        self.assertEqual(threats.assess(ufw(row),replace(draft,direction='')),'Direction unknown')
+        self.assertEqual(threats.assess(ufw(row),replace(draft,direction='in')),'No explicit block seen')
+        self.assertEqual(threats.assess(ufw(row),replace(draft,peer_port=23)),'No explicit block seen')
+        self.assertEqual(threats.assess(ufw(('443/tcp','ALLOW OUT','Anywhere'),row),draft),'Allow rule seen')
+        self.assertNotEqual(threats.assess(ufw((row[0],row[1],'Anywhere on eth0')),draft),'Likely block')
+        self.assertEqual(threats.assess(zones(view=3),draft),'Rules unverified')
+        drop=native(dict(expr=[payload('ip','saddr','203.0.113.4'),{'drop':None}],handle=3))
+        self.assertEqual(threats.assess(drop,replace(draft,direction='in')),'Likely block')
+
+
+@unittest.skipIf(QApplication is None, 'Requires PySide6')
+class SessionChecks(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.qt=QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        def load(key, cancel, force=False):
+            values=threats.parse(key,ips() if key.endswith('ips') else domains())
+            return threats.Feed(key,values,time.time())
+        for name, replacement in [('load',Mock(side_effect=load)),('inspect',Mock(return_value=ufw())),
+                                  ('_local_cache',Mock(return_value={}))]:
+            mocked=patch.object(threatwatch,name,replacement)
+            mocked.start()
+            self.addCleanup(mocked.stop)
+        self.watch=threatwatch.ThreatWatch(None)
+        self.addCleanup(self.watch.stop)
+
+    def drain(self):
+        for _ in range(100):
+            if not (self.watch.busy or self.watch.resolver.isActive() or self.watch.reader.isActive()):
+                return
+            QTest.qWait(12)
+        self.fail('Outstanding synthetic reads')
+
+    def test_off_no_probe_no_download_no_saved_alerts(self):
+        self.watch.configure(Settings(threat_ips=True))
+        self.watch.observe(sample(example()))
+        self.watch.check(True)
+        self.watch.journal(blocked(),'boot',0)
+        self.assertFalse(self.watch.history)
+        self.assertFalse(self.watch.clock.isActive())
+        self.watch.configure(Settings(firewall_enabled=True))
+        threatwatch.inspect.assert_not_called()
+        threatwatch.load.assert_not_called()
+        threatwatch._local_cache.assert_not_called()
+
+    def test_selection_daily_retry_expiry_stop_and_manual_refresh(self):
+        config=Settings(firewall_enabled=True,threat_hagezi_ips=True)
+        self.watch.configure(config)
+        self.drain()
+        self.assertEqual(self.watch.selected,('hagezi_ips',))
+        self.assertEqual(threatwatch.load.call_count,1)
+        self.assertEqual(threatwatch.inspect.call_args.args,('auto',))
+        self.watch.check()
+        self.assertEqual(threatwatch.load.call_count,1)
+        self.watch.check(True)
+        self.drain()
+        self.assertEqual(threatwatch.load.call_count,2)
+        now=time.time()
+        with patch('linkwatch.threatwatch.time.time',return_value=now+86401):
+            threatwatch.load.side_effect=None
+            threatwatch.load.return_value=replace(self.watch.feeds['hagezi_ips'],note='Refresh failed · cached')
+            self.watch.check()
+            self.drain()
+            self.assertAlmostEqual(self.watch.next_check['hagezi_ips'],now+86401+3600)
+        self.watch.observe(sample(example()))
+        self.assertEqual(len(self.watch.history),1)
+        self.assertIn('HaGeZi',self.watch.history[0].source)
+        self.watch.configure(replace(config,firewall_enabled=False))
+        self.assertFalse(self.watch.history or self.watch.feeds or self.watch.seen)
+        self.assertFalse(self.watch.clock.isActive())
+
+    def test_live_start_hashless_unknowns_and_blocked_choice(self):
+        signal=Mock()
+        self.watch.alert.connect(signal)
+        config=Settings(firewall_enabled=True,threat_ips=True)
+        self.watch.configure(config)
+        self.drain()
+        rules=ufw(('203.0.113.4 443/tcp','DENY OUT','Anywhere'))
+        self.watch.inventory(rules)
+        self.watch.observe(sample(example(state=2)))
+        self.watch.observe(sample(example(state=1)))
+        self.watch.journal(blocked(),'boot',0)
+        self.assertFalse(self.watch.history)
+        self.watch.configure(replace(config,threat_blocked=True))
+        self.drain()
+        self.watch.inventory(rules)
+        self.watch.observe(sample(example(state=2)))
+        self.watch.observe(sample(example(state=1)))
+        self.assertEqual(len(self.watch.history),1)
+        self.assertEqual(self.watch.history[0].assessment,'Likely block')
+        self.watch.journal(blocked(),'boot',0)
+        self.assertEqual(len(self.watch.history),2)
+        self.assertEqual(self.watch.history[0].assessment,'Logged block')
+        signal.assert_called_once()
+        self.watch.clear()
+        self.watch.observe(sample(example(cookie=None)))
+        self.assertEqual(self.watch.history[0].assessment,'Direction unknown')
+
+    def test_manual_and_local_cache_match_without_automatic_dns(self):
+        self.watch.configure(Settings(firewall_enabled=True,threat_hagezi_domains=True))
+        self.drain()
+        self.watch.reverse('203.0.113.4','a.bad.example')
+        self.watch.observe(sample(example()))
+        self.drain()
+        self.assertIn('Manual lookup',self.watch.history[0].source)
+        self.watch.clear()
+        self.watch.reverse_names.clear()
+        self.watch.names[ip_address('203.0.113.4')]=('bad.example',threatwatch._boot_time()+30)
+        self.watch.observe(sample(example()))
+        self.assertIn('DNS cache',self.watch.history[0].source)
+        self.watch.clear()
+        self.watch.names[ip_address('203.0.113.4')]=('bad.example',0)
+        self.watch.observe(sample(example()))
+        self.assertFalse(self.watch.history)
+        threatwatch._local_cache.assert_called_once()
+
+    def test_latest_observations_only_and_rate_limited(self):
+        config=Settings(firewall_enabled=True,threat_ips=True,threat_hagezi_ips=True)
+        self.watch.configure(config)
+        self.drain()
+        notices=Mock()
+        self.watch.alert.connect(notices)
+        sock=example()
+        sockets=[replace(sock,cookie=i,peer=replace(sock.peer,ip=ip_address(f'203.0.113.{i}')))
+                 for i in range(1,125)]
+        self.watch.observe(sample(*sockets))
+        self.assertEqual(len(self.watch.history),100)
+        self.assertIn('HaGeZi',self.watch.history[0].source)
+        self.assertIn('IPsum',self.watch.history[0].source)
+        self.watch.observe(sample(*sockets))
+        notices.assert_called_once()
+        self.watch.clear()
+        self.assertFalse(self.watch.history)
+        self.watch.configure(replace(config,activity_mode='off'))
+        self.watch.observe(sample(*sockets))
+        self.assertFalse(self.watch.history)
+
+    def test_disabling_during_a_request_drops_the_result(self):
+        stop=Event()
+        def fetch(kind,cancel,force):
+            stop.wait(1)
+            return threats.Feed(kind,threats.parse('ips',ips()),time.time())
+        threatwatch.load.side_effect=fetch
+        self.watch.configure(Settings(firewall_enabled=True,threat_ips=True))
+        self.watch.configure(Settings())
+        stop.set()
+        QTest.qWait(160)
+        self.assertFalse(self.watch.history or self.watch.feeds)

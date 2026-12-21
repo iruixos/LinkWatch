@@ -143,6 +143,7 @@ class AdaptersPage(TracePanel):
     focus_requested = Signal(str)
     manage_requested = Signal()
     history_requested = Signal()
+    wifi_requested = Signal(str)
 
     def __init__(self):
         super().__init__()
@@ -164,6 +165,10 @@ class AdaptersPage(TracePanel):
         self.summary.setObjectName('adapterNote')
         self.summary.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         header.addWidget(self.summary, 1)
+        self.wifi = QPushButton('Wi-Fi…')
+        self.wifi.setToolTip('Browse wireless access points and manage Wi-Fi connections')
+        self.wifi.clicked.connect(lambda: self.wifi_requested.emit(self._selected() or self.focused))
+        header.addWidget(self.wifi)
         history = QPushButton('VPN history')
         history.setToolTip('Show VPN events and interruptions across monitored adapters')
         history.clicked.connect(self.history_requested)

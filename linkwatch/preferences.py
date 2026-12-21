@@ -15,6 +15,9 @@ from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QDialogBut
 from .appearance import ACCENTS, UI_STYLES, appearance, developer_highlights, preferences_style
 from .core import APP, VERSION, Settings, snapshot, valid_iface
 from .discovery import adapter_identity, bind_adapter, inventory_signature, needs_review
+from .firewall import MANAGERS, NOTICE
+from .firewall_access import inspect as inspect_firewall
+from .jobs import Request
 from .header_art import brand_icon
 from .preference_widgets import AdapterCheck, Check, Choice, HighlightDialog, NumberField, ThemePicker, section_icon
 from .startup import autostart_enabled
@@ -119,6 +122,7 @@ class SettingsDialog(QDialog):
         self._monitoring_page()
         self._events_page()
         self._startup_page()
+        self._firewall_page()
         self._about_page()
         for i in range(self.pages.count()):
             self.pages.widget(i).widget().layout().addStretch()
@@ -521,8 +525,101 @@ class SettingsDialog(QDialog):
         _row(window, 'Main window on startup', self.startup_mode)
         window.addWidget(_text('Applies on the next launch. If the desktop has no system tray, the main window opens.'))
 
+    def _firewall_page(self):
+        self.firewall_index = self.pages.count()
+        page = self._page('Firewall', 'LinkWatch never starts or stops the system firewall. '
+                          'Use your system tools to turn it on or off.')
+        system = _card(page)
+        self.manager = Choice()
+        for key, title in MANAGERS.items():
+            self.manager.addItem(title, key)
+        self.manager.setCurrentIndex(self.manager.findData(self.draft.firewall_backend))
+        _row(system, 'System firewall', self.manager)
+        self.manager_state = _text('Checking status…', 'settingsCaption')
+        system.addWidget(self.manager_state)
+        self.verify = _button('Verify status…', 'verifyFirewall')
+        self.verify.setToolTip('Read current system status with administrator authorization. No changes.')
+        system.addWidget(self.verify)
+        system.addWidget(_text('Verify asks for system authorization to read protected rules. '
+                               'It does not unlock editing.'))
+        self.firewall_request = Request(self)
+        self.verify.clicked.connect(lambda: self._check_firewall(True))
+        self.manager.currentIndexChanged.connect(lambda: self._check_firewall())
+        self.sections.currentRowChanged.connect(lambda *_: self._check_firewall())
+
+        module = _card(page)
+        self.module = _check(module, 'Show Firewall in LinkWatch', self.draft.firewall_enabled,
+                             'The optional Firewall tab can change system rules and policies after Admin '
+                             'authorization and Review. Changes can cut off remote access, expose services '
+                             'or interrupt transfers. Keep a backup and a way to recover locally.')
+        module.addWidget(_text(NOTICE))
+        self.acknowledge = _check(module, 'I understand the risks', self.draft.firewall_enabled)
+        self.retention = Choice()
+        for days, label in ((0, 'Session only'), (1, '1 day'), (7, '7 days'), (30, '30 days'), (90, '90 days')):
+            self.retention.addItem(label, days)
+        self.retention.setCurrentIndex(self.retention.findData(self.draft.firewall_snapshot_days))
+        _row(module, 'Keep snapshots', self.retention)
+        module.addWidget(_text('Before a change, LinkWatch saves this firewall view, including rules and addresses, '
+                               'in your private profile. It keeps up to 32 snapshots or 32 MiB. Shortening retention '
+                               'removes older files on Save. Session only removes all saved snapshots and keeps '
+                               'new ones in memory.'))
+        feeds = _card(page)
+        feeds.addWidget(_text('Threat alerts', 'settingsHeading'))
+        feeds.addWidget(_text('After Save, selected lists download from GitHub daily. Addresses are checked '
+                              'locally. LinkWatch never sends peers to the lists or blocks matches automatically.'))
+        feeds.addWidget(_text('IP address lists', 'settingsCaption'))
+        self.feed_ips = _check(feeds, 'IPsum · level 3', self.draft.threat_ips,
+                               'IPs reported by at least three sources.')
+        self.hagezi_ips = _check(feeds, 'HaGeZi · TIF IPv4', self.draft.threat_hagezi_ips)
+        feeds.addWidget(_text('Domain lists', 'settingsCaption'))
+        self.feed_domains = _check(feeds, 'ShadowWhisperer · Malware', self.draft.threat_domains)
+        self.hagezi_domains = _check(feeds, 'HaGeZi · TIF Mini', self.draft.threat_hagezi_domains,
+                                     'Both domain lists use local DNS cache entries where available and your '
+                                     'manual name lookups. A shared address can cause a false match.')
+        self.feed_options = (self.feed_ips, self.hagezi_ips, self.feed_domains, self.hagezi_domains)
+        self.include_blocked = _check(feeds, 'Include blocked traffic', self.draft.threat_blocked,
+                                      'Include likely rule matches and new readable firewall block messages. '
+                                      'Visibility depends on logging and the Network activity setting.')
+        self.module.toggled.connect(self._module_changed)
+        for control in self.feed_options:
+            control.toggled.connect(self._feed_controls)
+        self._feed_controls()
+
+    def _module_changed(self, enabled):
+        self.acknowledge.setChecked(False)
+        if not enabled:
+            for control in (*self.feed_options, self.include_blocked):
+                control.setChecked(False)
+        self._feed_controls()
+
+    def _feed_controls(self):
+        enabled = self.module.isChecked()
+        for control in (self.acknowledge, *self.feed_options):
+            control.setEnabled(enabled)
+        self.include_blocked.setEnabled(enabled and any(c.isChecked() for c in self.feed_options))
+
+    def _check_firewall(self, admin=False):
+        if self.sections.currentRow() != self.firewall_index or self.firewall_request.isActive():
+            return
+        key = self.manager.currentData()
+        self.verify.setEnabled(False)
+        self.manager.setEnabled(False)
+        self.manager_state.setText('Waiting for system authorization…' if admin else 'Checking status…')
+
+        def finish(report, failure):
+            self.verify.setEnabled(True)
+            self.manager.setEnabled(True)
+            if self.manager.currentData() != key:
+                self._check_firewall()
+            elif failure:
+                self.manager_state.setText(failure)
+            else:
+                self.manager_state.setText(report.title + '  ·  ' + (report.conflict or report.note))
+
+        self.firewall_request.submit(lambda: inspect_firewall(key, admin=admin), finish)
+
     def _about_page(self):
-        page = self._page('About', 'Read-only network monitoring for Linux.')
+        page = self._page('About', 'Network monitoring, Wi-Fi and optional firewall management for Linux.')
         info = _card(page)
         info.addWidget(_text(f'{APP}  ·  {VERSION}  ·  MIT', 'settingsHeading'))
         info.addWidget(_text(f'Qt {qVersion()}'))
@@ -606,6 +703,11 @@ class SettingsDialog(QDialog):
         self.vpn_notify.setChecked(defaults.vpn_notifications)
         self.drops.setChecked(defaults.log_drops)
         self.firewall.setChecked(defaults.exclude_firewall)
+        self.module.setChecked(False)
+        self.manager.setCurrentIndex(self.manager.findData(defaults.firewall_backend))
+        self.retention.setCurrentIndex(self.retention.findData(defaults.firewall_snapshot_days))
+        for control in (self.acknowledge, *self.feed_options, self.include_blocked):
+            control.setChecked(False)
         self.exclusions.clear()
         self.auto_select.setChecked(defaults.auto_select and self.auto_select.isEnabled())
         self.startup_mode.setCurrentIndex(self.startup_mode.findData(defaults.startup_mode))
@@ -697,6 +799,13 @@ class SettingsDialog(QDialog):
             self.exclusions.setFocus()
             QMessageBox.warning(self, APP, 'Use up to 50 exclusion lines, each no longer than 200 characters.')
             return
+        if self.module.isChecked() and not self.acknowledge.isChecked():
+            self.sections.setCurrentRow(self.firewall_index)
+            self.acknowledge.setFocus()
+            self.pages.currentWidget().ensureWidgetVisible(self.acknowledge)
+            QMessageBox.warning(self, APP, 'Read the Firewall notice and acknowledge the risks before enabling '
+                                'the module, or leave it off to continue monitoring.')
+            return
         self.accept()
 
     def exclusion_terms(self):
@@ -714,6 +823,7 @@ class SettingsDialog(QDialog):
     def settings(self):
         self.remember_draft()
         self.graph_views[self.graph_style] = self.traffic_view.currentData()
+        enabled = self.module.isChecked() and self.acknowledge.isChecked()
         selected = {name: adapter_identity(self.draft, name, self.adapters)
                     for name, check in self.checks.items() if check.isChecked()}
         return replace(self.draft, interval=self.interval.value(), theme=self.theme.currentText(),
@@ -730,5 +840,12 @@ class SettingsDialog(QDialog):
                        startup_mode=self.startup_mode.currentData(),
                        notifications=self.notify.isChecked(), log_drops=self.drops.isChecked(),
                        exclude_firewall=self.firewall.isChecked(), journal_exclusions=self.exclusion_terms(),
+                       firewall_enabled=enabled, firewall_backend=self.manager.currentData(),
+                       firewall_snapshot_days=self.retention.currentData(),
+                       threat_ips=enabled and self.feed_ips.isChecked(),
+                       threat_domains=enabled and self.feed_domains.isChecked(),
+                       threat_hagezi_ips=enabled and self.hagezi_ips.isChecked(),
+                       threat_hagezi_domains=enabled and self.hagezi_domains.isChecked(),
+                       threat_blocked=enabled and self.include_blocked.isEnabled() and self.include_blocked.isChecked(),
                        hardware_interval=self.hw_interval.value(), auto_select=self.auto_select.isChecked(),
                        reviewed_inventory=inventory_signature(self.adapters), reviewed_adapter=self.draft.adapter_id)

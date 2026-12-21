@@ -29,6 +29,8 @@ from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, 
 
 from .appearance import AXI_CONTROL, AXI_INK, AXI_PANEL, AXI_OFFSET, AXI_RULE, appearance, stylesheet
 from .activityview import ActivityPage
+from .firewallview import FirewallPage
+from .wifiview import WifiWindow
 from .adapterview import AdaptersPage, GeneralPage
 from .networkinfo import LinkInfo
 from .tunnels import Interruptions, Timeline, collect_network, identify_tunnel
@@ -255,7 +257,7 @@ class JournalReader(QObject):
         proc.finished.connect(self._finished)
         proc.errorOccurred.connect(self._process_error)
         proc.started.connect(self._started)
-        args = ['--system', '-k', '-b', '--no-pager', '--output=json', '--output-fields=MESSAGE']
+        args = ['--system', '-k', '-b', '--no-pager', '--output=json', '--output-fields=MESSAGE,_TRANSPORT,_BOOT_ID']
         args += ['-n', '1'] if mode == 'probe' else ['-f', '-n', 'all']
         proc.start('journalctl', args)
         if mode == 'probe':
@@ -423,6 +425,7 @@ class MainWindow(QMainWindow):
         self.journal_live_after = time.monotonic()
         self.journal_detail = ''
         self.last_alert: dict[tuple[str, str], float] = {}
+        self._threat_until = 0.
         self.stats_revision = -1
         self.event_revision = -1
         self.displayed_rows = []
@@ -656,11 +659,23 @@ class MainWindow(QMainWindow):
             self, APP, 'Could not clear saved usage. Check access to the data folder and try again. '
             'Events and outage history are unchanged.'))
         self.tabs.addTab(self.activity, 'Network activity')
+        self.wifi_window = None
         self.overview = AdaptersPage()
+        self.overview.wifi_requested.connect(self.open_wifi)
         self.overview.manage_requested.connect(lambda: self.open_preferences(adapters=True))
         self.overview.focus_requested.connect(self._overview_focus)
         self.overview.history_requested.connect(self.show_vpn_history)
         self.tabs.addTab(self.overview, 'Adapters && VPN')
+        self.firewall_page = FirewallPage(self.tabs, self.store.path.parent / 'firewall-snapshots')
+        self.firewall_page.preferences.connect(lambda: self.open_preferences(firewall=True))
+        self.firewall_page.notify.connect(self._threat_notice)
+        self.activity.firewall_requested.connect(self._firewall_draft)
+        self.activity.controller.observed.connect(self.firewall_page.watch.observe)
+        for resolver in (self.activity.resolver, self.activity.inspector.resolver):
+            resolver.resolved.connect(self.firewall_page.watch.reverse)
+        self.firewall_page.configure(self.settings)
+        if self.settings.firewall_enabled:
+            self.tabs.addTab(self.firewall_page, 'Firewall')
         self.fit_active_tab()
         self.tabs.currentChanged.connect(self.tab_changed)
         outer.addWidget(self.tabs, 1)
@@ -682,6 +697,8 @@ class MainWindow(QMainWindow):
         footer.addWidget(self.session_label)
         outer.addWidget(self.footer)
         self.trace = TraceDashboard(self)
+        self.firewall_page.access_changed.connect(self.trace.access_label)
+        self.firewall_page.watch.changed.connect(self.trace.firewall_count)
         dashboard.setWidget(body)
         for widget in (self.scope, self.severity, self.source):
             widget.currentIndexChanged.connect(self.invalidate_history)
@@ -986,7 +1003,7 @@ class MainWindow(QMainWindow):
         self.addAction(quit_action)
         self.tray.setContextMenu(self.menu)
         self.tray.activated.connect(self.tray_clicked)
-        self.tray.messageClicked.connect(self.show_window)
+        self.tray.messageClicked.connect(self._notice_clicked)
         self.tray.show()
 
     def apply_theme(self, theme=None, accent=None, ui_style=None):
@@ -1029,6 +1046,9 @@ class MainWindow(QMainWindow):
         self.outage_chart.colors = self.colors
         self.outage_chart.update()
         self.activity.set_appearance(self.colors)
+        self.firewall_page.set_appearance(theme, self.colors)
+        if self.wifi_window:
+            self.wifi_window.set_appearance(theme, self.colors)
         self.trace.apply(trace)
         self.restore_display()
         # Severity colours are stored in table items. Reapply them at the next
@@ -1061,6 +1081,14 @@ class MainWindow(QMainWindow):
 
     def _focus_changed(self, index):
         self.show_adapter(self.focus_choice.itemData(index))
+
+    def open_wifi(self, interface=''):
+        if self.firewall_page.unlocked:
+            self.firewall_page.refresh()
+        if self.wifi_window is None:
+            self.wifi_window = WifiWindow(self, self.settings.theme, self.colors)
+            self.wifi_window.access_changed.connect(self.trace.access_label)
+        self.wifi_window.show_for(interface or self.settings.interface)
 
     def _overview_focus(self, name):
         self.show_adapter(name)
@@ -1214,6 +1242,8 @@ class MainWindow(QMainWindow):
         self.update_status()
 
     def on_journal_record(self, record):
+        if self.settings.firewall_enabled:
+            self.firewall_page.watch.journal(record, self.boot, self.journal_live_after)
         for watch in self.watches.values():
             event = journal_event(record, watch.name, watch.current.pci, self.boot, self.settings)
             if event and self.store.add(event):
@@ -1368,6 +1398,7 @@ class MainWindow(QMainWindow):
         if pending and not self.review_announced:
             self.review_announced = True
             if self.settings.notifications and self.tray.isVisible():
+                self._threat_until = 0.
                 self.tray.showMessage(APP, 'Review the monitored interface and expected minimum speed in Preferences.', QSystemTrayIcon.MessageIcon.Information, 6000)
         elif not pending:
             self.review_announced = False
@@ -1646,6 +1677,7 @@ class MainWindow(QMainWindow):
         if now - self.last_alert.get(key, -10000) < cooldown:
             return
         self.last_alert[key] = now
+        self._threat_until = 0.
         self.tray.showMessage(f'{APP} · {title}', f'{event.adapter}: {event.message[:400]}', icon, 5500)
 
     def _tunnel_metrics(self, tunnel):
@@ -1829,7 +1861,39 @@ class MainWindow(QMainWindow):
         if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(state_dir()))):
             QMessageBox.information(self, APP, f'Data directory: {state_dir()}')
 
-    def open_preferences(self, *, monitoring=False, adapters=False, about=False):
+    def _firewall_draft(self, draft):
+        if self.settings.firewall_enabled:
+            self.tabs.setCurrentWidget(self.firewall_page)
+            self.firewall_page.show_draft(draft)
+
+    def _notice_clicked(self):
+        self.show_window()
+        if (time.monotonic() <= self._threat_until and self.settings.firewall_enabled
+                and self.firewall_page.watch.history):
+            self.tabs.setCurrentWidget(self.firewall_page)
+            self.firewall_page.show_alerts()
+        self._threat_until = 0.
+
+    def _threat_notice(self):
+        if self.settings.firewall_enabled and self.settings.notifications and self.tray.isVisible():
+            self._threat_until = time.monotonic() + 15
+            self.tray.showMessage(f'{APP} · List match', 'Review the observation under Firewall → Alerts.',
+                                  QSystemTrayIcon.MessageIcon.Warning, 6000)
+
+    def _configure_firewall(self):
+        page = self.firewall_page
+        page.configure(self.settings)
+        index = self.tabs.indexOf(page)
+        if self.settings.firewall_enabled and index < 0:
+            self.tabs.addTab(page, 'Firewall')
+        elif not self.settings.firewall_enabled and index >= 0:
+            if self.tabs.currentIndex() == index:
+                self.tabs.setCurrentWidget(self.general)
+            self.tabs.removeTab(index)
+        self.fit_active_tab()
+        self.sync_activity()
+
+    def open_preferences(self, *, monitoring=False, adapters=False, about=False, firewall=False):
         if self.preferences_open or self.updates.active_dialog.isVisible():
             return
         self.preferences_open = True
@@ -1845,6 +1909,8 @@ class MainWindow(QMainWindow):
                 dialog.sections.setCurrentRow(dialog.adapter_index)
             elif about:
                 dialog.sections.setCurrentRow(dialog.sections.count()-1)
+            elif firewall:
+                dialog.sections.setCurrentRow(dialog.firewall_index)
             dialog.theme_preview.connect(lambda theme, accent: self.apply_theme(
                 theme, accent, dialog.ui_style.currentText()))
             dialog.display_preview.connect(self.preview_display)
@@ -1888,6 +1954,7 @@ class MainWindow(QMainWindow):
         if new != self.settings:
             old = self.settings
             self.settings = new
+            self._configure_firewall()
             if new.tunnel_modes != old.tunnel_modes:
                 self.network_generation += 1
                 self.network_next = 0.
@@ -1905,7 +1972,8 @@ class MainWindow(QMainWindow):
                 self.journal.stop()
                 self._journal_warned = False
                 self.start_monitor(preserve=old.interval == new.interval)
-            if self.ui_style != new.ui_style or self.colors != appearance(new.theme, new.theme_accent):
+            if (self.ui_style != new.ui_style or self.colors != appearance(new.theme, new.theme_accent)
+                    or old.firewall_enabled != new.firewall_enabled):
                 self.apply_theme()
             else:
                 self.refresh()
@@ -1955,6 +2023,7 @@ class MainWindow(QMainWindow):
         if hasattr(self, 'activity'):
             visible = self.isVisible() and not self.isMinimized() and not self.trace.compact
             self.activity.set_active(self.tabs.currentWidget() is self.activity and visible)
+            self.firewall_page.set_active(self.tabs.currentWidget() is self.firewall_page and visible)
             if hasattr(self, 'general') and self.tabs.currentWidget() is self.general:
                 if visible:
                     self.network_next = 0.
@@ -1968,7 +2037,10 @@ class MainWindow(QMainWindow):
     def hideEvent(self, event):
         super().hideEvent(event)
         if hasattr(self, 'activity'):
+            if self.wifi_window:
+                self.wifi_window.hide()
             self.activity.set_active(False)
+            self.firewall_page.set_active(False)
             self.general.show_link(self.settings.interface)
 
     def changeEvent(self, event):
@@ -1991,6 +2063,9 @@ class MainWindow(QMainWindow):
         QApplication.instance().quit()
 
     def shutdown(self):
+        if self.wifi_window:
+            self.wifi_window.close()
+        self.firewall_page.shutdown()
         self.activity.shutdown()
         self.updates.active_dialog.hide()
         self.updates.disconnect_parent()

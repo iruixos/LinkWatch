@@ -1,0 +1,259 @@
+"""Bounded session-only threat matches from existing LinkWatch observations."""
+from __future__ import annotations
+
+from collections import OrderedDict, deque
+from threading import Event
+import time
+
+from PySide6.QtCore import QObject, QTimer, Signal
+
+from .firewall import FirewallError
+from .firewall_access import execute, inspect
+from .jobs import Request
+from .threats import (DAY, FEEDS, Alert, Feed, assess, blocked_record, cache_matches, canonical,
+                      domain, listed, load, socket_draft)
+
+
+def _boot_time():
+    return time.clock_gettime(time.CLOCK_BOOTTIME)
+
+
+def _local_cache(entries):
+    code, text = execute('resolvectl', ('--no-pager', '--json=short', 'show-cache'))
+    if code:
+        raise FirewallError('Local cache unavailable.')
+    return cache_matches(text, frozenset().union(*(feed.entries for feed in entries)), _boot_time())
+
+
+class ThreatWatch(QObject):
+    changed = Signal()
+    alert = Signal()
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.requests = {key: Request(self) for key in FEEDS}
+        self.resolver = Request(self)
+        self.reader = Request(self)
+        self.backend = 'auto'
+        self.evidence = {}
+        self.sequence = None
+        self.clock = QTimer(self)
+        self.clock.setInterval(60_000)
+        self.clock.timeout.connect(self.check)
+        self.cancel = Event()
+        self.selected = ()
+        self.blocked = False
+        self.mode = 'off'
+        self.feeds = {}
+        self.next_check = {}
+        self.history = deque(maxlen=100)
+        self.seen = OrderedDict()
+        self.names = {}
+        self.reverse_names = {}
+        self.cache_status = ''
+        self.report = None
+        self.report_until = 0
+        self.next_lookup = self.next_notify = 0.
+        self.since = time.monotonic()
+
+    def configure(self, settings):
+        selected = tuple(key for key in FEEDS if settings.firewall_enabled and getattr(settings, 'threat_' + key))
+        self.mode = settings.activity_mode
+        if (self.selected, self.blocked, self.backend) != (selected, settings.threat_blocked, settings.firewall_backend):
+            self.stop()
+            self.cancel = Event()
+            self.selected = selected
+            self.backend = settings.firewall_backend
+            self.blocked = settings.threat_blocked
+            self.since = time.monotonic()
+            if selected:
+                self.clock.start()
+                self.check()
+        self.changed.emit()
+
+    def stop(self):
+        self.cancel.set()
+        self.selected = ()
+        self.clock.stop()
+        self.feeds.clear()
+        self.next_check.clear()
+        self.names.clear()
+        self.reverse_names.clear()
+        self.cache_status = ''
+        self.next_lookup = self.next_notify = 0.
+        self.report = None
+        self.report_until = 0
+        self.clear()
+
+    def clear(self):
+        self.history.clear()
+        self.seen.clear()
+        self.evidence.clear()
+        self.sequence = None
+        self.changed.emit()
+
+    @property
+    def busy(self):
+        return any(self.requests[key].isActive() for key in self.selected)
+
+    def check(self, force=False):
+        now = time.time()
+        if self.selected and self.mode != 'off' and self.report_until <= _boot_time() and not self.reader.isActive():
+            self.report = None
+            cancel, backend = self.cancel, self.backend
+
+            def finish(report, error):
+                if not cancel.is_set() and self.report_until <= _boot_time():
+                    self.inventory(report)
+
+            self.reader.submit(lambda: inspect(backend), finish)
+        for kind in self.selected:
+            previous = self.feeds.get(kind)
+            if not self.requests[kind].isActive() and (
+                    force or self.next_check.get(kind, 0) <= now or previous and previous.updated > now):
+                self._fetch(kind, force or bool(previous and previous.note))
+        self.changed.emit()
+
+    def _fetch(self, kind, force):
+        cancel = self.cancel
+
+        def finish(feed, error):
+            if cancel.is_set():
+                if kind in self.selected:
+                    self.check()
+                return
+            feed = feed or Feed(kind, frozenset(), 0, 'List unavailable')
+            self.feeds[kind] = feed
+            if kind.endswith('domains'):
+                self.names.clear()
+                self.reverse_names.clear()
+                self.next_lookup = 0.
+            self.next_check[kind] = time.time() + 3600 if feed.note else feed.updated + DAY
+            self.changed.emit()
+
+        self.requests[kind].submit(lambda: load(kind, cancel, force), finish)
+
+    def summary(self):
+        if not self.selected:
+            return 'Alerts are off. Choose lists in Preferences → Firewall.'
+        lines = [self.feeds[key].status(time.time()) if key in self.feeds
+                 else FEEDS[key][0] + ' · Loading…' for key in self.selected]
+        if any(k.endswith('domains') for k in self.selected):
+            lines.append(self.cache_status or 'Domain checks use local DNS evidence when available.')
+        activity = {'visible': 'Socket checks run while viewing live Network activity.',
+                    'off': 'Socket checks are off in Monitoring.',
+                    'background': 'Background socket checks follow Network activity.'}[self.mode]
+        lines.append(activity + (' Block logs included.' if self.blocked else ' Logged blocks excluded.'))
+        return '\n'.join(lines)
+
+    def inventory(self, report):
+        # Only a recent live inventory is useful. Never consult saved-only policy as live.
+        if self.selected and report and report.status == 'active' and not report.saved and not report.conflict:
+            self.report = report
+            self.report_until = _boot_time() + 180
+        else:
+            self.report = None
+            self.report_until = _boot_time() + 150 if report else 0
+
+    def _available(self, suffix):
+        now = time.time()
+        return tuple(self.feeds[k] for k in self.selected if k.endswith(suffix)
+                     and k in self.feeds and self.feeds[k].usable(now))
+
+    def _lookup(self, now, domains):
+        if not domains or now < self.next_lookup or self.resolver.isActive():
+            return
+        self.next_lookup = now + 15
+        cancel = self.cancel
+
+        def done(matches, error):
+            if cancel.is_set() or any(self.feeds.get(feed.kind) is not feed for feed in domains):
+                return
+            self.names = matches or {}
+            self.cache_status = ('DNS cache unavailable · manual lookups only' if error else
+                                 'Local DNS cache available · shared IPs may produce false matches')
+            if error:
+                self.next_lookup = _boot_time() + 300
+            self.changed.emit()
+
+        self.resolver.submit(lambda: _local_cache(domains), done)
+
+    def reverse(self, address, name):
+        """Only names returned by a lookup that the user requested."""
+        if not any(listed(name, feed.entries) for feed in self._available('domains')):
+            return
+        try:
+            ip = canonical(address.split('%')[0])
+        except ValueError:
+            return
+        if len(self.reverse_names) >= 64:
+            self.reverse_names.pop(next(iter(self.reverse_names)))
+        self.reverse_names[ip] = (domain(name), _boot_time() + 180)
+
+    def _match(self, ip, now, ips, domains):
+        sources = [feed.title for feed in ips if ip in feed.entries]
+        if domains:
+            for mapping, title in ((self.names, 'DNS cache'), (self.reverse_names, 'Manual lookup')):
+                entry = mapping.get(ip)
+                if entry and entry[1] > now:
+                    hits = [feed.title for feed in domains if listed(entry[0], feed.entries)]
+                    if hits:
+                        return entry[0], ' + '.join(sources + hits) + ' · ' + title
+        return (str(ip), ' + '.join(sources)) if sources else None
+
+    def observe(self, sample):
+        if not self.selected or self.mode == 'off':
+            return
+        now = _boot_time()
+        ips, domains = self._available('ips'), self._available('domains')
+        self._lookup(now, domains)
+        if not ips and not domains:
+            return
+        changed = False
+        sequence = sample.generation, sample.boot, sample.namespace
+        prior = self.evidence if self.sequence == sequence else {}
+        self.evidence, self.sequence = {}, sequence
+        for table in sample.tables:
+            for sock in table.sockets:
+                if not sock.peer or sock.listener:
+                    continue
+                match = self._match(canonical(sock.peer.ip), now, ips, domains)
+                if match:
+                    key = sock.identity if sock.has_cookie else None
+                    evidence = sock.state_name if sock.state in (2, 3, 12) else prior.get(key, '')
+                    if key and evidence:
+                        self.evidence[key] = evidence
+                    draft = socket_draft(sock, evidence)
+                    if draft:
+                        changed |= self._add(draft, match, now)
+        if changed:
+            self.changed.emit()
+
+    def journal(self, record, boot, live_after):
+        if not self.selected or not self.blocked:
+            return
+        draft = blocked_record(record, boot, max(self.since, live_after))
+        if draft:
+            now = _boot_time()
+            ips, domains = self._available('ips'), self._available('domains')
+            match = self._match(canonical(draft.peer), now, ips, domains)
+            if match and self._add(draft, match, now, logged=True):
+                self.changed.emit()
+
+    def _add(self, draft, match, now, logged=False):
+        port = draft.local_port if draft.direction == 'in' else draft.peer_port
+        key = draft.peer, draft.source, draft.protocol, draft.direction, port, match[0], logged
+        if self.seen.get(key, 0) > now:
+            return False
+        outcome = 'Logged block' if logged else assess(self.report if now < self.report_until else None, draft)
+        if outcome == 'Likely block' and not self.blocked:
+            return False
+        self.seen[key] = now + 300
+        self.seen.move_to_end(key)
+        if len(self.seen) > 1024:
+            self.seen.popitem(last=False)
+        self.history.appendleft(Alert(time.time(), draft, *match, outcome))
+        if now >= self.next_notify:
+            self.next_notify = now + 60
+            self.alert.emit()
+        return True

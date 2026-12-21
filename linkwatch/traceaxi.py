@@ -219,6 +219,8 @@ def style(c):
     QTabWidget#traceTabs::tab-bar {{ left: 14px; }}
     QTabBar#traceNav::tab, QTabBar#traceNav::tab:selected {{
         border: 0; padding: 14px 17px; font-size: 13px; font-weight: 800; }}
+    QTabBar#traceNav[extended="true"]::tab, QTabBar#traceNav[extended="true"]::tab:selected {{
+        padding-left: 8px; padding-right: 8px; }}
     QTabBar#traceScope::tab, QTabBar#traceScope::tab:selected {{
         border: 0; padding: 10px 22px; font-size: 11px; font-weight: 800; }}
     QFrame#traceCard, QFrame#activityPane, QFrame#traceGraph, QFrame#tracePage {{

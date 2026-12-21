@@ -114,9 +114,11 @@ The VPN routes filter requires a route estimate. A binding or local address alon
 
 ## Permissions and privacy
 
-All of these features run as the desktop user. Basic monitoring works without the optional traffic helper. Missing tools or permissions leave some fields empty. Installing the Local/Internet counter does not grant WireGuard access.
+The monitoring features in this guide run as the desktop user. Additional [Wi-Fi controls](wifi.md) can change NetworkManager connections after Review. The optional [Firewall](firewall.md) tab and list downloads start off. Firewall changes require Review and system authorisation. Ordinary monitoring never prompts for firewall access.
 
-- LinkWatch uses local kernel state, `ip`, `nmcli`, `busctl`, `resolvectl`, `wg` and readable system files when available. Helpers share a bounded background time budget. No VPN client commands, configuration-file imports, password prompts or public connectivity probes are used.
+Monitoring uses local data. Basic monitoring works without the optional traffic helper. Missing tools or permissions leave some fields empty. Installing the Local/Internet counter does not grant WireGuard access.
+
+- LinkWatch uses local kernel state, `ip`, `nmcli`, `busctl`, `resolvectl`, `wg` and readable system files when available. Helpers share a bounded background time budget. Monitoring does not run VPN client commands, import configuration files, prompt for passwords or probe public connectivity.
 - General details and route estimates are transient. Copying details uses the system clipboard. LinkWatch retains checked interfaces, identities, aliases, speed profiles and detection choices with settings. Tunnel events use interface names and fixed evidence labels. No peer keys, VPN profile names or endpoint lists are added to those events. Review existing system journal messages and manually exported files before sharing them.
 - Route estimation runs only for live socket views, with a limited lookup budget. Permission errors and timeouts leave partial evidence. **Look up name** remains a separate, explicit request to the system resolver. [Usage storage choices](../README.md#usage) are independent.
 - Returning to an older version can hide the new preferences. An older build may drop them the next time it saves settings. Review the layout, monitored group and VPN choices after returning to Beta 10. Profiles without a saved UI Style open in Trace with their existing colours.

@@ -9,9 +9,10 @@ from PySide6.QtCore import QAbstractTableModel, QModelIndex, QEvent, QSize, Qt, 
 from PySide6.QtGui import QColor, QIcon, QKeySequence, QPainter, QPixmap, QShortcut
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QCheckBox,
     QDialog, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
-    QPushButton, QSizePolicy, QTableView, QVBoxLayout)
+    QMenu, QPushButton, QSizePolicy, QTableView, QVBoxLayout)
 
 from .activity import plain
+from .firewall import Draft
 from .trafficgraph import format_rate
 from .traceaxi import TraceChoice, TracePanel
 from .tracewidgets import Inspector, icon, mono, status_color, tint
@@ -448,6 +449,7 @@ class SocketInspector(Inspector):
 
 class ActivityPage(TracePanel):
     clear_failed = Signal()
+    firewall_requested = Signal(object)
 
     def __init__(self, boot, parent=None, *, data_path=None):
         super().__init__(parent)
@@ -600,6 +602,9 @@ class ActivityPage(TracePanel):
             shortcut = QShortcut(QKeySequence.StandardKey.Copy, view)
             shortcut.setContext(Qt.ShortcutContext.WidgetShortcut)
             shortcut.activated.connect(self.copy_address)
+        self.firewall_enabled = False
+        for table in (self.table, self.applications):
+            table.customContextMenuRequested.connect(lambda point, view=table: self._firewall_menu(view, point))
         self.controller.changed.connect(self.present)
         self.controller.invalidated.connect(self._cancel)
         self._filter()
@@ -665,7 +670,37 @@ class ActivityPage(TracePanel):
         for i, w in enumerate((app, fixed[0], local, flexible-app-local, fixed[1], fixed[2])):
             self.table.setColumnWidth(i, w)
 
+    def _firewall_draft(self, view, index):
+        if (not self.firewall_enabled or not index.isValid() or self.controller.paused
+                or self.state.status in ('Stale', 'Off', 'Unavailable', 'Paused')):
+            return None
+        if view is self.applications:
+            node = index.internalPointer()
+            if node.level != 2 or not node.flows:
+                return None
+            row = next((r for r in self.state.rows if r.socket is node.flows[0].socket), None)
+        else:
+            row = self.model.row_at(index)
+        if not row or row.stale or row.missing_since is not None or not (row.socket.listener or row.socket.peer):
+            return None
+        return Draft.from_row(row)
+
+    def _firewall_menu(self, view, point):
+        # Freeze the endpoint before showing a popup. New samples can move the row.
+        draft = self._firewall_draft(view, view.indexAt(point))
+        if draft:
+            menu = QMenu(self)
+            action = menu.addAction('Create firewall rule…')
+            action.triggered.connect(lambda: self.firewall_requested.emit(draft)
+                                     if self.firewall_enabled and self.active else None)
+            menu.aboutToHide.connect(menu.deleteLater)
+            menu.popup(view.viewport().mapToGlobal(point))
+
     def configure(self, settings, clear=False):
+        self.firewall_enabled = settings.firewall_enabled
+        for view in (self.table, self.applications):
+            view.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu if self.firewall_enabled else
+                                      Qt.ContextMenuPolicy.DefaultContextMenu)
         save_adapter = settings.save_adapter_usage
         save_apps = settings.save_app_usage
         if clear or save_adapter != self.usage.save_adapter:

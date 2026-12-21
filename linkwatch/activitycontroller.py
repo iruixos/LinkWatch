@@ -70,6 +70,7 @@ def _suspend_offset():
 class ActivityController(QObject):
     changed = Signal(object)
     measured = Signal(object)
+    observed = Signal(object)
     invalidated = Signal()
     interval = 2.0
 
@@ -200,6 +201,7 @@ class ActivityController(QObject):
         if traffic is None:
             traffic = observe(self.previous, sample, self.interval)
         self.previous = sample
+        self.observed.emit(sample)
         for block in traffic.intervals:
             self.measured.emit(block)
         if not self.visible:
@@ -269,6 +271,8 @@ class ActivityController(QObject):
 class ReverseNames(QObject):
     """One user-initiated lookup, with a short, session-only result cache."""
     finished = Signal(str)
+    resolved = Signal(str, str)
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.timeout = QTimer(self)
@@ -294,6 +298,8 @@ class ReverseNames(QObject):
         cached = self.cache.get(address)
         if cached and cached[0] > time.monotonic():
             self.cache.move_to_end(address)
+            if cached[1] != 'No reverse name found':
+                self.resolved.emit(address, cached[1])
             self.finished.emit(cached[1])
             return
         self.target = address
@@ -328,6 +334,8 @@ class ReverseNames(QObject):
         self.cache[self.target] = (time.monotonic() + (180 if success else 30), result)
         if len(self.cache) > 32:
             self.cache.popitem(last=False)
+        if success:
+            self.resolved.emit(self.target, host)
         self.target = ''
         self.finished.emit(result)
 

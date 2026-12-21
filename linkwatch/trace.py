@@ -20,9 +20,9 @@ from .tracepages import AdapterDetails, Facts, HardwareCards, OutageSummary
 from .tracewidgets import AdapterTitle, Inspector, badge, icon, mark, mono, paint_tools, spark, text, tint, tool
 from .trafficgraph import _readout
 
-PAGES = ('General', 'Events', 'Outages && stability', 'Hardware diagnostics', 'Network activity', 'Adapters && VPN')
-SHORT = ('General', 'Events', 'Stability', 'Hardware', 'Activity', 'Adapters')
-GLYPHS = ('general', 'events', 'stability', 'hardware', 'activity', 'adapters')
+PAGES = ('General', 'Events', 'Outages && stability', 'Hardware diagnostics', 'Network activity', 'Adapters && VPN', 'Firewall')
+SHORT = ('General', 'Events', 'Stability', 'Hardware', 'Activity', 'Adapters', 'Firewall')
+GLYPHS = ('general', 'events', 'stability', 'hardware', 'activity', 'adapters', 'vpn')
 
 
 def connection(watch, tunnel, c):
@@ -946,7 +946,7 @@ class TraceDashboard(QObject):
         for key, action in [('Ctrl+M', lambda: self.set_compact(not self.compact)),
                             ('Ctrl+,', w.open_preferences), ('Ctrl+F', self.search),
                             ('F1', self.keys), ('Esc', self.dismiss)] + [
-                (f'Alt+{i+1}', lambda index=i: self.go(index)) for i in range(w.tabs.count())]:
+                (f'Alt+{i+1}', lambda index=i: self.go(index)) for i in range(len(PAGES))]:
             shortcut = QShortcut(QKeySequence(key), w)
             shortcut.activated.connect(action)
             self.shortcuts.append(shortcut)
@@ -957,16 +957,18 @@ class TraceDashboard(QObject):
 
     def keys(self):
         QMessageBox.information(self.w, 'LinkWatch · Keyboard shortcuts',
-            'Alt+1 through Alt+6    Open a dashboard section\n'
+            f'Alt+1 through Alt+{self.w.tabs.count()}    Open a dashboard section\n'
             'Ctrl+Tab / Ctrl+Shift+Tab    Next / previous section\n'
             'Ctrl+M    Compact monitor or full dashboard\n'
-            'Ctrl+,    Preferences\nCtrl+F    Search events or live sockets\n'
+            'Ctrl+,    Preferences\nCtrl+F    Search events, sockets or firewall entries\n'
             'Ctrl+C    Copy selected event or endpoint\n'
             '← / →    Inspect traffic samples with chart focus\n'
             '↑ / ↓    Move between table rows\nEsc    Close details or return to the dashboard\n'
             'F1    Keyboard shortcuts\nCtrl+Q    Quit monitoring')
 
     def go(self, index):
+        if index >= self.w.tabs.count():
+            return
         if self.compact:
             self.set_compact(False)
         self.w.tabs.setCurrentIndex(index)
@@ -990,7 +992,9 @@ class TraceDashboard(QObject):
         w = self.w
         if self.compact:
             self.set_compact(False)
-        if w.tabs.currentWidget() is w.activity and w.activity.view != 3:
+        if w.tabs.currentWidget() is w.firewall_page:
+            field = w.firewall_page.search
+        elif w.tabs.currentWidget() is w.activity and w.activity.view != 3:
             field = w.activity.search
         else:
             w.tabs.setCurrentWidget(w.events_page)
@@ -1003,6 +1007,7 @@ class TraceDashboard(QObject):
         menu = QMenu(w)
         menu.addAction('Preferences…', w.open_preferences)
         menu.addAction('Select adapters…', lambda: w.open_preferences(adapters=True))
+        menu.addAction('Wi-Fi networks…', lambda: w.open_wifi())
         menu.addAction('Compact monitor', lambda: self.set_compact(True))
         if w.tabs.currentWidget() is not w.general:
             menu.addAction('Hide live graph' if self.pin.isChecked() else 'Pin live graph', self.pin.click)
@@ -1044,6 +1049,7 @@ class TraceDashboard(QObject):
         w.footer.setObjectName('traceFooter' if enabled else 'legacyFooter')
         w.tabs.setObjectName('traceTabs' if enabled else '')
         w.tabs.tabBar().setObjectName('traceNav' if enabled else '')
+        w.tabs.tabBar().setProperty('extended', w.tabs.count() > 6)
         w.focus_choice.setObjectName('traceFocus' if enabled else '')
         w.prefs.setObjectName('traceTool' if enabled else '')
         for title in (w.hardware_title, w.outage_title, w.event_title):
@@ -1063,6 +1069,24 @@ class TraceDashboard(QObject):
             nested = panel.parentWidget().objectName() in ('activityPane', 'panel', 'tracePage', 'traceGap')
             panel.ground = (c.panel if nested else c.bg) if axi else ''
 
+    def firewall_count(self):
+        w = self.w
+        if w.tabs.indexOf(w.firewall_page) >= 0:
+            self.fit()
+
+    def access_label(self):
+        w = self.w
+        axi = self.enabled and bool(w.colors.ink)
+        if w.wifi_window and w.wifi_window.mutating:
+            label = 'Changing Wi-Fi'
+        elif w.firewall_page.writing:
+            label = 'Applying firewall change'
+        elif w.firewall_page.unlocked:
+            label = 'Firewall admin'
+        else:
+            label = 'Read-only' if self.enabled else '·  read-only monitoring'
+        w.read_only.setText(label.upper() if axi else label)
+
     def apply(self, enabled):
         w = self.w
         c = w.colors
@@ -1075,7 +1099,7 @@ class TraceDashboard(QObject):
         self.home.layout().setSpacing(7 if axi else 10)
         self.recent.open_log.setText('OPEN LOG  →' if axi else 'Open log  →')
         w.banner.setVisible(not enabled)
-        w.legacy_summary.setVisible(not enabled)
+        w.legacy_summary.setVisible(not enabled and w.tabs.currentWidget() is not w.firewall_page)
         w.general.legacy.setVisible(not enabled)
         self.home.setVisible(enabled)
         w.prefs.setIcon(icon('settings', c.muted, 19, axi=bool(c.ink)) if enabled else QIcon())
@@ -1114,10 +1138,10 @@ class TraceDashboard(QObject):
                 foot.removeWidget(item)
                 foot.insertWidget(-1 if enabled else 2+position, item)
             QWidget.setTabOrder(*links)
-        w.read_only.setText('READ-ONLY' if axi else 'Read-only' if enabled else '·  read-only monitoring')
+        self.access_label()
         for shortcut in self.shortcuts:
-            shortcut.setEnabled(enabled)
-        for i, glyph in enumerate(GLYPHS):
+            shortcut.setEnabled(enabled and (shortcut.key() != QKeySequence('Alt+7') or w.tabs.count() == 7))
+        for i, glyph in enumerate(GLYPHS[:w.tabs.count()]):
             w.tabs.setTabIcon(i, icon(glyph, c.muted, 17, c.ink or c.accent, axi=bool(c.ink)) if enabled else QIcon())
             w.tabs.setTabToolTip(i, PAGES[i].replace('&&', '&') if enabled else '')
         w.tabs.setIconSize(QSize(17, 17))
@@ -1195,6 +1219,7 @@ class TraceDashboard(QObject):
 
     def show_page(self):
         w = self.w
+        w.legacy_summary.setVisible(not self.enabled and w.tabs.currentWidget() is not w.firewall_page)
         general = w.tabs.currentWidget() is w.general
         pinned = self.enabled and not self.compact and not general and self.pin.isChecked()
         self.pin.setVisible(self.enabled and not general)
@@ -1220,9 +1245,15 @@ class TraceDashboard(QObject):
         w = self.w
         axi = self.enabled and bool(w.colors.ink)
         small = w.width() < 1010
-        narrow_tabs = small or (axi and w.width() < w.tabs.tabBar().full_width(PAGES) + 30)
+        count = w.tabs.count()
+        total = len(w.firewall_page.watch.history)
+        label = f'Firewall · {total}' if total else 'Firewall'
+        captions = (*PAGES[:-1], label)[:count]
+        narrow_tabs = small or ((axi or count > 6) and w.width() < w.tabs.tabBar().full_width(captions) + 30)
         short = w.height() < 760
-        for i, name in enumerate(SHORT if self.enabled and narrow_tabs else PAGES):
+        if (self.enabled or count > 6) and narrow_tabs:
+            captions = (*SHORT[:-1], label)[:count]
+        for i, name in enumerate(captions):
             if w.tabs.tabText(i) != name:
                 w.tabs.setTabText(i, name)
         self.clock_icon.setVisible(self.enabled and not small)

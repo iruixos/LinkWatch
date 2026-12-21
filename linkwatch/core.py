@@ -24,7 +24,7 @@ from .appearance import ACCENTS, DEFAULT_HIGHLIGHT, THEME_NAMES, UI_STYLES, vali
 if TYPE_CHECKING:
     from .neighbors import NeighborSnapshot
 
-VERSION = '1.1.0-beta.12'
+VERSION = '1.1.0-beta.13'
 IS_BETA = '-beta.' in VERSION
 APP = 'iruixos LinkWatch Beta' if IS_BETA else 'iruixos LinkWatch'
 # A separate beta download has its own settings, event database and login
@@ -157,6 +157,14 @@ class Settings:
     # The original key belongs to Legacy and remains usable by older builds.
     # Until the two colours differ, both inherit the user's existing choice.
     trace_developer_highlight: str | None = None
+    firewall_enabled: bool = False
+    firewall_backend: str = 'auto'
+    firewall_snapshot_days: int = 7
+    threat_ips: bool = False
+    threat_domains: bool = False
+    threat_hagezi_ips: bool = False
+    threat_hagezi_domains: bool = False
+    threat_blocked: bool = False
 
     @property
     def interfaces(self) -> tuple[str, ...]:
@@ -172,6 +180,12 @@ class Settings:
         return self.highlight_for(self.ui_style) if self.theme == 'The Developer' else self.accent
 
     def __post_init__(self):
+        if (type(self.firewall_snapshot_days) is not int or self.firewall_snapshot_days not in (0, 1, 7, 30, 90)
+                or self.firewall_backend not in ('auto', 'ufw', 'firewalld', 'nftables')
+                or any(type(flag) is not bool for flag in
+                       (self.firewall_enabled, self.threat_ips, self.threat_domains,
+                        self.threat_hagezi_ips, self.threat_hagezi_domains, self.threat_blocked))):
+            raise ValueError('Invalid firewall preferences.')
         if self.ui_style not in UI_STYLES:
             raise ValueError('Unknown UI style.')
         if self.table_density not in ('Standard', 'Compact') or type(self.reduce_motion) is not bool:
@@ -299,6 +313,14 @@ class Settings:
                    trace_developer_highlight=data.get('trace_developer_highlight'),
                    monitored=monitored, tunnel_modes=data.get('tunnel_modes', {}),
                    vpn_notifications=data.get('vpn_notifications', True),
+                   firewall_enabled=data.get('firewall_enabled', False),
+                   firewall_backend=data.get('firewall_backend', 'auto'),
+                   firewall_snapshot_days=data.get('firewall_snapshot_days', 7),
+                   threat_ips=data.get('threat_ips', False),
+                   threat_domains=data.get('threat_domains', False),
+                   threat_hagezi_ips=data.get('threat_hagezi_ips', False),
+                   threat_hagezi_domains=data.get('threat_hagezi_domains', False),
+                   threat_blocked=data.get('threat_blocked', False),
                    ui_style=style if style in UI_STYLES else defaults.ui_style)
 
     def save(self, path: Path | None = None) -> None:

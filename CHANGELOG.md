@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.1.0-beta.13 · December 21, 2026
+
+**The Big One** brings Wi-Fi access point selection and optional firewall management to LinkWatch.
+
+- Open **Adapters & VPN → Wi-Fi…**. Scan on a chosen wireless interface and compare access points by SSID, BSSID, signal history, band, channel and security.
+- Review a connection to a specific access point, disconnect, edit a saved profile or forget it. New connections are temporary by default. NetworkManager handles credentials.
+- **Preferences → Firewall** shows manager status. The tab and all lists start off. LinkWatch leaves the system firewall’s on/off state and routing table alone.
+
+- Use Admin to edit supported UFW, firewalld and nftables rules and policies. Compare the current and proposed settings in Review. Higher-risk changes require typing **APPLY**.
+- Right-click a connection, listening port or application socket to prepare a rule. A rule can affect other apps that use the same endpoint.
+- Verify a change and review its inverse where possible. Capture manual snapshots or restore a view from before a change. Retention defaults to seven days with session-only, 1, 30 and 90 day options.
+- Turn on individual IPsum, ShadowWhisperer or HaGeZi lists for local alerts. Selected lists refresh daily. Matches are advisory and never change rules.
+- Applying changes carries a risk of lost access, exposed services, interrupted transfers or data loss. Read the notice in Preferences and keep a way to recover locally.
+
 ## 1.1.0-beta.12 · December 21, 2026
 
 **Network activity** now charts usage by application. Select an app in **Applications** and choose **View history**, or select a row in **Usage**.

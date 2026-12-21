@@ -1,0 +1,460 @@
+"""Exercise the real widgets offline. No native authorization or tool execution."""
+from contextlib import ExitStack
+from dataclasses import replace
+import os
+import unittest
+from unittest.mock import patch
+
+os.environ.setdefault('QT_QPA_PLATFORM','offscreen')
+try:
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication, QDialog, QMessageBox, QMenu
+    from linkwatch import app, firewall_access as access
+    from linkwatch.activity import Row
+    from linkwatch.activitycontroller import ViewState
+    from linkwatch.firewall import Change, FirewallError, Spec, plan
+    from linkwatch.firewall_editor import PolicyEditor, ReviewDialog, RuleEditor, SnapshotDialog
+    from linkwatch.firewall_history import restore_plans
+    from linkwatch.preferences import SettingsDialog
+    from test_activity import example, sample
+    from test_firewall import HOST, add, ufw, zones
+    from test_multimonitor import dashboard, settings
+    from test_usage import flow
+except ModuleNotFoundError as exc:
+    if exc.name != 'PySide6':
+        raise
+    QApplication=None
+
+
+@unittest.skipIf(QApplication is None,'Requires PySide6')
+class Interface(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.qt=QApplication.instance() or QApplication([])
+        cls.qt.setStyle('Fusion')
+
+    def setUp(self):
+        self.stack=ExitStack()
+        self.addCleanup(self.stack.close)
+        self.report=ufw(('22/tcp','ALLOW IN','192.0.2.0/24'),('OpenSSH','LIMIT IN','Anywhere'))
+        self.probe=self.stack.enter_context(patch.object(access,'inspect',return_value=self.report))
+        self.system=self.stack.enter_context(patch('linkwatch.preferences.inspect_firewall',return_value=self.report))
+        self.write=self.stack.enter_context(patch.object(access,'commit',return_value='Request accepted'))
+        self.restore=self.stack.enter_context(patch.object(access,'restore',return_value='Restored'))
+        self.stack.enter_context(patch.object(access,'surroundings',return_value=HOST))
+        self.stack.enter_context(patch('linkwatch.threatwatch.load',side_effect=AssertionError('unexpected download')))
+        self.stack.enter_context(patch('linkwatch.threatwatch.inspect',side_effect=AssertionError('unexpected read')))
+        self.stack.enter_context(patch.object(app,'save_preferences'))
+
+    def open(self,enabled=True):
+        env=self.stack.enter_context(dashboard(self.qt,replace(settings(),firewall_enabled=enabled)))
+        self.w=env.window
+        self.page=self.w.firewall_page
+        self.w.resize(1050,735)
+        self.qt.processEvents()
+        return self.page
+
+    def wait(self,request=None):
+        timer=request or self.page.job
+        for _ in range(125):
+            self.qt.processEvents()
+            if not timer.isActive():
+                return
+            QTest.qWait(12)
+        self.fail('System request did not finish')
+
+    def unlock(self):
+        page=self.open()
+        self.w.tabs.setCurrentWidget(page)
+        self.wait()
+        self.assertFalse(page.unlocked)
+        self.assertTrue(page.admin.isEnabled())
+        self.assertFalse(any(b.isEnabled() for b in page.actions[:5]))
+        page.admin.click()
+        self.wait()
+        self.assertTrue(page.unlocked)
+        self.assertTrue(page.snapshots.isEnabled())
+        self.assertIn('admin',self.w.read_only.text().lower())
+        return page
+
+    def test_disabled_and_enable_rollback_saved_switch_and_legacy(self):
+        page=self.open(False)
+        self.assertEqual(self.w.tabs.count(),6)
+        self.assertEqual(self.w.tabs.indexOf(page),-1)
+        self.assertFalse(self.w.activity.firewall_enabled)
+        self.probe.assert_not_called()
+        self.system.assert_not_called()
+        enabled=replace(self.w.settings,firewall_enabled=True)
+        app.save_preferences.side_effect=OSError()
+        with patch.object(QMessageBox,'warning'):
+            self.w._save_editor_settings(enabled,None)
+        self.assertEqual(self.w.tabs.count(),6)
+        app.save_preferences.side_effect=None
+        self.w._save_editor_settings(enabled,None)
+        self.assertEqual(self.w.tabs.count(),7)
+        self.assertTrue(self.w.activity.firewall_enabled)
+        self.w.trace.go(6)
+        self.wait()
+        self.assertIs(self.w.tabs.currentWidget(),page)
+        self.w.apply_theme('The Developer','#ffc33d','Legacy')
+        self.assertEqual(self.w.tabs.tabText(6),'Firewall')
+        self.w._save_editor_settings(replace(enabled,firewall_enabled=False),None)
+        self.assertEqual(self.w.tabs.count(),6)
+        self.assertFalse(self.w.activity.firewall_enabled)
+        self.assertFalse(page.active or page.watch.selected)
+        self.write.assert_not_called()
+
+    def test_preferences_disclaimer_protected_status_and_off_defaults(self):
+        self.open(False)
+        w=self.w
+        dlg=SettingsDialog(w.settings,w,dict(w.adapters),lambda:w.current)
+        dlg.show()
+        self.system.assert_not_called()
+        dlg.sections.setCurrentRow(dlg.firewall_index)
+        self.wait(dlg.firewall_request)
+        self.system.assert_called_once_with('auto',admin=False)
+        self.assertIn('Active',dlg.manager_state.text())
+        dlg.verify.click()
+        self.wait(dlg.firewall_request)
+        self.system.assert_called_with('auto',admin=True)
+        self.assertFalse(dlg.module.isChecked() or dlg.feed_ips.isEnabled() or dlg.acknowledge.isEnabled())
+        dlg.module.click()
+        with patch.object(QMessageBox,'warning') as warning:
+            dlg.validate()
+            warning.assert_called_once()
+        self.assertFalse(dlg.settings().firewall_enabled)
+        dlg.acknowledge.click()
+        dlg.feed_domains.click()
+        dlg.hagezi_ips.click()
+        dlg.include_blocked.click()
+        dlg.retention.setCurrentIndex(dlg.retention.findData(30))
+        new=dlg.settings()
+        self.assertTrue(new.firewall_enabled and new.threat_domains and new.threat_hagezi_ips and new.threat_blocked)
+        self.assertFalse(new.threat_hagezi_domains or new.threat_ips)
+        self.assertEqual(new.firewall_snapshot_days,30)
+        dlg.module.click()
+        self.assertFalse(any(x.isChecked() for x in dlg.feed_options))
+        self.assertFalse(dlg.acknowledge.isChecked())
+        dlg.restore_defaults()
+        self.assertEqual(dlg.settings().firewall_snapshot_days,7)
+        self.assertFalse(dlg.settings().firewall_enabled)
+        dlg.reject()
+        self.probe.assert_not_called()
+        self.write.assert_not_called()
+
+    def test_expiry_leaving_tab_and_hide_drop_authority(self):
+        page=self.unlock()
+        page.table.selectRow(0)
+        self.assertTrue(page.actions[1].isEnabled())
+        page.table.selectRow(1)
+        self.assertFalse(page.actions[2].isEnabled())
+        page.watch.report=page.report
+        page.expires=0
+        page._tick()
+        self.assertFalse(page.unlocked or page.report)
+        self.assertIsNone(page.watch.report)
+        page.refresh()
+        self.wait()
+        page.admin.click()
+        self.wait()
+        self.w.tabs.setCurrentWidget(self.w.general)
+        self.assertFalse(page.unlocked or page.report)
+        self.w.tabs.setCurrentWidget(page)
+        self.wait()
+        page.admin.click()
+        self.wait()
+        self.w.hide()
+        self.assertFalse(page.unlocked or page.report)
+        self.write.assert_not_called()
+
+    def test_unavailable_and_cancelled_admin_are_safe(self):
+        page=self.open()
+        self.probe.side_effect=[self.report,FirewallError('Authorization cancelled')]
+        self.w.tabs.setCurrentWidget(page)
+        self.wait()
+        page.admin.click()
+        self.wait()
+        self.assertFalse(page.unlocked)
+        self.assertIsNone(page.report)
+        self.assertIn('cancelled',page.status.text())
+        self.assertFalse(page.actions[0].isEnabled())
+        self.write.assert_not_called()
+
+    def test_context_freezes_socket_rejects_stale_and_asks_for_ambiguous_direction(self):
+        page=self.open()
+        w=self.w
+        p=w.activity
+        w.tabs.setCurrentWidget(p)
+        p.controller.timer.stop()
+        row=Row(4,example(),1,3)
+        p.present(ViewState((row,),'Live','',3))
+        self.qt.processEvents()
+        idx=p.model.index(0,0)
+        self.assertTrue(idx.isValid())
+        point=p.table.visualRect(idx).center()
+        p.table.customContextMenuRequested.emit(point)
+        menu=next(m for m in p.findChildren(QMenu) if m.isVisible())
+        self.assertEqual(menu.actions()[0].text(),'Create firewall rule…')
+        p.present(ViewState((),'Live','',4))
+        menu.actions()[0].trigger()
+        menu.close()
+        self.wait()
+        self.assertIs(w.tabs.currentWidget(),page)
+        self.assertEqual(page.draft.peer,'203.0.113.4')
+        self.assertEqual(page.draft.direction,'')
+        editor=RuleEditor(page,self.report,draft=page.draft)
+        self.assertEqual(editor.direction.currentData(),'')
+        editor.prepare()
+        self.assertFalse(editor.proposal)
+        editor.direction.setCurrentIndex(editor.direction.findData('in'))
+        self.assertEqual(editor.port.text(),'52021')
+        editor.direction.setCurrentIndex(editor.direction.findData('out'))
+        self.assertEqual(editor.port.text(),'443')
+        editor.action.setCurrentIndex(editor.action.findData('deny'))
+        editor.prepare()
+        self.assertEqual(editor.proposal.change.spec,Spec('out','deny','203.0.113.4','tcp',443))
+        p.present(ViewState((replace(row,stale=True),),'Stale','',4))
+        self.assertIsNone(p._firewall_draft(p.table,p.model.index(0,0)))
+        self.write.assert_not_called()
+
+    def test_application_socket_leaf_and_listening_port(self):
+        self.open()
+        p=self.w.activity
+        self.w.tabs.setCurrentWidget(p)
+        p.views.button(2).click()
+        c=p.controller
+        c.timer.stop()
+        s=flow()
+        c._accept(replace(sample(s,t=1),boot=c.boot,generation=c.generation))
+        c._accept(replace(sample(replace(s,tcp_bytes=(8001000,9003000)),t=3),boot=c.boot,generation=c.generation))
+        tree=p.applications
+        root=tree.entries.index(0,0)
+        child=tree.entries.index(0,0,root)
+        leaf=tree.entries.index(0,0,child)
+        self.assertTrue(leaf.isValid())
+        self.assertIsNone(p._firewall_draft(tree,root))
+        self.assertIsNone(p._firewall_draft(tree,child))
+        self.assertEqual(p._firewall_draft(tree,leaf).peer_port,443)
+        p.views.button(1).click()
+        p.present(ViewState((Row(5,replace(example(state=10),peer=None),1,3),),'Live','',3))
+        listener=p._firewall_draft(p.table,p.model.index(0,0))
+        self.assertEqual((listener.direction,listener.peer,listener.local_port),('in','',52021))
+        editor=RuleEditor(self.page,self.report,draft=listener)
+        self.assertFalse(editor.any_peer.isChecked())
+        editor.prepare()
+        self.assertIsNone(editor.proposal)
+
+    def test_review_dialog_risky_changes_need_exact_phrase_and_button(self):
+        page=self.open()
+        for change in (add(self.report,Spec('out','deny','192.0.2.1','udp',53)),
+                       add(self.report,Spec('out','deny','0.0.0.0/0')),
+                       plan(self.report,Change('Delete',self.report.scopes[0],original=self.report.rules[0])),
+                       plan(self.report,Change('Policy',self.report.scopes[1],value='deny'))):
+            dialog=ReviewDialog(page,change,HOST)
+            dialog.show()
+            self.qt.processEvents()
+            self.assertIn('Current',[c.text() for c in dialog.cells])
+            self.assertIn('Proposed',[c.text() for c in dialog.cells])
+            self.assertTrue(dialog.confirmation.isVisible())
+            for value in ('','apply','APPLY ','yes','APPLY!'):
+                dialog.confirmation.setText(value)
+                self.assertFalse(dialog.next.isEnabled())
+                dialog.confirm()
+                self.assertTrue(dialog.isVisible())
+            dialog.confirmation.setText('APPLY')
+            self.assertTrue(dialog.next.isEnabled())
+            QTest.keyClick(dialog.confirmation,Qt.Key.Key_Return)
+            self.assertTrue(dialog.isVisible())
+            dialog.next.click()
+            self.assertEqual(dialog.result(),QDialog.DialogCode.Accepted)
+        self.write.assert_not_called()
+
+    def test_deletion_cancel_approval_verify_and_inverse(self):
+        page=self.unlock()
+        page.table.selectRow(0)
+        with patch.object(ReviewDialog,'exec',return_value=QDialog.DialogCode.Rejected):
+            page.actions[2].click()
+            self.wait()
+        self.write.assert_not_called()
+        def accept(d):
+            d.confirmation.setText('APPLY')
+            d.next.click()
+            return d.result()
+        with patch.object(ReviewDialog,'exec',accept):
+            page.actions[2].click()
+            self.wait()
+        self.write.assert_called_once()
+        self.assertEqual(self.write.call_args.args[0].change.operation,'Delete')
+        self.assertEqual(self.write.call_args.args[2],'APPLY')
+        self.assertIs(self.write.call_args.kwargs['history'],page.history)
+        self.assertFalse(page.unlocked)
+        self.assertTrue(page.verify_button.isVisible())
+        self.probe.return_value=ufw(('OpenSSH','LIMIT IN','Anywhere'))
+        page.verify_button.click()
+        self.wait()
+        self.assertTrue(page.unlocked)
+        self.assertFalse(page.undo.isVisible())  # An append would change rule order.
+        self.assertIn('Verified',page.status.text())
+
+
+    def test_snapshot_capture_manual_and_restore_use_a_distinct_final_review(self):
+        page=self.unlock()
+        with patch.object(SnapshotDialog,'exec',side_effect=[QDialog.DialogCode.Rejected]):
+            page.snapshots.click()
+            self.wait()
+        self.assertEqual(page.history.records(self.report),([],0))
+        def take_or_close(dialog):
+            if dialog.entries:
+                dialog.reject()
+            else:
+                dialog._take()
+            return dialog.result()
+        with patch.object(SnapshotDialog,'exec',take_or_close):
+            page.snapshots.click()
+            self.wait()
+        saved=page.history.records(self.report)[0][0]
+        self.assertEqual(saved.source,'Manual')
+        dialog=SnapshotDialog(page,self.report,[saved],0,7)
+        self.assertFalse(dialog.next.isEnabled())
+        dialog.reject()
+        changed=ufw(('22/tcp','DENY IN','192.0.2.0/24'),('OpenSSH','LIMIT IN','Anywhere'),
+                    ('198.51.100.8 5050/tcp','DENY OUT','Anywhere'))
+        self.probe.return_value=changed
+        page.refresh()
+        self.wait()
+        page.admin.click()
+        self.wait()
+        def review(dialog):
+            dialog._review()
+            return dialog.result()
+        def confirm(dialog):
+            self.assertIn('Review restore',dialog.windowTitle())
+            self.assertTrue(dialog.warnings)
+            self.assertFalse(dialog.next.isEnabled())
+            self.assertIn('From snapshot',[c.text() for c in dialog.cells])
+            dialog.confirmation.setText('APPLY')
+            dialog.next.click()
+            return dialog.result()
+        with patch.object(SnapshotDialog,'exec',review),patch.object(ReviewDialog,'exec',confirm):
+            page.snapshots.click()
+            self.wait()
+        self.restore.assert_called_once()
+        args=self.restore.call_args.args
+        self.assertEqual(args[1:5],(saved,restore_plans(changed,saved.report),HOST,'APPLY'))
+        self.assertFalse(page.unlocked)
+        self.write.assert_not_called()
+
+    def test_verified_undo_goes_back_through_review(self):
+        page=self.unlock()
+        proposed=add(self.report)
+        self.assertFalse(page.undo.isVisible())
+        with patch.object(ReviewDialog,'exec',return_value=QDialog.DialogCode.Accepted):
+            page._review(proposed)
+            self.wait()
+        self.probe.return_value=ufw(('22/tcp','ALLOW IN','192.0.2.0/24'),('OpenSSH','LIMIT IN','Anywhere'),
+                                   ('198.51.100.8 5050/tcp','DENY OUT','Anywhere'))
+        page.verify_button.click()
+        self.wait()
+        self.assertTrue(page.undo.isVisible())
+        with patch.object(ReviewDialog,'exec',return_value=QDialog.DialogCode.Rejected) as review:
+            page.undo.click()
+            self.wait()
+            review.assert_called_once()
+        self.write.assert_called_once()
+        self.assertTrue(page.unlocked)
+
+    def test_change_logging_and_defaults_require_review(self):
+        page=self.unlock()
+        page.views.button(1).click()
+        page.table.selectRow(0)
+        self.assertTrue(page.actions[3].isEnabled())
+        self.assertTrue(page.actions[4].isEnabled())
+        def select(dialog):
+            dialog.next.click()
+            return dialog.result()
+        with patch.object(PolicyEditor,'exec',select),patch.object(
+                ReviewDialog,'exec',return_value=QDialog.DialogCode.Rejected) as review:
+            page.actions[3].click()
+            self.wait()
+            page.actions[4].click()
+            self.wait()
+        self.assertEqual(review.call_count,2)
+        self.write.assert_not_called()
+
+    def test_editor_does_not_broaden_zero_port_or_network(self):
+        page=self.open()
+        d=RuleEditor(page,self.report)
+        d.direction.setCurrentIndex(d.direction.findData('out'))
+        d.action.setCurrentIndex(d.action.findData('deny'))
+        for host,port in [('192.0.2.1/24','53'),('','53'),('192.0.2.1','0'),('192.0.2.1','655350')]:
+            d.port.setText(port)
+            d.peer.setText(host)
+            d.prepare()
+            self.assertIsNone(d.proposal)
+        d.port.setText('53')
+        d.prepare()
+        self.assertEqual(d.proposal.change.spec.port,53)
+        d=RuleEditor(page,zones())
+        d.direction.setCurrentIndex(d.direction.findData('out'))
+        self.assertIsNone(d.scope.currentData())
+        self.assertIn('Policies',d.note.text())
+        d.reject()
+
+    def test_compact_and_large_layouts_in_both_styles(self):
+        page=self.unlock()
+        for style in ('Trace','Legacy'):
+            for theme in ('Dark','Skyline','The Developer'):
+                self.w.apply_theme(theme,ui_style=style)
+                for size in ((840,680),(1360,906)):
+                    self.w.resize(*size)
+                    for i in range(3):
+                        page.views.button(i).click()
+                        self.qt.processEvents()
+                        self.assertGreaterEqual(page.width(),700)
+                        self.assertGreaterEqual(page.stack.currentWidget().height(),80,(style,theme,size,i))
+                        self.assertTrue(page.admin.isVisible())
+                        self.assertLessEqual(page.admin.geometry().right(),page.width())
+                        self.assertGreater(page.search.width(),90)
+                        if style=='Trace' and theme=='The Developer':
+                            bar=self.w.tabs.tabBar()
+                            self.assertGreaterEqual(bar.tabRect(0).left(),0)
+                            self.assertLessEqual(bar.tabRect(6).right(),bar.width())
+
+    def test_outbound_draft_waits_for_firewalld_inventory_before_choosing_policies(self):
+        from linkwatch.firewall import Draft
+        page=self.open()
+        self.probe.side_effect=[zones(),zones(view=2)]
+        draft=Draft('Browser','192.0.2.1','tcp',57812,443,'out')
+        self.w._firewall_draft(draft)
+        self.wait()
+        self.assertEqual(page.view.currentIndex(),2)
+        self.assertEqual(page.report.view,2)
+        self.assertFalse(page.unlocked)
+        self.assertEqual(page.draft,draft)
+        self.assertTrue(all(not c.args[2] for c in self.probe.call_args_list))
+        page.view.setCurrentIndex(0)
+        self.probe.side_effect=None
+        self.wait()
+        self.assertEqual(page.view.currentIndex(),0)
+
+    def test_alert_count_and_private_notification_open_the_list(self):
+        from linkwatch.firewall import Draft
+        from linkwatch.threats import Alert
+        page=self.open()
+        self.w.settings=replace(self.w.settings,notifications=True)
+        draft=Draft('Browser','192.0.2.11','tcp',45678,443,'out')
+        page.watch.history.append(Alert(100.,draft,draft.peer,'IPsum','Rules unverified'))
+        page.watch.changed.emit()
+        self.assertEqual(self.w.tabs.tabText(6),'Firewall · 1')
+        with patch.object(self.w.tray,'isVisible',return_value=True),patch.object(self.w.tray,'showMessage') as notice:
+            page.watch.alert.emit()
+            self.assertNotIn(draft.peer,str(notice.call_args))
+            notice.assert_called_once()
+        with patch.object(self.w,'show_window'):
+            self.w._notice_clicked()
+        self.wait()
+        self.assertIs(self.w.tabs.currentWidget(),page)
+        self.assertEqual(page.section,2)
+        page.watch.clear()
+        self.assertEqual(self.w.tabs.tabText(6),'Firewall')
