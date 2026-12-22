@@ -14,6 +14,7 @@ from logging.handlers import RotatingFileHandler
 import os
 from pathlib import Path
 import sys
+from threading import Event as StopEvent
 import time
 
 from PySide6.QtCore import (QEvent, QObject, QProcess, QTimer, Qt, Signal, QUrl, QLockFile, QMetaObject, Q_ARG,
@@ -23,7 +24,7 @@ from PySide6.QtGui import (QColor, QDesktopServices, QIcon, QPainter, QPalette, 
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QGridLayout, QLabel, QPushButton, QLineEdit, QDialog,
-    QFrame, QTableWidget, QTableWidgetItem,
+    QFrame, QTableView,
     QHeaderView, QAbstractItemView, QPlainTextEdit, QSystemTrayIcon, QMenu,
     QMessageBox, QFileDialog, QScrollArea, QSizePolicy, QTabWidget)
 
@@ -39,7 +40,8 @@ from .startup import APP_ID, save_preferences
 from .monitor import DeviceWatch
 from .traffic import TrafficClassifier
 from .trafficgraph import TrafficGraph
-from .trace import TraceDashboard
+from .jobs import Request
+from .trace import EventModel, OutageModel, TraceDashboard
 from .tracewidgets import AdapterTitle, trace_style
 from .traceaxi import TraceChoice, TracePanel, TraceTabBar
 from .brandcredit import BrandCredit, VersionButton
@@ -48,7 +50,7 @@ from .header_art import brand_icon
 from .updates import EXIT_UPDATE, UpdateDialog, parent_channel
 from .core import (APP, PROFILE, VERSION, Settings, Event, Store, LABELS,
     config_dir, state_dir, boot_id, snapshot, journal_event,
-    changes, counter_delta, byte_rates, duration, local_time, export_csv, csv_text, sampled_uptime)
+    changes, counter_delta, byte_rates, duration, local_time, export_csv, csv_text, read_uptime, sampled_uptime, search_events)
 from .hardware import collect, hardware_changes, Hardware, SUMMARY, module_alarms
 from .neighbors import collect_neighbors
 from .discovery import (discover, inventory_signature, startup_selection, bind_adapter, choose_interface,
@@ -429,13 +431,19 @@ class MainWindow(QMainWindow):
         self.stats_revision = -1
         self.event_revision = -1
         self.displayed_rows = []
+        self.event_key = None
         self.stats = None
         self.allow_close = False
         self.session_start = time.monotonic()
         self.hw_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix='linkwatch-hardware')
         self.outage_revision = -1
         self.outage_rows = []
-        self.uptime_at = 0.0
+        self.uptime_job = Request(self)
+        self.uptime_stop = StopEvent()
+        self.uptime_key = None
+        self.uptime_due = {}
+        self.uptime_results = {}
+        self.uptime_status = ''
         self.prune_at = 0.0
         self.setWindowTitle(f'{APP}  ·  {VERSION}')
         self.resize(1160, 830)
@@ -605,8 +613,9 @@ class MainWindow(QMainWindow):
         for widget in (self.scope, self.severity, self.source, self.search, export):
             bar.addWidget(widget)
         history_box.addLayout(bar)
-        self.table = QTableWidget(0, 5)
-        self.table.setHorizontalHeaderLabels(['Local time', 'Severity', 'Source', 'Event', 'Details'])
+        self.table = QTableView()
+        self.event_model = EventModel(self.table)
+        self.table.setModel(self.event_model)
         self.table.setAlternatingRowColors(True)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -618,13 +627,17 @@ class MainWindow(QMainWindow):
         # at least two complete rows under the column headings.
         self.table.setMinimumHeight(110)
         h = self.table.horizontalHeader()
+        # Do not format the entire history to size columns on each layout.
+        h.setResizeContentsPrecision(24)
+        h.moveSection(h.visualIndex(5), 1)
+        h.setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
         h.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         h.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         h.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
         h.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
         h.setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
         self.table.setWordWrap(False)
-        self.table.itemSelectionChanged.connect(self.show_selected)
+        self.table.selectionModel().selectionChanged.connect(self.show_selected)
         self.event_content = QHBoxLayout()
         self.event_content.addWidget(self.table, 1)
         history_box.addLayout(self.event_content, 1)
@@ -654,6 +667,7 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self.hardware_page, 'Hardware diagnostics')
         self.activity = ActivityPage(self.boot, data_path=self.store.path.with_name('activity.sqlite3'))
         self.activity.configure(self.settings)
+        self.activity.lists_requested.connect(lambda: self.open_preferences(lists=True))
         self.activity.usage.preferences.connect(lambda: self.open_preferences(monitoring=True))
         self.activity.clear_failed.connect(lambda: QMessageBox.warning(
             self, APP, 'Could not clear saved usage. Check access to the data folder and try again. '
@@ -667,6 +681,8 @@ class MainWindow(QMainWindow):
         self.overview.history_requested.connect(self.show_vpn_history)
         self.tabs.addTab(self.overview, 'Adapters && VPN')
         self.firewall_page = FirewallPage(self.tabs, self.store.path.parent / 'firewall-snapshots')
+        toolbar.insertWidget(toolbar.indexOf(self.prefs), self.firewall_page.admin)
+        self.firewall_page.lists_requested.connect(lambda: self.open_preferences(lists=True))
         self.firewall_page.preferences.connect(lambda: self.open_preferences(firewall=True))
         self.firewall_page.notify.connect(self._threat_notice)
         self.activity.firewall_requested.connect(self._firewall_draft)
@@ -700,10 +716,20 @@ class MainWindow(QMainWindow):
         self.trace = TraceDashboard(self)
         self.firewall_page.access_changed.connect(self.trace.access_label)
         self.firewall_page.watch.changed.connect(self.trace.firewall_count)
+        self.firewall_page.watch.history_changed.connect(self.trace.firewall_count)
         dashboard.setWidget(body)
         for widget in (self.scope, self.severity, self.source):
             widget.currentIndexChanged.connect(self.invalidate_history)
-        self.search.textChanged.connect(self.invalidate_history)
+        self.history_job = Request(self)
+        self.history_job.setInterval(25)
+        self.history_pending = None
+        self.history_again = False
+        self.history_delay = QTimer(self)
+        self.history_delay.setSingleShot(True)
+        self.history_delay.setInterval(175)
+        self.history_delay.timeout.connect(self.invalidate_history)
+        self.search.textChanged.connect(self._history_search)
+        self.search.returnPressed.connect(self.invalidate_history)
 
     def build_outages(self):
         panel = TracePanel()
@@ -727,8 +753,9 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.stability)
         self.outage_chart = OutageChart()
         layout.addWidget(self.outage_chart)
-        self.outage_table = QTableWidget(0,5)
-        self.outage_table.setHorizontalHeaderLabels(['Link lost (local)', 'Restored (local)', 'Duration', 'Boot', 'Recovery'])
+        self.outage_table = QTableView()
+        self.outage_model = OutageModel(self.outage_table)
+        self.outage_table.setModel(self.outage_model)
         self.outage_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.outage_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.outage_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
@@ -736,9 +763,10 @@ class MainWindow(QMainWindow):
         self.outage_table.verticalHeader().hide()
         self.outage_table.setWordWrap(False)
         h = self.outage_table.horizontalHeader()
+        h.setResizeContentsPrecision(24)
         for i in range(4): h.setSectionResizeMode(i,QHeaderView.ResizeMode.ResizeToContents)
         h.setSectionResizeMode(4,QHeaderView.ResizeMode.Stretch)
-        self.outage_table.itemSelectionChanged.connect(self.show_outage)
+        self.outage_table.selectionModel().selectionChanged.connect(self.show_outage)
         self.outage_content = QHBoxLayout()
         self.outage_content.addWidget(self.outage_table, 1)
         layout.addLayout(self.outage_content, 1)
@@ -865,13 +893,10 @@ class MainWindow(QMainWindow):
         self.general.show_link(self.settings.interface)
         if self.tabs.currentWidget() in (self.general, self.overview, self.activity):
             self.network_next = 0.
-        self.event_revision = -1
-        self.outage_revision = -1
         self.refresh()
 
     def invalidate_outages(self, *_):
         self.outage_revision = -1
-        self.uptime_at = 0
         if self.isVisible(): self.refresh_outages()
 
     def selected_outages(self):
@@ -881,6 +906,45 @@ class MainWindow(QMainWindow):
             cutoff = time.time() - (86400 if idx == 0 else 7*86400)
             rows = [o for o in rows if o.start >= cutoff]
         return rows
+
+    def uptime_for(self, days):
+        """Share the most recent 24 h estimate with Trace. Only read a week on demand."""
+        key = self.settings.interface, self.settings.interval
+        if key != self.uptime_key:
+            self.uptime_stop.set()
+            self.uptime_key = key
+            self.uptime_stop = StopEvent()
+            self.uptime_results.clear()
+            self.uptime_due.clear()
+            self.uptime_status = 'Calculating sampled uptime…'
+        now = time.monotonic()
+        windows = tuple(d for d in ((1, 7) if days == 7 else (1,)) if now >= self.uptime_due.get(d, 0))
+        if windows and not self.uptime_job.isActive() and not self.uptime_stop.is_set():
+            adapter, interval = key
+            stop = self.uptime_stop
+            path = self.store.path
+            stamp = time.time()
+
+            def ready(results, error):
+                if not stop.is_set() and key == (self.settings.interface, self.settings.interval):
+                    if error:
+                        self.uptime_status = 'Sampled uptime unavailable · retrying'
+                    else:
+                        self.uptime_results.update(results)
+                    for window in windows:
+                        # A newly monitored adapter may have only one sample.
+                        short = window == 1 and not any(self.uptime_results.get(1, ())[:2])
+                        delay = 10 if error else max(2, interval) if short else 60
+                        self.uptime_due[window] = time.monotonic() + delay
+                if self.isVisible() and not self.isMinimized() and not self.trace.compact:
+                    if self.tabs.currentWidget() is self.outages_page:
+                        self.refresh_outages()
+                    elif self.trace.enabled and self.tabs.currentWidget() is self.general:
+                        self.trace.metrics.present(self)
+
+            self.uptime_job.submit(
+                lambda: read_uptime(path, adapter, stamp, max(3, interval*1.5), windows, stop.is_set), ready)
+        return self.uptime_results.get(days)
 
     def refresh_outages(self):
         now = time.time()
@@ -895,30 +959,30 @@ class MainWindow(QMainWindow):
             self.outage_rows = rows[:1000]
             self.outage_revision = self.store.revision
             self.outage_at = now + 60
-            self.outage_table.blockSignals(True)
-            self.outage_table.setRowCount(len(self.outage_rows))
-            self.outage_table.setCurrentCell(-1, -1)
-            for i,o in enumerate(self.outage_rows):
-                cols = [local_time(o.start), local_time(o.end) if o.end is not None else 'No paired recovery',
-                        duration(o.seconds), 'Current' if o.boot==self.boot else o.boot[:8], o.restored or 'Unpaired (not assumed active)']
-                for j,text in enumerate(cols):
-                    item = QTableWidgetItem(text)
-                    item.setToolTip(f'<span>{escape(text)}</span>')
-                    self.outage_table.setItem(i,j,item)
-                if old is not None and (o.boot,o.start)==(old.boot,old.start): self.outage_table.selectRow(i)
-            self.outage_table.blockSignals(False)
+            selection = self.outage_table.selectionModel()
+            selection.blockSignals(True)
+            self.outage_model.replace(self.outage_rows, self.boot)
+            if old is not None:
+                for i, outage in enumerate(self.outage_rows):
+                    if (outage.boot, outage.start) == (old.boot, old.start):
+                        self.outage_table.selectRow(i)
+                        break
+            selection.blockSignals(False)
             self.show_outage()
             idx=self.outage_scope.currentIndex()
             days=7 if idx==1 else 1
             self.outage_chart.set_data(rows, now, days)
             self.boot_outages = self.store.outages(self.settings.interface, self.boot, chronological=True)
-        if now >= self.uptime_at:
-            self.uptime_at = now+60
-            self.uptime_cache = []
-            for days in (1,7):
-                up,down,amb=sampled_uptime(self.store.samples(self.settings.interface,now-days*86400,now), max(3,self.settings.interval*1.5))
-                known=up+down
-                self.uptime_cache.append(f'{days*24}h sampled up: {up/known*100:.3f}% over {duration(known)} known ({duration(amb)} ambiguous)' if known else f'{days*24}h sampled up: insufficient data')
+        self.uptime_for(7)
+        uptime = []
+        for days in (1, 7):
+            if days not in self.uptime_results:
+                uptime.append(f'{days*24}h · {self.uptime_status}')
+                continue
+            up, down, ambiguous = self.uptime_results[days]
+            known = up + down
+            uptime.append(f'{days*24}h sampled up: {up/known*100:.3f}% over {duration(known)} known '
+                          f'({duration(ambiguous)} ambiguous)' if known else f'{days*24}h sampled up: insufficient data')
         ordered = self.boot_outages
         last_loss = ordered[-1] if ordered else None
         last = next((o for o in reversed(ordered) if o.seconds is not None), None)
@@ -934,7 +998,7 @@ class MainWindow(QMainWindow):
         gap_label=duration(max(gaps)) if gaps else '—'
         loss_age = (time.monotonic()-last_loss.start_mono if last_loss.start_mono is not None else now-last_loss.start) if last_loss else None
         self.stability.setText(f'Last recorded loss: {duration(max(0,loss_age)) + " ago" if loss_age is not None else "—"}  ·  Last recorded recovery: {duration(max(0,age)) + " ago" if age is not None else "—"}  ·  Longest reported gap this boot: {gap_label}\n'
-            + '  |  '.join(self.uptime_cache) + '\nRetained journal only; sampled uptime excludes gaps, reboots and state transitions. Chart: '+('7 days' if self.outage_scope.currentIndex()==1 else '24 hours'))
+            + '  |  '.join(uptime) + '\nRetained journal only; sampled uptime excludes gaps, reboots and state transitions. Chart: '+('7 days' if self.outage_scope.currentIndex()==1 else '24 hours'))
 
     def show_outage(self):
         selected = self.outage_table.selectionModel().selectedRows()
@@ -981,7 +1045,7 @@ class MainWindow(QMainWindow):
         if not path: return
         try:
             now=time.time()
-            report={'version':VERSION,'exported_at':datetime.now().astimezone().isoformat(),'settings':asdict(self.settings),
+            report={'version':VERSION,'exported_at':datetime.now().astimezone().isoformat(),'settings':asdict(replace(self.settings, custom_lists=())),
                 'boot':self.boot,'journal_state':self.journal_state,'snapshot':asdict(self.current),'hardware':asdict(self.hardware),
                 'outages':[asdict(o) for o in self.store.outages(self.settings.interface)],
                 'recent_events_newest_first':[dict(r) for r in self.store.query(self.settings.interface,limit=2000,settings=self.settings)],
@@ -1012,7 +1076,7 @@ class MainWindow(QMainWindow):
         theme = theme or self.settings.theme
         self.ui_style = ui_style or self.settings.ui_style
         saved = self.settings.highlight_for(self.ui_style) if theme == 'The Developer' else self.settings.accent
-        self.colors = appearance(theme, accent or saved)
+        self.colors = appearance(theme, accent or saved, self.ui_style)
         app = QApplication.instance()
         colors = self.colors
         # Qt uses its native palette for check marks, arrows and popup selections.
@@ -1022,7 +1086,7 @@ class MainWindow(QMainWindow):
         for key, value in (
             (role.Window, colors.panel), (role.Base, colors.bg), (role.AlternateBase, colors.panel),
             (role.WindowText, colors.fg), (role.Text, colors.fg), (role.ButtonText, button_text),
-            (role.Highlight, colors.selected), (role.HighlightedText, colors.ink or colors.bg),
+            (role.Highlight, colors.selected), (role.HighlightedText, colors.on_selected),
             (role.ToolTipBase, colors.card), (role.ToolTipText, colors.fg),
             (role.Link, colors.accent), (role.PlaceholderText, colors.muted),
         ):
@@ -1052,8 +1116,7 @@ class MainWindow(QMainWindow):
             self.wifi_window.set_appearance(theme, self.colors)
         self.trace.apply(trace)
         self.restore_display()
-        # Severity colours are stored in table items. Reapply them at the next
-        # visible history refresh, even if there are no new events.
+        # Refresh presentation and severity colours on the next visible frame.
         self.event_revision = -1
         if hasattr(self, 'tray'):
             self._tray_color = None
@@ -1084,8 +1147,6 @@ class MainWindow(QMainWindow):
         self.show_adapter(self.focus_choice.itemData(index))
 
     def open_wifi(self, interface=''):
-        if self.firewall_page.session:
-            self.firewall_page.lock()
         if self.wifi_window is None:
             self.wifi_window = WifiWindow(self, self.settings.theme, self.colors)
             self.wifi_window.access_changed.connect(self._wifi_access)
@@ -1149,9 +1210,11 @@ class MainWindow(QMainWindow):
         self.graph.set_status(self.focus.graph_status)
         self.outage_revision = self.stats_revision = self.event_revision = -1
         self.stats = None
-        self.uptime_at = 0.
-        self.outage_rows = []
+        self.uptime_stop.set()
+        self.uptime_key = None
         self.outage_table.clearSelection()
+        self.outage_rows = []
+        self.outage_model.replace([], self.boot)
         self.outage_detail.clear()
         self.table.clearSelection()
         self.trace.reset()
@@ -1535,12 +1598,21 @@ class MainWindow(QMainWindow):
         self.tick_network()
 
     def show_vpn_history(self):
+        filters = (self.all_events, self.source, self.severity, self.scope, self.search)
+        for control in filters:
+            control.blockSignals(True)
         self.all_events.setChecked(len(self.watches) > 1)
         self.source.setCurrentText('VPN')
         self.severity.setCurrentIndex(0)
         self.scope.setCurrentIndex(1)
         self.search.clear()
-        self.tabs.setCurrentWidget(self.events_page)
+        for control in filters:
+            control.blockSignals(False)
+        self.history_delay.stop()
+        if self.tabs.currentWidget() is self.events_page:
+            self.refresh_table()
+        else:
+            self.tabs.setCurrentWidget(self.events_page)
 
     def _observe_tunnel(self, tunnel):
         physical = {name: watch.current.state for name, watch in self.watches.items()
@@ -1794,7 +1866,8 @@ class MainWindow(QMainWindow):
         self.session_label.setText('App session ' + duration(time.monotonic() - self.session_start))
         self.update_status()
         if self.isVisible() and not self.trace.compact:
-            if self.tabs.currentWidget() is self.events_page and self.event_revision != self.store.revision:
+            if self.tabs.currentWidget() is self.events_page and not self.history_delay.isActive() and (
+                    self.event_revision != self.store.revision or self._event_key() != self.event_key):
                 self.refresh_table()
             elif self.tabs.currentWidget() is self.outages_page:
                 self.refresh_outages()
@@ -1806,44 +1879,77 @@ class MainWindow(QMainWindow):
                 [None, 'critical', 'warning', 'info'][self.severity.currentIndex()],
                 [None, 'kernel', 'sysfs', 'monitor', 'ethtool', 'lldp', 'vpn'][self.source.currentIndex()], self.search.text().strip())
 
+    def _history_search(self, text):
+        if text and self.search.hasFocus():
+            if self.history_pending:
+                self.history_pending[1].set()
+            self.history_delay.start()
+        else:
+            self.invalidate_history()
+
     def invalidate_history(self, *_):
+        self.history_delay.stop()
         self.event_revision = -1
         if self.isVisible():
             self.refresh_table()
 
+    def _event_key(self):
+        today = time.localtime()[:3] if self.trace.enabled and self.scope.currentIndex() == 0 else None
+        return (self.filter_args(), self.settings.exclude_firewall, self.settings.journal_exclusions,
+                self.trace.enabled, today)
+
     def refresh_table(self):
+        self.history_delay.stop()
+        key = self._event_key()
+        revision = self.store.revision
+        if self.history_pending:
+            pending_key, cancel = self.history_pending
+            if pending_key == key and not cancel.is_set():
+                return
+            cancel.set()
+            # One worker at a time. Discard superseded searches, then run
+            # just the latest one. Clearing the field always takes effect now.
+            self.history_again = bool(key[0][-1])
+            if self.history_again:
+                return
+        if not key[0][-1]:
+            self._show_history(self.store.query(*key[0], settings=self.settings), key, revision)
+            return
+        if self.event_key and self.event_key[0][0] != key[0][0]:
+            self._show_history([], key, -1)
+        self.history_count.setText('Searching… Previous results stay visible until the search finishes.'
+                                   if self.displayed_rows else 'Searching…')
+        cancel = StopEvent()
+        self.history_pending = (key, cancel)
+        self.history_again = False
+        path, settings = self.store.path, self.settings
+
+        def ready(rows, error):
+            self.history_pending = None
+            if self.history_again and not self.history_delay.isActive() and self.isVisible():
+                self.refresh_table()
+            elif not cancel.is_set() and key == self._event_key():
+                if error:
+                    self._show_history([], key, revision)
+                    self.history_count.setText('Could not read event history. Press Enter to try again.')
+                else:
+                    self._show_history(rows, key, revision)
+
+        self.history_job.submit(lambda: search_events(path, key[0], settings, cancel.is_set), ready)
+
+    def _show_history(self, rows, key, revision):
         selected = self.table.selectionModel().selectedRows()
         old_id = self.displayed_rows[selected[0].row()]['id'] if selected else None
-        self.displayed_rows = self.store.query(*self.filter_args(), settings=self.settings)
-        self.event_revision = self.store.revision
-        self.table.blockSignals(True)
-        self.table.setUpdatesEnabled(False)
-        self.table.setRowCount(len(self.displayed_rows))
-        next_selection = -1
-        for i, row in enumerate(self.displayed_rows):
-            cols = [local_time(row['timestamp']), row['severity'].upper(),
-                    {'kernel': 'Kernel', 'sysfs': 'Sampled', 'monitor': 'Monitor', 'ethtool': 'Hardware', 'lldp': 'LLDP', 'vpn': 'VPN'}.get(row['source'], row['source']),
-                    LABELS.get(row['kind'], row['kind']), row['message']]
-            if self.trace.enabled:
-                cols.append(row['adapter'])
-                cols[1] = row['severity'].capitalize()
-            elif self.all_events.isChecked():
-                cols[-1] = f'{row["adapter"]}  ·  {cols[-1]}'
-            for j, text in enumerate(cols):
-                item = QTableWidgetItem(text)
-                if j == 1:
-                    item.setForeground(QColor({'critical': self.colors.bad, 'warning': self.colors.warn, 'info': self.colors.muted}.get(row['severity'], self.colors.fg)))
-                if self.trace.enabled:
-                    self.trace.format_event(item, row, j)
-                item.setToolTip(f'<span>{escape(text)}</span>')
-                self.table.setItem(i, j, item)
-            if row['id'] == old_id:
-                next_selection = i
-        self.table.setCurrentCell(-1, -1)
-        if next_selection >= 0:
-            self.table.selectRow(next_selection)
-        self.table.setUpdatesEnabled(True)
-        self.table.blockSignals(False)
+        self.event_key = key
+        self.displayed_rows = rows
+        self.event_revision = revision
+        self.event_model.replace(self.displayed_rows, self.colors, self.trace.enabled,
+                                 self.all_events.isChecked(), self.event_key[-1])
+        if old_id is not None:
+            for i, row in enumerate(self.displayed_rows):
+                if row['id'] == old_id:
+                    self.table.selectRow(i)
+                    break
         self.show_selected()
         self.history_count.setText(f'{len(self.displayed_rows)} shown · newest 500 matching · export includes all matching records')
 
@@ -1862,7 +1968,7 @@ class MainWindow(QMainWindow):
             str(Path.home() / f'linkwatch-{self.settings.interface}-{time.strftime("%Y%m%d")}.csv'), 'CSV files (*.csv)')
         if path:
             try:
-                count = export_csv(Path(path), self.store.query(*self.filter_args(), limit=None, settings=self.settings))
+                count = export_csv(Path(path), self.store.export_rows(*self.filter_args(), settings=self.settings))
                 QMessageBox.information(self, APP, f'Exported {count:,} records to:\n{path}')
             except (OSError, ValueError) as exc:
                 QMessageBox.warning(self, APP, f'Export failed: {exc}')
@@ -1873,21 +1979,26 @@ class MainWindow(QMainWindow):
 
     def _firewall_draft(self, draft):
         if self.settings.firewall_enabled:
+            choices = self.activity.rule_choices()
             self.tabs.setCurrentWidget(self.firewall_page)
-            self.firewall_page.show_draft(draft)
+            self.firewall_page.show_draft(draft, choices)
 
     def _notice_clicked(self):
         self.show_window()
-        if (time.monotonic() <= self._threat_until and self.settings.firewall_enabled
-                and self.firewall_page.watch.history):
-            self.tabs.setCurrentWidget(self.firewall_page)
-            self.firewall_page.show_alerts()
+        if time.monotonic() <= self._threat_until and self.firewall_page.watch.history:
+            if self.settings.firewall_enabled:
+                self.tabs.setCurrentWidget(self.firewall_page)
+                self.firewall_page.show_alerts()
+            else:
+                self.tabs.setCurrentWidget(self.activity)
+                self.activity.views.button(0).click()
         self._threat_until = 0.
 
     def _threat_notice(self):
-        if self.settings.firewall_enabled and self.settings.notifications and self.tray.isVisible():
+        if self.settings.notifications and self.tray.isVisible():
             self._threat_until = time.monotonic() + 15
-            self.tray.showMessage(f'{APP} · List match', 'Review the observation under Firewall → Alerts.',
+            where = 'Firewall → Alerts' if self.settings.firewall_enabled else 'Network activity'
+            self.tray.showMessage(f'{APP} · List match', f'Review the observation under {where}.',
                                   QSystemTrayIcon.MessageIcon.Warning, 6000)
 
     def _configure_firewall(self):
@@ -1903,7 +2014,7 @@ class MainWindow(QMainWindow):
         self.fit_active_tab()
         self.sync_activity()
 
-    def open_preferences(self, *, monitoring=False, adapters=False, about=False, firewall=False):
+    def open_preferences(self, *, monitoring=False, adapters=False, about=False, firewall=False, lists=False):
         if self.preferences_open or self.updates.active_dialog.isVisible():
             return
         self.preferences_open = True
@@ -1921,6 +2032,8 @@ class MainWindow(QMainWindow):
                 dialog.sections.setCurrentRow(dialog.sections.count()-1)
             elif firewall:
                 dialog.sections.setCurrentRow(dialog.firewall_index)
+            elif lists:
+                dialog.sections.setCurrentRow(dialog.lists_index)
             dialog.theme_preview.connect(lambda theme, accent: self.apply_theme(
                 theme, accent, dialog.ui_style.currentText()))
             dialog.display_preview.connect(self.preview_display)
@@ -1937,7 +2050,7 @@ class MainWindow(QMainWindow):
             self.preferences_open = False
             # Cancel, window close and failed writes all roll back the preview.
             if (self.ui_style != self.settings.ui_style or
-                    self.colors != appearance(self.settings.theme, self.settings.theme_accent)):
+                    self.colors != appearance(self.settings.theme, self.settings.theme_accent, self.settings.ui_style)):
                 self.apply_theme()
             self.restore_display()
             self.update_review()
@@ -1987,7 +2100,7 @@ class MainWindow(QMainWindow):
                 self.journal.stop()
                 self._journal_warned = False
                 self.start_monitor(preserve=old.interval == new.interval)
-            if (self.ui_style != new.ui_style or self.colors != appearance(new.theme, new.theme_accent)
+            if (self.ui_style != new.ui_style or self.colors != appearance(new.theme, new.theme_accent, new.ui_style)
                     or old.firewall_enabled != new.firewall_enabled):
                 self.apply_theme()
             else:
@@ -2038,7 +2151,8 @@ class MainWindow(QMainWindow):
         if hasattr(self, 'activity'):
             visible = self.isVisible() and not self.isMinimized() and not self.trace.compact
             self.activity.set_active(self.tabs.currentWidget() is self.activity and visible)
-            self.firewall_page.set_active(self.tabs.currentWidget() is self.firewall_page and visible)
+            self.firewall_page.set_active(self.tabs.currentWidget() is self.firewall_page and visible,
+                                          navigating=visible)
             if hasattr(self, 'general') and self.tabs.currentWidget() is self.general:
                 if visible:
                     self.network_next = 0.
@@ -2078,6 +2192,14 @@ class MainWindow(QMainWindow):
         QApplication.instance().quit()
 
     def shutdown(self):
+        if self.history_pending:
+            self.history_pending[1].set()
+        self.history_job.stop()
+        self.history_job.done = None
+        self.uptime_job.stop()
+        self.uptime_job.done = None
+        self.uptime_stop.set()
+        self.history_delay.stop()
         if self.wifi_window:
             self.wifi_window.close()
         self.firewall_page.shutdown()

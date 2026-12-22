@@ -26,7 +26,7 @@ from .systemtools import OUTPUT_LIMIT, SYSTEM_PATH, installed, session_time
 # These same files are included as data in the portable edition. Test the
 # fingerprint whenever changing them. Do not import the rest of LinkWatch.
 HELPER_FILES = ('systemtools.py', 'firewall.py', 'firewall_parse.py', 'firewall_access.py', 'firewall_helper.py')
-HELPER_SHA256 = '00345b8523262a0698cdf1e24f7ff0c8654335423cf2250b730e25310a02131b'
+HELPER_SHA256 = 'dc18ef9e8d9273411cf9c5fdcddcea0ca69a3722c046aeba3f911d95f1572224'
 DENIED = 'Authorization cancelled or unavailable. Check your desktop polkit agent.'
 UNAVAILABLE = 'Admin needs polkit (pkexec), a desktop authentication agent and system Python 3.10 or newer.'
 

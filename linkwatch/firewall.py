@@ -62,16 +62,26 @@ class Draft:
     local_port: int
     peer_port: int
     direction: str = ''
+    local: str = ''
+
+    @staticmethod
+    def address(endpoint):
+        if not endpoint:
+            return ''
+        ip = getattr(endpoint.ip, 'ipv4_mapped', None) or endpoint.ip
+        return '' if ip.is_unspecified else str(ip)
 
     @classmethod
     def from_row(cls, row):
-        sock = row.socket
-        direction = 'in' if sock.listener or row.evidence == 'SYN received' else (
-            'out' if row.evidence == 'SYN sent' else '')
-        ip = sock.peer.ip if sock.peer else None
-        peer = str(getattr(ip, 'ipv4_mapped', None) or ip) if ip else ''
-        return cls(sock.application, peer, sock.protocol.lower(), sock.local.port,
-                   sock.peer.port if sock.peer else 0, direction)
+        return cls.from_socket(row.socket, row.evidence)
+
+    @classmethod
+    def from_socket(cls, sock, evidence=''):
+        evidence = evidence or sock.state_name
+        direction = 'in' if sock.listener or evidence == 'SYN received' else (
+            'out' if evidence == 'SYN sent' else '')
+        return cls(sock.application, cls.address(sock.peer), sock.protocol.lower(), sock.local.port,
+                   sock.peer.port if sock.peer else 0, direction, cls.address(sock.local))
 
     @property
     def summary(self):
@@ -83,7 +93,7 @@ class Draft:
 class Spec:
     direction: str
     action: str
-    peer: str  # Explicit IP or network. Empty is both address families.
+    peer: str  # Remote IP or network. Empty means any within the effective family.
     protocol: str = 'any'
     port: int = 0  # Service port, i.e. destination port in either direction.
     interface: str = ''
@@ -91,19 +101,23 @@ class Spec:
     # Keep the exact services for review, snapshots and privileged revalidation.
     profile: str = ''
     services: str = ''
+    # Appended to keep existing snapshots and destination-only rules compatible.
+    source_port: int = 0
+    local: str = ''
 
     def checked(self):
         require(all(isinstance(value, str) for value in
                     (self.direction, self.action, self.peer, self.protocol, self.interface,
-                     self.profile, self.services)))
+                     self.profile, self.services, self.local)))
         require(self.direction in DIRECTIONS, 'Choose inbound or outbound.')
         require(self.action in ACTIONS, 'Choose an action.')
         require(self.protocol in ('tcp', 'udp', 'any'), 'Choose TCP, UDP or any protocol.')
-        require(type(self.port) is int and 0 <= self.port <= 65535, 'Use port 1–65535 or Any.')
-        require(not self.port or self.protocol != 'any', 'Choose TCP or UDP for a service port.')
+        require(all(type(number) is int and 0 <= number <= 65535 for number in (self.port, self.source_port)),
+                'Use port 1–65535 or Any.')
+        require(not (self.port or self.source_port) or self.protocol != 'any', 'Choose TCP or UDP for ports.')
         require(not self.interface or INTERFACE.fullmatch(self.interface), 'Check the interface name.')
         if self.profile or self.services:
-            require(self.peer and not self.port and self.protocol == 'any'
+            require(self.peer and not self.local and self.protocol == 'any'
                     and 0 < len(self.profile) <= 64 and PROFILE_NAME.fullmatch(self.profile)
                     and self.profile.lower() not in ('any', 'all', 'anywhere', 'v6', 'default')
                     and 0 < len(self.services) <= 256, 'Invalid UFW application profile.')
@@ -113,7 +127,27 @@ class Spec:
                 match = PROFILE_PORT.fullmatch(entry)
                 require(match and int(match[1]) <= int(match[2] or match[1]) <= 65535,
                         'Invalid UFW application service.')
-        return replace(self, peer=network(self.peer) if self.peer else '')
+        peer = network(self.peer) if self.peer else ''
+        local = network(self.local) if self.local else ''
+        require(not (peer and local) or ip_network(peer).version == ip_network(local).version,
+                'Use the same IP family for both addresses.')
+        return replace(self, peer=peer, local=local)
+
+    @property
+    def source(self):
+        return self.peer if self.direction == 'in' else self.local
+
+    @property
+    def destination(self):
+        return self.local if self.direction == 'in' else self.peer
+
+    @property
+    def local_port(self):
+        return self.port if self.direction == 'in' else self.source_port
+
+    @property
+    def peer_port(self):
+        return self.source_port if self.direction == 'in' else self.port
 
     @property
     def ranges(self):
@@ -131,15 +165,19 @@ class Spec:
         if self.profile:
             return self.profile + ' · ' + self.services.replace('|', ', ')
         proto = self.protocol.upper() if self.protocol != 'any' else 'Any protocol'
+        if self.source_port:
+            return f'{proto}  {self.source_port} → {self.port or "Any"}'
         return f'{proto}  {self.port}' if self.port else f'{proto} · all ports'
 
     @property
     def address(self):
+        if self.local:
+            return f'{self.peer or "Any"} · local {self.local}'
         return self.peer or 'Any address'
 
     @property
     def family(self):
-        return ip_network(self.peer).version if self.peer else 0
+        return ip_network(self.peer or self.local).version if self.peer or self.local else 0
 
 
 @dataclass(frozen=True)
@@ -254,14 +292,15 @@ def policy_options(report, scope):
 
 
 def _ufw(spec):
-    peer = spec.peer or 'any'
-    src, dst = (peer, 'any') if spec.direction == 'in' else ('any', peer)
     args = [spec.action, spec.direction]
     if spec.interface:
         args += ['on', spec.interface]
     if spec.protocol != 'any':
         args += ['proto', spec.protocol]
-    args += ['from', src, 'to', dst]
+    args += ['from', spec.source or 'any']
+    if spec.source_port:
+        args += ['port', str(spec.source_port)]
+    args += ['to', spec.destination or 'any']
     if spec.profile:
         args += ['app', spec.profile]
     elif spec.port:
@@ -271,12 +310,18 @@ def _ufw(spec):
 
 def _firewalld(spec):
     require(not spec.interface, 'Choose the firewalld zone or policy for this interface.')
+    require(not (spec.port and spec.source_port),
+            'A firewalld rich rule can match only one port. Choose Any for the other port to continue.')
     fields = ['rule']
-    if spec.peer:
-        fields += [f'family="ipv{spec.family}"', 'source' if spec.direction == 'in' else 'destination',
-                   f'address="{spec.peer}"']
-    if spec.port:
-        fields += ['port', f'port="{spec.port}"', f'protocol="{spec.protocol}"']
+    if spec.family:
+        fields += [f'family="ipv{spec.family}"']
+    if spec.source:
+        fields += ['source', f'address="{spec.source}"']
+    if spec.destination:
+        fields += ['destination', f'address="{spec.destination}"']
+    if spec.source_port or spec.port:
+        fields += ['source-port' if spec.source_port else 'port',
+                   f'port="{spec.source_port or spec.port}"', f'protocol="{spec.protocol}"']
     elif spec.protocol != 'any':
         fields += ['protocol', f'value="{spec.protocol}"']
     require(len(fields) > 1, 'Specify an address, a protocol or a port for a rich rule.')
@@ -289,11 +334,14 @@ def _nft(spec):
     inbound = spec.direction == 'in'
     if spec.interface:
         parts += ['iifname' if inbound else 'oifname', f'"{spec.interface}"']
-    if spec.peer:
-        parts += ['ip' if spec.family == 4 else 'ip6', 'saddr' if inbound else 'daddr', spec.peer]
+    for field, address in (('saddr', spec.source), ('daddr', spec.destination)):
+        if address:
+            parts += ['ip' if spec.family == 4 else 'ip6', field, address]
+    if spec.source_port:
+        parts += [spec.protocol, 'sport', str(spec.source_port)]
     if spec.port:
         parts += [spec.protocol, 'dport', str(spec.port)]
-    elif spec.protocol != 'any':
+    elif not spec.source_port and spec.protocol != 'any':
         parts += ['meta', 'l4proto', spec.protocol]
     return (*parts, VERDICTS[spec.action])
 
@@ -307,7 +355,7 @@ def _rule_args(report, scope, spec, old=None, *, delete=False):
             return (*prefix, f'--remove-port={spec.port}/{spec.protocol}')
         # Rebuild from validated fields. Never pass raw output back to the tool.
         return (*prefix, ('--remove-rich-rule=' if delete else '--add-rich-rule=') + _firewalld(spec))
-    require(scope.kind == 'inet' or not spec.peer or spec.family == (6 if scope.kind == 'ip6' else 4),
+    require(scope.kind == 'inet' or not spec.family or spec.family == (6 if scope.kind == 'ip6' else 4),
             'The address family must match the selected table.')
     target = ('rule', scope.kind, scope.table, scope.name)
     if old:
@@ -368,6 +416,11 @@ def plan(report: Report, change: Change) -> Plan:
     steps = []
     if spec:
         spec = spec.checked()
+        if report.backend == 'ufw' and spec.local:
+            # UFW prints wildcard addresses as Anywhere. Retain an explicit
+            # family on the remote side so a delete can never span both families.
+            spec = replace(spec, peer=spec.peer or ('::/0' if spec.family == 6 else '0.0.0.0/0'),
+                           local='' if spec.local in ('0.0.0.0/0', '::/0') else spec.local)
         if spec.profile:
             require(report.backend == 'ufw' and op == 'Add',
                     'A UFW application profile cannot be edited as a port rule.')
@@ -406,7 +459,8 @@ def plan(report: Report, change: Change) -> Plan:
                 args = ('insert', *args[1:5], 'position', str(handle), *args[5:])
             label = 'Insert before ' + change.anchor.detail
         elif change.simple_port:
-            require(not spec.peer and spec.action == 'allow' and spec.port and not spec.interface)
+            require(not spec.family and not spec.source_port and spec.action == 'allow' and spec.port
+                    and not spec.interface)
             args = (*args[:-1], f'--add-port={spec.port}/{spec.protocol}')
             label = 'Restore simple port'
         steps.append(Step(args, label))
@@ -462,7 +516,7 @@ def risks(proposal: Plan, host: Host) -> tuple[str, ...]:
         if not spec or deleting and same_block:
             continue
         restrict = (spec.action == 'allow') == deleting
-        network_name = spec.peer or {4: '0.0.0.0/0', 6: '::/0'}.get(family)
+        network_name = spec.peer or {4: '0.0.0.0/0', 6: '::/0'}.get(spec.family or family)
         net = ip_network(network_name) if network_name else None
         if spec.profile and not net.prefixlen:
             side = 'source' if spec.direction == 'in' else 'destination'
@@ -481,8 +535,14 @@ def risks(proposal: Plan, host: Host) -> tuple[str, ...]:
         elif spec.port == 0:
             result.append('All service ports are affected.')
         critical = (22, 53, 67, 68, 123, 443, 500, 546, 547, 853, 1194, 3389, 4500, 5900, 51820)
-        if spec.port in critical:
-            result.append(f'Port {spec.port} may carry essential traffic or remote access.')
+        for number in (spec.port, spec.source_port):
+            if number in critical:
+                result.append(f'Port {number} may carry essential traffic or remote access.')
+        if spec.source_port and not deleting:
+            result.append(f'This matches only source port {spec.source_port}. A client may use a different '
+                          'port on its next connection.')
+        if spec.local and restrict and any(ip_address(a) in ip_network(spec.local) for a in host.local):
+            result.append(f'The rule may block traffic on this device at {spec.local}.')
         if spec.profile and any(lo <= port <= hi for _, lo, hi in spec.ranges for port in critical):
             result.append('The profile includes ports used for essential traffic or remote access.')
         if not restrict and spec.direction == 'in':
@@ -522,10 +582,19 @@ def comparison(proposal):
                   ('Interface', profile.interface or 'All in scope'))
         return tuple((title, value if removing else '', '' if removing else value) for title, value in values)
     def fields(spec):
-        any_peer = {'ip': 'Any IPv4', 'ip6': 'Any IPv6'}.get(c.scope.kind, 'Any address')
-        return (ACTIONS[spec.action], DIRECTIONS[spec.direction], spec.peer or any_peer, spec.service,
-                spec.interface or 'All in scope') if spec else ('',) * 5
-    return tuple(zip(('Action', 'Direction', 'Peer', 'Service', 'Interface'),
+        if not spec:
+            return ('',) * 6
+        family = spec.family or {'ip': 4, 'ip6': 6}.get(c.scope.kind)
+        any_ip = f'Any IPv{family}' if family else 'Any address'
+
+        def endpoint(address, port, role):
+            return f'{role} · {address or any_ip} · port {port or "Any"}'
+
+        source, destination = ('Remote', 'Local') if spec.direction == 'in' else ('Local', 'Remote')
+        return (ACTIONS[spec.action], DIRECTIONS[spec.direction], spec.protocol.upper(),
+                endpoint(spec.source, spec.source_port, source),
+                endpoint(spec.destination, spec.port, destination), spec.interface or 'All in scope')
+    return tuple(zip(('Action', 'Direction', 'Protocol', 'Source', 'Destination', 'Interface'),
                      fields(c.original.spec if c.original else None), fields(c.spec)))
 
 
@@ -535,20 +604,20 @@ def overlaps(proposal):
     spec = c.spec
     if not spec:
         return ()
-    network = ip_network(spec.peer) if spec.peer else None
     result = []
     for row in proposal.before.rules:
         other = row.spec
         if not other or row == c.original or row.scope != c.scope:
             continue
         if (other.interface and spec.interface and other.interface != spec.interface
+                or spec.family and other.family and spec.family != other.family
+                or spec.source_port and other.source_port and spec.source_port != other.source_port
                 or not any((a == b or 'any' in (a, b)) and start <= hi and lo <= end
                            for a, start, end in spec.ranges for b, lo, hi in other.ranges)):
             continue
-        if network and other.peer:
-            peer = ip_network(other.peer)
-            if network.version != peer.version or not network.overlaps(peer):
-                continue
+        if any(a and b and not ip_network(a).overlaps(ip_network(b))
+               for a, b in ((spec.peer, other.peer), (spec.local, other.local))):
+            continue
         result.append(row)
     return tuple(result)
 

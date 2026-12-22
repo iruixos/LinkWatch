@@ -191,7 +191,7 @@ class DashboardStyles(unittest.TestCase):
         original = replace(settings(), theme='The Developer', developer_highlight='#3e81f6',
                            trace_developer_highlight=TRACE_HIGHLIGHTS['Forest Green'])
         w = self.open(original)
-        legacy = appearance('The Developer', original.developer_highlight)
+        legacy = appearance('The Developer', original.developer_highlight, 'Legacy')
         trace = appearance('The Developer', original.theme_accent)
         self.assertEqual(w.colors, trace)
 
@@ -310,7 +310,7 @@ class DashboardStyles(unittest.TestCase):
         self.assertEqual(image.pixelColor(round(5*scale), first).name(), w.colors.card)
         QTest.keyClick(w.table, Qt.Key.Key_Down)
         self.settle()
-        self.assertEqual(w.table.currentRow(), 1)
+        self.assertEqual(w.table.currentIndex().row(), 1)
         self.assertTrue(t.events.isVisible())
         w.apply_theme('Skyline')
         self.assertIsNone(w.table.itemDelegateForColumn(0))
@@ -555,7 +555,7 @@ class DashboardStyles(unittest.TestCase):
                          pos=QPoint(round((left+right)/2), round(plot.area.center().y())))
         self.assertIs(w.tabs.currentWidget(), w.outages_page)
         self.assertEqual(w.outage_scope.currentIndex(), 2)
-        self.assertEqual(w.outage_rows[w.outage_table.currentRow()], loss)
+        self.assertEqual(w.outage_rows[w.outage_table.currentIndex().row()], loss)
         self.assertTrue(w.trace.outage_info.isVisible())
         w.show_adapter('wg0')
         self.assertTrue(w.trace.tunnel_info.isVisible())

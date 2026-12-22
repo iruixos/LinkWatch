@@ -5,8 +5,8 @@ LinkWatch includes a firewall front end. It starts **off**. Turning it on adds a
 ## Check status and enable the tab
 
 1. Open **Preferences → Firewall**. Leave **System firewall** on **Automatic** or select UFW, firewalld or nftables. Check the status message. **Unverified** means LinkWatch could not confirm the running configuration with your current permissions. **Verify status…** requests a protected read only. It does not unlock editing.
-2. Read the risk notice. Select **Show Firewall in LinkWatch** and **I understand the risks**. Choose the Admin time limit and how long to keep snapshots. Threat lists are separate opt-ins.
-3. **Save preferences** adds **Firewall** beside **Adapters & VPN**. To hide it, clear the option and save. This stops LinkWatch’s list checks. Existing system rules remain in effect.
+2. Read the risk notice. Select **Show Firewall in LinkWatch** and **I understand the risks**. Choose the Admin time limit and how long to keep snapshots. Lists have separate switches in **Preferences → Lists**.
+3. **Save preferences** adds **Firewall** beside **Adapters & VPN**. To hide it, clear the option and save. This closes Admin access. Network activity can continue checking enabled lists. Existing system rules remain in effect.
 
 ![Firewall preferences with status, risk notice and snapshot retention](preferences-firewall.png)
 
@@ -16,7 +16,7 @@ Open **Firewall** to see what the system permits your account to read. Check whi
 
 ![An illustrative UFW rule inventory and policy controls in LinkWatch](firewall.png)
 
-When the system protects its rules, look for a padlock above **Use Admin to read protected rules**. Choose **Admin…** below the message or at the top right. Both buttons open the same system approval prompt. The top button pulses twice when the protected view opens, unless motion is reduced.
+When the system protects its rules, look for a padlock above **Use Admin to read protected rules**. Choose **Admin…** below the message or in the main window header. Both buttons open the same system approval prompt. The top button pulses twice when the protected view opens, unless motion is reduced.
 
 ![The Developer in Trace with the two Admin buttons and the Axi lock](firewall-admin.png)
 
@@ -29,8 +29,9 @@ Choose **Admin…** and approve the desktop prompt to start one session for the 
 | Switch between Rules, Policies, Alerts, firewalld zones or live and saved views | The same session continues, even if a view is empty. |
 | Refresh rules or lists, review a change, verify, undo or restore | The same deadline applies. Each change still needs Review. |
 | Switch to another application while LinkWatch remains visible | The session continues. |
-| Choose Lock, leave Firewall, hide or minimise the dashboard, enter compact mode or quit | Access ends. Returning starts in read-only mode. |
-| Save a different time limit, open Wi-Fi controls or apply a Wi-Fi change, change managers, disable Firewall or change whether domain checks are enabled | Access ends. Choose Admin again for a new session. |
+| Open Events, Network activity or another tab | The red **Lock** timer stays in the header. The same deadline applies. Returning to Firewall checks the inventory again. |
+| Choose Lock, hide or minimise the dashboard, enter compact mode or quit | Access ends. Returning starts in read-only mode. |
+| Save a different time limit, apply a Wi-Fi change, change managers, disable Firewall or change whether domain checks are enabled | Access ends. Choose Admin again for a new session. |
 | The timer runs out or the helper exits | Editing stops. Choose Admin again yourself to unlock. |
 
 A request already accepted by the system can still finish after locking. Check the live firewall if a request is interrupted. **Verify status…** in Preferences can use an existing unlock for the same manager. Otherwise it asks separately for a status read only.
@@ -51,9 +52,32 @@ The application uses the installed `ufw`, `firewall-cmd` or `nft` command. No fi
 
 ### Start from a connection
 
-Right-click a connection, listening port or individual socket under **Network activity → Applications** and choose **Create firewall rule…**. You can also start from a list match in **Firewall → Alerts**. The draft uses the observed endpoint. You can discard it without making a change.
+Right-click a connection, a listening port or an individual socket under **Network activity → Applications** and choose **Create firewall rule…**. You can also start with **Firewall → Add rule…** or an alert. **Cancel** leaves the firewall untouched.
 
-Check direction before selecting the service port. An inbound match uses the local service port. An outbound match uses the destination port on the peer. Established connections often lack trustworthy evidence about which end initiated them. Choose the direction yourself when prompted. A firewall rule applies to **all** matching traffic, even if a particular application supplied the draft.
+1. **Traffic** shows the selected connection. Choose **Read apps** for a fresh local snapshot, then select an application or choose **Custom** and enter part of its name. The search ignores case. Choose a particular connection to fill its endpoints. **Manual entry** works without a socket. Check the direction yourself when an established connection lacks evidence of which side initiated it.
+2. **Endpoints** shows local and remote addresses and ports. Inbound packets travel from remote to local. Outbound packets travel from local to remote. Change the direction without losing the observed values. Choose **Any** separately for fields that can vary. For example, the next connection from local port 52096 to remote port 443 may use a different local port.
+3. **Rule** lets you choose the action, scope and interface. Choose **Review…** to compare the effect. **Back** lets you adjust the draft before applying a change.
+
+[Traffic and application picker](rule-traffic.png) · [Current and proposed rule](rule-review.png)
+
+![Outbound connection with distinct source and destination addresses and ports](rule-endpoints.png)
+
+[UFW](https://manpages.debian.org/bookworm/ufw/ufw.8.en.html) and [nftables](https://netfilter.org/projects/nftables/manpage.html) can match both port fields for TCP or UDP. A [firewalld rich rule](https://firewalld.org/documentation/man-pages/firewalld.richlanguage.html) supports a single port condition. When both ports are filled in, choose which one to set to **Any**. Selecting **Any protocol** also matches every port.
+
+An application name narrows the socket picker. The resulting firewall rule can affect **every application** matching its addresses, protocol, ports and interface. To follow a name across future connections, use a local application list.
+
+### Use IP lists in a rule
+
+In a new rule, open **Endpoints** and select **Use IP lists for the remote address**. Choose one or more enabled, current IP lists. Their Watch or Trusted label helps you review your choice. It never selects an action. For example, set the remote port to 443, choose two office address lists, then choose **Allow**. **Deny** and **Reject** are also available where supported.
+
+![Two Trusted IP lists used as remote addresses](rule-lists.png)
+
+- [Review](rule-lists-review.png) shows the list names, action, common conditions and exact addresses or networks. LinkWatch combines overlaps and adjacent ranges only when it can preserve the exact union. It skips identical rules already in place.
+- A selection may contain up to **64 resulting addresses or networks** to fit the recovery limit. If it is larger, expired, unavailable, or incompatible with the chosen IP family or scope, choose a smaller or compatible selection. LinkWatch never silently takes part of a list. Large feeds still work in Network activity.
+- If a list changes during Review, reopen the draft. **APPLY** confirms a fixed copy. Refreshing, editing, disabling or removing the source later leaves installed rules unchanged.
+- LinkWatch records a single pre-change snapshot, submits one rule at a time and checks each result. An interruption can leave earlier rules in place. Refresh the inventory and use **Snapshots…** to review a restore. Keep an independent way to regain local access.
+
+Only IP lists supply firewall addresses. LinkWatch does not resolve domain lists into rules. DNS results can change or be shared by unrelated services.
 
 ### Choose an interface
 
@@ -86,7 +110,7 @@ LinkWatch checks the live rules and the installed profile before submitting a ch
 
 ### Review and verify
 
-1. Choose **Add rule…**, **Open draft…**, **Edit…**, **Delete…** or a policy control. Select a literal IP or network, protocol, service port and scope. Check any interface restriction. Use the network address for a prefix.
+1. Choose **Add rule…**, **Open draft…**, **Edit…**, **Delete…** or a policy control. Check the local and remote addresses, protocol, both ports and scope. Check any interface restriction. Use the network address for a prefix.
 2. Compare **Current** and **Proposed**. Pay attention to the affected direction, address family and lifetime. Check overlap and order against existing rules. A change to the default policy may affect every unmatched connection.
 3. Higher-risk changes require typing **APPLY** and clicking the final button. LinkWatch checks for broad ranges, local addresses, gateways, DNS and DHCP servers, known remote-session endpoints, important ports and other hazards. It also warns when it lacks a complete local view. `0.0.0.0/0` and `::/0` cover an entire address family. LinkWatch never edits static routes.
 4. LinkWatch rechecks the displayed inventory and local network information, then records a recovery snapshot. A changed inventory, expired admin session or failed snapshot stops the request. Some edits require adding a rule and removing the original. If a later step fails, both rules may remain.
@@ -110,9 +134,41 @@ To restore, choose a snapshot and **Review restore…**. Read the differences in
 
 **A restore can stop partway through.** Earlier actions can remain in effect. Use local access to refresh the live rules and compare them with the **Before restore** snapshot. If needed, review a restore of that snapshot or use the native manager. Keep a full system backup and a second way to reach the machine before editing remotely. Snapshots cannot recover a locked-out remote session by themselves, recreate missing chains or zones, restore unrelated configuration, or reverse Wi-Fi changes.
 
+## Manage lists
+
+Open **Preferences → Lists** or choose **Lists…** from Network activity or Firewall Alerts. All lists start off. Each list has an on/off checkbox and a separate treatment. You can monitor lists without enabling Firewall.
+
+| Treatment | What a match does |
+| --- | --- |
+| Watch | Marks a connection with a warning and can create an alert. This is the default, including for lists enabled before Beta 17. |
+| Trusted | Marks a match with a green check. A Trusted match by itself generates no warning or alert. |
+| Both match | Keeps the warning and names the conflicting sources. A trusted hostname or app cannot hide a matching Watch entry. |
+
+![Custom lists and built-in sources with independent switches and treatments](lists.png)
+
+A marker reflects your chosen lists. It cannot establish that a connection is safe or malicious. The treatment never allows or blocks traffic on its own.
+
+### Add a custom list
+
+Choose **Add list…**, give it a unique name, and select the type and treatment. Paste plain text, choose **Import file…** for a one-time copy or use a public HTTPS source for IP and DNS lists. Use **Check entries** or **Check URL** to see the number of distinct entries. Choose **Add list** or **Save list**, then **Save preferences**. To remove a custom list choose **Edit… → Delete…** and save. Built-in sources can be disabled.
+
+![Editing a local hostname list](list-editor.png)
+
+| Type | Entries |
+| --- | --- |
+| IP addresses and networks | One IPv4, IPv6 or canonical CIDR network per line. Examples include `192.0.2.4`, `198.51.100.0/24` and `2001:db8::/48`. |
+| Domains and hostnames | One name per line. `example.org`, `*.example.org` and `\|\|example.org^` match the name and its subdomains. A single-label hostname matches exactly. Hosts files can use `0.0.0.0`, `127.0.0.1`, `::` or `::1` followed by names. |
+| Application names | Up to 32 literal names or fragments per list. `fox` matches Waterfox and Firefox. Quote names with spaces, such as `"Example Browser"`. Matching ignores case and uses visible process names. Application lists are local only. |
+
+Use UTF-8 text. Blank lines and comments starting with `#` are allowed. LinkWatch checks the complete list, including hidden control characters. An invalid entry rejects the whole input and reports the line when possible. A valid format says nothing about the accuracy or origin of a list.
+
+You can keep up to 16 custom lists. Pasted and imported copies are limited to 512 KiB per list and 1 MiB combined. LinkWatch stores their contents and any list URLs in the local settings file. The original file is never changed or watched. Custom downloads are limited to 4 MiB and 100,000 unique entries per list.
+
+Use a direct public HTTPS text URL on port 443 without credentials, query parameters, fragments or redirects. **Check URL** contacts the source immediately without activating it. Saving an enabled URL schedules a validated download. Private or mixed public/private address results, compressed content and unexpected file types are rejected. With a failed refresh, a previous valid download can continue to highlight matches until its original expiry. Refresh it successfully before using it for a new rule.
+
 ## Threat alerts
 
-Select one or more sources under **Preferences → Firewall**. Each is optional. The app downloads public data from fixed HTTPS paths on GitHub and matches locally. GitHub receives a normal download request. No list check sends a peer address, app name, domain lookup, alert or firewall inventory to the list provider. List data is downloaded separately and remains subject to the publisher’s terms.
+The built-in lists use public HTTPS paths on GitHub. Your list provider sees an ordinary download request, including your IP. No list check uploads observed peers, process names, DNS entries, alerts or firewall inventories. Each publisher’s terms apply to its list.
 
 | Source | What LinkWatch uses |
 | --- | --- |
@@ -120,7 +176,7 @@ Select one or more sources under **Preferences → Firewall**. Each is optional.
 | [HaGeZi Threat Intelligence Feeds](https://github.com/hagezi/dns-blocklists#tif) | TIF IPv4 and TIF Mini domains, individually selectable |
 | [ShadowWhisperer](https://github.com/ShadowWhisperer/BlockLists) | Malware domains |
 
-**How often?** LinkWatch checks on activation or launch and refreshes each selected list after 24 hours while running. Choose **Refresh lists** to check immediately. After a failure it retries in about an hour and can use the previous validated download for up to seven days from that download. Older data stops matching. **Alerts** shows entry counts, local download times and problems. Each publisher has its own update schedule.
+**How often?** LinkWatch checks enabled online lists at startup or activation and refreshes each after 24 hours while running. **Refresh** checks one saved source. **Refresh all** checks all enabled, saved sources. **Refresh lists** is also available in Firewall Alerts. After a download failure LinkWatch retries in about an hour. A valid cached copy can still match for up to seven days from the last successful download. Local text stays available until you disable, replace or remove it.
 
 ![In-memory alerts with the observed application, peer, direction and evidence](firewall-alerts.png)
 
@@ -136,7 +192,7 @@ Treat matches as leads to investigate. LinkWatch never changes rules automatical
 
 ### Investigate matches in Network activity
 
-Enable the lists you want, save and open **Network activity**. A warning symbol and highlighted text mark a current observation. Use **Matches** to narrow the view and click it again to remove the filter. The count follows the current view and other filters. Search also accepts the listed domain or list name. If no list is ready, check **Firewall → Alerts** for download or expiry information.
+Enable the lists you want, save and open **Network activity**. Watch matches use a warning symbol. Trusted matches use a green check. Select a row to inspect the sources, including conflicts. Use **Matches** to narrow the view and click it again to remove the filter. The count follows the current view and other filters. Search also accepts the listed domain or list name. If no list is ready, check **Firewall → Alerts** for download or expiry information.
 
 ![Connection with local domain-list evidence and matching source in the inspector](activity-matches.png)
 

@@ -436,7 +436,7 @@ class TraceTraffic(TracePanel):
         tip = 'Resume chart' if paused else 'Freeze chart · monitoring continues'
         self.pause.setToolTip(tip)
         self.pause.setAccessibleName(tip)
-        self.pause.setIcon(icon('play' if paused else 'pause', (c.ink or c.accent) if paused else c.muted,
+        self.pause.setIcon(icon('play' if paused else 'pause', (c.highlight_ink or c.accent) if paused else c.muted,
                                 axi=bool(c.ink)))
         self.setup.setVisible(not self.compact and frame.status in HELPER_SETUP_STATUSES)
         self.setup.setToolTip(frame.status + ' Open helper setup.')

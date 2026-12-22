@@ -1,37 +1,47 @@
-![LinkWatch Beta](https://raw.githubusercontent.com/iruixos/LinkWatch/beta-1.1.0-16/docs/readme-header-beta.png)
+![LinkWatch Beta](https://raw.githubusercontent.com/iruixos/LinkWatch/beta-1.1.0-17/docs/readme-header-beta.png)
 
-# LinkWatch Beta 16
+# LinkWatch Beta 17
 
-December 21, 2026 · `1.1.0-beta.16` · Pre-release
+December 21, 2026 · `1.1.0-beta.17` · Pre-release
 
-**Firewall** now has a visible unlock action, a choice of Admin time limits and an interface picker. **Network activity** can highlight connections that match your selected IP and domain lists. The Firewall tab and all lists remain off by default.
+Use your own IP, hostname and application lists in **Network activity**. Turn an observed connection or a set of addresses into a reviewed firewall rule. Lists and Firewall remain optional and start off for new users.
 
-## Choose an adapter for a rule
+## Watch and Trusted lists
 
-When adding or editing a UFW or nftables rule, open **Interface**. Choose **All interfaces**, a detected adapter or **Custom** to enter its Linux name. You can select unmonitored interfaces, VPNs, tunnels and loopback. An existing rule keeps the name of a disconnected adapter. For firewalld, select the existing zone or policy.
+Open [Preferences → Lists](https://github.com/iruixos/LinkWatch/blob/beta-1.1.0-17/docs/firewall.md#manage-lists). Paste entries, import a text file or subscribe to a public HTTPS IP or domain list. You can check a list before saving, refresh a single source and switch lists on or off independently. Existing lists keep their Watch behaviour.
 
-![The open interface list with detected adapters and Custom](https://raw.githubusercontent.com/iruixos/LinkWatch/beta-1.1.0-16/docs/firewall-adapter-list.png)
+**Trusted** marks a match with a green check. **Watch** keeps its warning even if another source trusts the same address. Click **Matches** to filter the current view and inspect the evidence. A label by itself never changes firewall policy.
 
-## Unlock and review protected rules
+![Watch warnings and green Trusted matches in Network activity, with an active Admin timer in the header](https://raw.githubusercontent.com/iruixos/LinkWatch/beta-1.1.0-17/docs/activity-trusted.png)
 
-The [locked view](https://github.com/iruixos/LinkWatch/blob/beta-1.1.0-16/docs/firewall.md#read-and-edit-rules) puts **Admin…** below a padlock and the protected-rules message. The top-right button also pulses twice unless motion is reduced. Both buttons use the same approval. In **Preferences → Firewall**, choose **Lock Admin after** for 1, 5, 10, 15 or 30 minutes. The default remains five minutes. Leaving the tab, hiding the window or changing the limit ends the session early.
+## Create a rule from a connection
 
-**KDE Connect** and other supported UFW application rules now group their services by address family. Select one rule and click **Delete…**. Review shows every affected protocol and port. Type **APPLY** to confirm or cancel without changing the firewall. LinkWatch checks the current profile and leaves the other IP family alone. [Review, verification and recovery](https://github.com/iruixos/LinkWatch/blob/beta-1.1.0-16/docs/firewall.md#remove-a-ufw-application-rule)
+Choose **Create firewall rule…** on a socket. The [guided editor](https://github.com/iruixos/LinkWatch/blob/beta-1.1.0-17/docs/firewall.md#start-from-a-connection) fills in both endpoints, including local and remote ports. You can also choose an application or search part of its name with **Custom**. Check the direction and any short-lived client port. A rule applies to all apps that use the matching endpoints.
 
-![Review of a single IPv4 application rule covering TCP and UDP](https://raw.githubusercontent.com/iruixos/LinkWatch/beta-1.1.0-16/docs/firewall-profile-review.png)
+**UFW** and **nftables** support both ports. A **firewalld** rich rule supports one port condition, so the wizard asks which port to leave unrestricted. **Back** takes you from Review to your draft.
 
-## See why a connection was flagged
+![Local source port 52096 and remote destination port 443](https://raw.githubusercontent.com/iruixos/LinkWatch/beta-1.1.0-17/docs/rule-endpoints.png)
 
-Choose optional lists under **Preferences → Firewall**. Use **Matches** in **Connections**, **Listening ports** or **Applications**. Expand a flagged application to find the individual socket. Open **Details…** to check the evidence. Warnings on local ports refer to a related matching peer.
+## Use multiple IP lists
 
-![Warnings on the affected application, process and socket](https://raw.githubusercontent.com/iruixos/LinkWatch/beta-1.1.0-16/docs/activity-app-matches.png)
+For a new rule, select [Use IP lists for the remote address](https://github.com/iruixos/LinkWatch/blob/beta-1.1.0-17/docs/firewall.md#use-ip-lists-in-a-rule). Combine one or more enabled IP lists, choose an action and review the exact ranges. Up to **64 resulting addresses or networks** fit in one review. Larger feeds remain available for matching.
 
-Matches are leads to investigate. DNS associations can be shared and do not prove a site visit. [These checks](https://github.com/iruixos/LinkWatch/blob/beta-1.1.0-16/docs/firewall.md#investigate-matches-in-network-activity) use current observations and local list data. They add no automatic lookups, password prompts or rule changes.
+![Selecting two IP lists for an outbound rule](https://raw.githubusercontent.com/iruixos/LinkWatch/beta-1.1.0-17/docs/rule-lists.png)
 
-## Get Beta 16
+Type **APPLY** to confirm. The rules keep the addresses you reviewed, even after a list refresh. LinkWatch saves a snapshot and verifies each change. If the operation stops partway through, check the firewall and review a restore. Domain lists stay local. LinkWatch never resolves them into firewall rules.
 
-For a fresh installation, download **LinkWatch-1.1.0-beta.16-x86_64.AppImage** and its matching **.sha256**. See [Linux requirements and verification](https://github.com/iruixos/LinkWatch/blob/beta-1.1.0-16/README.md#run-the-appimage). Keep a standalone beta at a separate path. It uses the beta profile, with automatic checks and notifications off on first use.
+## Keep your place
 
-To update in place, click the version number, enable **Include pre-releases** and choose **Check for updates**. Confirm **1.1.0-beta.16** before restarting. The update keeps your edition, path and profile.
+The red **Lock** timer in the header follows you across tabs. The original deadline still applies. Click **Lock** to end Admin access early. [Session limits and safeguards](https://github.com/iruixos/LinkWatch/blob/beta-1.1.0-17/docs/firewall.md#when-does-an-admin-session-end)
+
+**Events** opens faster and searches in the background. The latest 500 matching records appear in the view, and CSV export includes every matching record, even beyond those 500. Sampled uptime and Network activity filters also take less work to refresh.
+
+**The Developer** in Trace uses your exact highlight for selected fills, including **Garnet Red** (`#9B1B30`). Text and graph colours can still adjust for readability.
+
+## Get Beta 17
+
+For a fresh installation, download **LinkWatch-1.1.0-beta.17-x86_64.AppImage** and its matching **.sha256**. See [Linux requirements and verification](https://github.com/iruixos/LinkWatch/blob/beta-1.1.0-17/README.md#run-the-appimage). Keep a standalone beta at a separate path. It uses the beta profile, with automatic checks and notifications off on first use.
+
+To update in place, click the version number, enable **Include pre-releases** and choose **Check for updates**. Confirm **1.1.0-beta.17** before restarting. The update keeps your edition, path and profile.
 
 System Qt and v3 users can return to 1.0.10 through **Choose version…**. Stable 1.0.10 has no matching portable edition. To leave a standalone beta, quit it and reopen your compatible stable AppImage. Saving settings with an older version may discard preferences it does not recognise.

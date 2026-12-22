@@ -84,7 +84,12 @@ class AppearanceSettingsTests(unittest.TestCase):
                 self.assertEqual(len({colors.traffic_total, colors.accent, colors.tx}), 3)
                 for ink in (colors.accent, colors.tx, colors.traffic_total):
                     self.assertGreaterEqual(contrast(ink, colors.card), 4.5)
-                self.assertGreaterEqual(contrast(colors.selected, colors.bg), 4.5)
+                self.assertEqual(colors.selected, value.lower())
+                self.assertGreaterEqual(contrast(colors.selected, colors.on_selected), 4.5)
+                legacy = appearance('The Developer', value, 'Legacy')
+                self.assertGreaterEqual(contrast(legacy.selected, legacy.bg), 4.5)
+        garnet = appearance('The Developer', TRACE_HIGHLIGHTS['Garnet Red'])
+        self.assertEqual((garnet.selected, garnet.on_selected), ('#9b1b30', '#ffffff'))
         colors = appearance('Skyline', 'Pink')
         self.assertTrue(colors.light)
         for ink in (colors.fg, colors.accent, colors.tx, colors.muted, colors.good, colors.warn, colors.bad):

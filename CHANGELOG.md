@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.1.0-beta.17 · December 21, 2026
+
+- **Preferences → Lists** now manages built-in and custom IP, hostname and application lists. Paste text, import a file or use a public HTTPS source for addresses and domains. Check entries before saving. A failed check identifies the problem and leaves the last working list in place.
+- **Network activity** shows Trusted matches in green. Watch matches keep their warning, even if a Trusted list also matches. You can use lists with the Firewall module switched off. LinkWatch keeps hostname matching local.
+- **Create firewall rule** guides you through the application, addresses, ports and interface. A live socket fills in both endpoints. Select an observed app or search part of its name to choose a socket. Rules apply to all apps that match those network conditions.
+- **IP lists** can supply remote addresses for an Allow, Deny or Reject rule. Review the exact ranges together before applying up to 64 changes. These are fixed copies. Later list updates leave your firewall alone.
+- **Firewall Admin** now stays in the header while you check another tab. The red Lock timer keeps counting down. Lock manually or minimise or hide LinkWatch to end the session early.
+- **Events** reopens faster, searches in the background and still exports all matching records. Outages, sampled uptime and Network activity also do less work on the UI thread.
+- **The Developer in Trace** uses the exact selected highlight, including Garnet Red (`#9B1B30`), with contrasting text.
+
 ## 1.1.0-beta.16 · December 21, 2026
 
 - **Firewall** shows a padlock and a second **Admin…** button when rules are protected. The top button pulses twice unless motion is reduced. Choose an Admin limit of 1, 5, 10, 15 or 30 minutes in Preferences. Five minutes remains the default.

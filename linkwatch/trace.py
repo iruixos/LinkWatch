@@ -4,7 +4,7 @@ from __future__ import annotations
 from html import escape
 import time
 
-from PySide6.QtCore import QObject, QPointF, QRect, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QAbstractTableModel, QModelIndex, QObject, QPointF, QRect, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QIcon, QKeySequence, QPainter, QPen, QShortcut
 from PySide6.QtWidgets import (QAbstractButton, QAbstractItemView, QApplication, QBoxLayout, QDialog,
     QDialogButtonBox, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QMenu, QMessageBox,
@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (QAbstractButton, QAbstractItemView, QApplication,
 from . import traceaxi
 from .appearance import (AXI_CONTROL_OFFSET, AXI_HOVER_OFFSET, AXI_OFFSET,
                          AXI_PANEL, AXI_RULE, appearance)
-from .core import LABELS, duration, local_time, sampled_uptime
+from .core import LABELS, duration, local_time
 from .tracegraph import TraceTraffic, clock
 from .tracepages import AdapterDetails, Facts, HardwareCards, OutageSummary
 from .tracewidgets import AdapterTitle, Inspector, badge, icon, mark, mono, paint_tools, spark, text, tint, tool
@@ -158,7 +158,7 @@ class AdapterCard(QAbstractButton):
             traceaxi.block(p, QRect(-5, -5, 10, 10), self.ink, c.ink, AXI_RULE)
             p.restore()
             p.setFont(mono(11))
-            p.setPen(QColor(c.ink if active else c.fg))
+            p.setPen(QColor(c.on_selected if active else c.fg))
             area = inner.adjusted(21, 0, -3, 0)
             p.drawText(area, Qt.AlignmentFlag.AlignVCenter,
                        p.fontMetrics().elidedText(self.name, Qt.TextElideMode.ElideRight, area.width()))
@@ -178,7 +178,7 @@ class AdapterCard(QAbstractButton):
         glyph = QRect(cx, cy-size//2, size, size)
         traceaxi.block(p, glyph, c.selected if active else c.bg, c.ink)
         inset = (size-20)//2
-        icon(self.glyph, c.ink if active else c.muted, 20, axi=True).paint(
+        icon(self.glyph, c.on_selected if active else c.muted, 20, axi=True).paint(
             p, glyph.adjusted(inset, inset, -inset, -inset))
 
         left = glyph.right() + 9
@@ -284,6 +284,108 @@ class AdapterRail(QWidget):
         if event.size().width() != event.oldSize().width():
             self.focus = None
             self.present()
+
+
+class HistoryModel(QAbstractTableModel):
+    """Keep the original result rows and only format cells Qt asks for."""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.rows = []
+
+    def rowCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self.rows)
+
+    def columnCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self.HEADINGS)
+
+    def headerData(self, section, orientation, role=Qt.ItemDataRole.DisplayRole):
+        if role == Qt.ItemDataRole.DisplayRole and orientation == Qt.Orientation.Horizontal:
+            return self.HEADINGS[section]
+
+
+class OutageModel(HistoryModel):
+    HEADINGS = ('Link lost (local)', 'Restored (local)', 'Duration', 'Boot', 'Recovery')
+
+    def replace(self, rows, boot):
+        self.beginResetModel()
+        self.rows, self.boot = rows, boot
+        self.endResetModel()
+
+    def data(self, index, role=Qt.ItemDataRole.DisplayRole):
+        if not index.isValid() or index.row() >= len(self.rows) or role not in (
+                Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.ToolTipRole):
+            return None
+        row, column = self.rows[index.row()], index.column()
+        if column == 0:
+            text = local_time(row.start)
+        elif column == 1:
+            text = local_time(row.end) if row.end is not None else 'No paired recovery'
+        elif column == 2:
+            text = duration(row.seconds)
+        elif column == 3:
+            text = 'Current' if row.boot == self.boot else row.boot[:8]
+        else:
+            text = row.restored or 'Unpaired (not assumed active)'
+        return text if role == Qt.ItemDataRole.DisplayRole else '<span>' + escape(text) + '</span>'
+
+
+class EventModel(HistoryModel):
+    """One query result for both layouts. Format only cells requested by Qt."""
+
+    HEADINGS = ('Local time', 'Severity', 'Source', 'Event', 'Details', 'Adapter')
+    SOURCES = {'kernel': 'Kernel', 'sysfs': 'Sampled', 'monitor': 'Monitor', 'ethtool': 'Hardware',
+               'lldp': 'LLDP', 'vpn': 'VPN'}
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.fixed = mono()
+
+    def replace(self, rows, colors, trace, combined, today):
+        self.beginResetModel()
+        self.rows = rows
+        self.colors, self.trace, self.combined, self.today = colors, trace, combined, today
+        self.inks = {'critical': QColor(colors.bad), 'warning': QColor(colors.warn), 'info': QColor(colors.muted)}
+        self.endResetModel()
+
+    def _text(self, row, column):
+        if column == 0:
+            stamp = row['timestamp']
+            return clock(stamp) if self.today and time.localtime(stamp)[:3] == self.today else local_time(stamp)
+        if column == 1:
+            return row['severity'].capitalize() if self.trace else row['severity'].upper()
+        if column == 2:
+            return self.SOURCES.get(row['source'], row['source'])
+        if column == 3:
+            return LABELS.get(row['kind'], row['kind'])
+        if column == 4:
+            return f'{row["adapter"]}  ·  {row["message"]}' if self.combined and not self.trace else row['message']
+        return row['adapter']
+
+    def data(self, index, role=Qt.ItemDataRole.DisplayRole):
+        if not index.isValid() or index.row() >= len(self.rows):
+            return None
+        row, column = self.rows[index.row()], index.column()
+        if role == Qt.ItemDataRole.DisplayRole:
+            return self._text(row, column)
+        if role == Qt.ItemDataRole.ToolTipRole:
+            return '<span>' + escape(self._text(row, column)) + '</span>'
+        if role == Qt.ItemDataRole.ForegroundRole:
+            if column == 1:
+                return self.inks.get(row['severity'])
+            if column == 4 and self.trace:
+                return self.inks['info']
+        if self.trace:
+            if role == Qt.ItemDataRole.FontRole and column in (0, 5):
+                return self.fixed
+            if role == Qt.ItemDataRole.DecorationRole and column == 1:
+                c = self.colors
+                glyph, color = {'critical': ('lost', c.bad), 'warning': ('alert', c.warn)}.get(
+                    row['severity'], ('info', c.meta or c.rx or c.accent))
+                if row['kind'] in ('link_up', 'observed_up', 'vpn_restored', 'tunnel_up'):
+                    glyph, color = 'link', c.good
+                return icon(glyph, color, 15, axi=bool(c.ink))
+        return None
 
 
 class RecentEvents(traceaxi.TracePanel):
@@ -555,10 +657,7 @@ class Metrics(traceaxi.TracePanel):
             pair.addWidget(number)
             row.addWidget(button, 1)
             self.items.append((caption, number, button))
-        self.known = '—'
-        self.known_note = 'Insufficient samples'
         self.outlined = self.stacked = False
-        self.reset()
 
     def set_outlined(self, enabled):
         if self.outlined == enabled:
@@ -591,26 +690,25 @@ class Metrics(traceaxi.TracePanel):
         if w.watches:
             self.present(w)
 
-    def reset(self):
-        self.next_uptime = 0.
-
     def present(self, w):
-        now = time.time()
         name = w.settings.interface
         tunnel = w.tunnels.get(name)
-        if not tunnel and now >= self.next_uptime:
-            up, down, unknown = sampled_uptime(w.store.samples(name, now-86400, now), max(3, w.settings.interval*1.5))
-            known = up + down
-            self.known = f'{up/known:.2%}' if known else '—'
-            self.known_note = (f'24 h sampled uptime · {duration(known)} known · {duration(unknown)} ambiguous. '
-                               'Gaps and transitions are excluded.')
-            self.next_uptime = now + (60 if known else max(2, w.settings.interval))
+        if not tunnel:
+            sample = w.uptime_for(1)
+            if sample is None:
+                uptime = ('—', w.uptime_status)
+            else:
+                up, down, unknown = sample
+                known = up + down
+                uptime = (f'{up/known:.2%}' if known else '—',
+                          f'24 h sampled uptime · {duration(known)} known · {duration(unknown)} ambiguous. '
+                          'Gaps and transitions are excluded.')
         values = {k: (v.text(), detail.text()) for k, (v, detail) in w.metrics.items()}
         titles = ('Negotiated', 'Sampled uptime', 'Kernel losses', 'Downtime')
         if tunnel:
             titles = ('Handshake' if tunnel.protocol == 'WireGuard' else 'Interface',
                       'Protocol', 'Interruptions', 'Downtime')
-        data = [values['speed'], (tunnel.protocol, tunnel.evidence) if tunnel else (self.known, self.known_note),
+        data = [values['speed'], (tunnel.protocol, tunnel.evidence) if tunnel else uptime,
                 values['outages'], values['downtime']]
         small = (w.width() if self.outlined else self.width()) < 1010
         for (caption, number, button), title, (value, note) in zip(self.items, titles, data):
@@ -928,17 +1026,7 @@ class TraceDashboard(QObject):
         w.event_bar.insertWidget(0 if enabled else w.event_bar.count()-1, w.search, 1 if enabled else 0)
         w.table.horizontalHeader().setDefaultAlignment(
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter if enabled else Qt.AlignmentFlag.AlignCenter)
-        # Adding a column invalidates selectedRows() until the new column
-        # is also selected. Preserve the record across a style preview.
-        selected = w.table.selectionModel().selectedRows()
-        w.table.setColumnCount(6 if enabled else 5)
-        if enabled:
-            w.table.setHorizontalHeaderLabels(['Local time', 'Severity', 'Source', 'Event', 'Details', 'Adapter'])
-            h = w.table.horizontalHeader()
-            h.moveSection(h.visualIndex(5), 1)
-            h.setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
-        if selected:
-            w.table.selectRow(selected[0].row())
+        w.table.setColumnHidden(5, not enabled)
 
     def _shortcuts(self):
         w = self.w
@@ -1142,7 +1230,7 @@ class TraceDashboard(QObject):
         for shortcut in self.shortcuts:
             shortcut.setEnabled(enabled and (shortcut.key() != QKeySequence('Alt+7') or w.tabs.count() == 7))
         for i, glyph in enumerate(GLYPHS[:w.tabs.count()]):
-            w.tabs.setTabIcon(i, icon(glyph, c.muted, 17, c.ink or c.accent, axi=bool(c.ink)) if enabled else QIcon())
+            w.tabs.setTabIcon(i, icon(glyph, c.muted, 17, c.highlight_ink or c.accent, axi=bool(c.ink)) if enabled else QIcon())
             w.tabs.setTabToolTip(i, PAGES[i].replace('&&', '&') if enabled else '')
         w.tabs.setIconSize(QSize(17, 17))
         w.activity.set_trace(enabled)
@@ -1211,7 +1299,6 @@ class TraceDashboard(QObject):
         self.revision = -1
         self.rows = ()
         self.outages = ()
-        self.metrics.reset()
         self.adapter_details.history_key = None
         self.inspector.scroll.verticalScrollBar().setValue(0)
         if self.w.watches:
@@ -1421,6 +1508,7 @@ class TraceDashboard(QObject):
         for control in filters:
             control.blockSignals(False)
         w.table.clearSelection()
+        w.history_delay.stop()
         if w.tabs.currentWidget() is w.events_page:
             w.refresh_table()
         else:
@@ -1429,7 +1517,7 @@ class TraceDashboard(QObject):
         for i, row in enumerate(w.displayed_rows):
             if row['id'] == record_id:
                 w.table.selectRow(i)
-                w.table.scrollToItem(w.table.item(i, 0))
+                w.table.scrollTo(w.event_model.index(i, 0))
                 break
         w.table.setFocus()
 
@@ -1438,23 +1526,6 @@ class TraceDashboard(QObject):
         if indices:
             return self.w.displayed_rows[indices[0].row()]
         return None
-
-    def format_event(self, item, row, column):
-        c = self.w.colors
-        if column == 0:
-            item.setFont(mono())
-            if self.w.scope.currentIndex() == 0 and time.localtime(row['timestamp'])[:3] == time.localtime()[:3]:
-                item.setText(clock(row['timestamp']))
-        elif column == 1:
-            glyph, color = {'critical': ('lost', c.bad), 'warning': ('alert', c.warn)}.get(
-                row['severity'], ('info', c.meta or c.rx or c.accent))
-            if row['kind'] in ('link_up', 'observed_up', 'vpn_restored', 'tunnel_up'):
-                glyph, color = 'link', c.good
-            item.setIcon(icon(glyph, color, 15, axi=bool(c.ink)))
-        elif column == 4:
-            item.setForeground(QColor(c.muted))
-        elif column == 5:
-            item.setFont(mono())
 
     def _copy_event(self):
         if self._selected():
@@ -1492,6 +1563,6 @@ class TraceDashboard(QObject):
         for i, row in enumerate(w.outage_rows):
             if (row.boot, row.start) == (loss.boot, loss.start):
                 w.outage_table.selectRow(i)
-                w.outage_table.scrollToItem(w.outage_table.item(i, 0))
+                w.outage_table.scrollTo(w.outage_model.index(i, 0))
                 w.outage_table.setFocus()
                 break

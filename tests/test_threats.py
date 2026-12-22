@@ -130,8 +130,8 @@ class Lists(unittest.TestCase):
                record('bad.example','203.0.113.77',70),{'until':123,'rrs':None}]},
               {'protocol':'mdns','cache':[record('bad.example','192.0.2.2')]}]
         hits=threats.cache_matches(json.dumps(data),{'bad.example'},100)
-        self.assertEqual(hits,{ip_address('203.0.113.4'):('bad.example',150),
-                               ip_address('2001:db8::4'):('go.bad.example',160)})
+        self.assertEqual(hits,{ip_address('203.0.113.4'):[('bad.example',150)],
+                               ip_address('2001:db8::4'):[('go.bad.example',160)]})
         with self.assertRaises(FirewallError):
             threats.cache_matches('text',set(),100)
 
@@ -139,7 +139,7 @@ class Lists(unittest.TestCase):
 class Evidence(unittest.TestCase):
     def test_direction_ports_and_mapped_peers(self):
         outbound=threats.socket_draft(example(state=2))
-        self.assertEqual(outbound,Draft('Browser','203.0.113.4','tcp',52021,443,'out'))
+        self.assertEqual(outbound,Draft('Browser','203.0.113.4','tcp',52021,443,'out','192.0.2.10'))
         self.assertEqual(threats.socket_draft(example()).direction,'')
         self.assertEqual(threats.socket_draft(example(state=3)).direction,'in')
         self.assertIsNone(threats.socket_draft(example(state=10)))
@@ -230,7 +230,7 @@ class SessionChecks(unittest.TestCase):
         self.fail('Outstanding synthetic reads')
 
     def test_off_no_probe_no_download_no_saved_alerts(self):
-        self.watch.configure(Settings(threat_ips=True))
+        self.watch.configure(Settings(threat_ips=True, activity_mode='off'))
         self.watch.observe(sample(example()))
         self.watch.check(True)
         self.watch.journal(blocked(),'boot',0)
@@ -263,7 +263,7 @@ class SessionChecks(unittest.TestCase):
         self.watch.observe(sample(example()))
         self.assertEqual(len(self.watch.history),1)
         self.assertIn('HaGeZi',self.watch.history[0].source)
-        self.watch.configure(replace(config,firewall_enabled=False))
+        self.watch.configure(replace(config,firewall_enabled=False,threat_hagezi_ips=False))
         self.assertFalse(self.watch.history or self.watch.feeds or self.watch.seen)
         self.assertFalse(self.watch.clock.isActive())
 
@@ -300,7 +300,7 @@ class SessionChecks(unittest.TestCase):
         rows=(Row(1,sock,0,1),)
         session=Mock()
         watch.set_session(session)
-        watch.names[sock.peer.ip]=('listed.bad.example',threatwatch._boot_time()+10)
+        watch.names[sock.peer.ip]=[('listed.bad.example',threatwatch._boot_time()+10)]
         hits,ttl=watch.current(rows)
         self.assertIn('DNS cache',hits[id(sock)].details)
         self.assertIn('does not prove',hits[id(sock)].details)
@@ -392,11 +392,11 @@ class SessionChecks(unittest.TestCase):
         self.assertIn('Manual lookup',self.watch.history[0].source)
         self.watch.clear()
         self.watch.reverse_names.clear()
-        self.watch.names[ip_address('203.0.113.4')]=('bad.example',threatwatch._boot_time()+30)
+        self.watch.names[ip_address('203.0.113.4')]=[('bad.example',threatwatch._boot_time()+30)]
         self.watch.observe(sample(example()))
         self.assertIn('DNS cache',self.watch.history[0].source)
         self.watch.clear()
-        self.watch.names[ip_address('203.0.113.4')]=('bad.example',0)
+        self.watch.names[ip_address('203.0.113.4')]=[('bad.example',0)]
         self.watch.observe(sample(example()))
         self.assertFalse(self.watch.history)
         threatwatch._local_cache.assert_called_once()
@@ -407,7 +407,7 @@ class SessionChecks(unittest.TestCase):
         self.drain()
         session=Mock(alive=True,domains=True)
         watch.set_session(session)
-        names={ip_address('203.0.113.4'):('bad.example',threatwatch._boot_time()+30)}
+        names={ip_address('203.0.113.4'):[('bad.example',threatwatch._boot_time()+30)]}
         threatwatch._local_cache.side_effect=lambda *_: names.copy()
         for _ in range(2):
             watch.check(True)

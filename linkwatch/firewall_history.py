@@ -23,6 +23,7 @@ from .firewall import (Change, FirewallError, Report, Rule, Scope, Spec, plan, r
 
 DAY = 86400
 MAX_COUNT = 32
+MAX_CHANGES = 64
 MAX_SIZE = 8 * 1024 * 1024
 MAX_TOTAL = 32 * 1024 * 1024
 NAME = re.compile(r'firewall-(\d{16})-[a-f0-9]{16}\.json')
@@ -275,5 +276,5 @@ def restore_plans(current, target):
     if current.logging != target.logging:
         settings.insert(0, Change('Logging', current.scopes[0], value=target.logging))
     changes = (*add, *edit, *remove, *settings)
-    require(len(changes) <= 64, 'More than 64 changes. Restore this large inventory with the system manager.')
+    require(len(changes) <= MAX_CHANGES, 'More than 64 changes. Restore this large inventory with the system manager.')
     return tuple(plan(current, change) for change in changes)

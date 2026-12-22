@@ -1,6 +1,7 @@
 """The live Network activity tab. Socket data never enters the event model."""
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime
 from functools import lru_cache
 from html import escape
@@ -20,7 +21,7 @@ from .activitycontroller import ActivityController, ReverseNames, ViewState
 from .activitystore import UsageWorker
 from .core import state_dir
 from .usage import Credit, Interval
-from .usageview import Applications, UsageView, warning_style
+from .usageview import Applications, UsageView, match_style
 
 
 def _label(text='', role='', *, selectable=False):
@@ -96,7 +97,10 @@ class SocketModel(QAbstractTableModel):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.all_rows = ()
+        self._all_rows = ()
+        self._labels = {}
+        self._search_text = {}
+        self._fixed = mono(12)
         self.keys = []
         self.records = {}
         self.findings = {}
@@ -110,6 +114,24 @@ class SocketModel(QAbstractTableModel):
         self.descending = False
         self.colors = None
         self.trace = False
+
+    @property
+    def all_rows(self):
+        return self._all_rows
+
+    @all_rows.setter
+    def all_rows(self, rows):
+        # Row and Socket are immutable. Never carry endpoints, routes or process
+        # names across inventories, including pause, hide and adapter changes.
+        if rows is not self._all_rows or not isinstance(rows, tuple):
+            self._labels.clear()
+            self._search_text.clear()
+            self._all_rows = rows
+
+    def _labels_for(self, row):
+        if row.key not in self._labels:
+            self._labels[row.key] = _cells(row, row.socket.listener)
+        return self._labels[row.key]
 
     def rowCount(self, parent=QModelIndex()):
         return 0 if parent.isValid() else len(self.keys)
@@ -139,17 +161,17 @@ class SocketModel(QAbstractTableModel):
         if role == Qt.ItemDataRole.DisplayRole:
             if self.trace and col == 5:
                 return str(_pid(row.socket) or '—')
-            return _cells(row, self.listening)[col]
+            return self._labels_for(row)[col]
         hit = self.shown_findings.get(row.key)
         if hit:
             if role == Qt.ItemDataRole.AccessibleDescriptionRole:
                 return hit.details
             if self.colors:
-                style = warning_style(self.colors, role, col, 2 if self.listening else 3)
+                style = match_style(self.colors, role, col, hit.trusted, 2 if self.listening else 3)
                 if style is not None:
                     return style
         if self.trace and role == Qt.ItemDataRole.FontRole and col in (1, 2, 3, 5, 6):
-            return mono(12)
+            return self._fixed
         if self.trace and self.colors and role == Qt.ItemDataRole.DecorationRole:
             c = self.colors
             if col == 0:
@@ -167,7 +189,7 @@ class SocketModel(QAbstractTableModel):
             elif col == 0 or self.trace and col == 5:
                 text = _owner_text(row)
             else:
-                text = _cells(row, self.listening)[col]
+                text = self._labels_for(row)[col]
             return _tooltip(hit.details + '\n\n' + text if hit else text)
         if role == Qt.ItemDataRole.ForegroundRole and self.colors:
             if row.missing_since is not None or row.stale:
@@ -194,8 +216,9 @@ class SocketModel(QAbstractTableModel):
         if self.query:
             if finding and self.query in finding.summary.casefold():
                 return True
-            text = ' '.join(_cells(row, self.listening)) + ' ' + _owner_text(row)
-            return self.query in text.casefold()
+            if row.key not in self._search_text:
+                self._search_text[row.key] = (' '.join(self._labels_for(row)) + ' ' + _owner_text(row)).casefold()
+            return self.query in self._search_text[row.key]
         return True
 
     def _sort_key(self, row):
@@ -210,7 +233,7 @@ class SocketModel(QAbstractTableModel):
             return item.peer.sort_key if item.peer else (0,)
         if self.trace and self.column == 5:
             return _pid(item) or 0
-        return _cells(row, self.listening)[self.column].casefold()
+        return self._labels_for(row)[self.column].casefold()
 
     def sort(self, column, order=Qt.SortOrder.AscendingOrder):
         if 0 <= column < 7:
@@ -385,7 +408,7 @@ class SocketDetails(QDialog):
     def show_match(self, hit, colors):
         self.match.setText(hit.details if hit else '')
         self.match.setVisible(bool(hit))
-        status_color(self.match, colors.warn if hit and colors else '')
+        status_color(self.match, (colors.good if hit.trusted else colors.warn) if hit and colors else '')
 
     def request_name(self):
         self.name.setText('Looking up…')
@@ -483,6 +506,7 @@ class SocketInspector(Inspector):
 
 
 class ActivityPage(TracePanel):
+    lists_requested = Signal()
     clear_failed = Signal()
     firewall_requested = Signal(object)
 
@@ -627,6 +651,10 @@ class ActivityPage(TracePanel):
         self.brief = _label('', 'muted')
         self.brief.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         footer.addWidget(self.brief, 1)
+        self.lists_button = QPushButton('Lists…')
+        self.lists_button.setToolTip('Manage shared lists and checks for live sockets')
+        self.lists_button.clicked.connect(self.lists_requested)
+        footer.addWidget(self.lists_button)
         self.history = QPushButton('View history')
         self.history.setToolTip('Choose an application to see its observed TCP usage across all interfaces.')
         self.history.clicked.connect(self._view_history)
@@ -688,23 +716,32 @@ class ActivityPage(TracePanel):
             self.matches.setToolTip('')
             self.matches.setAccessibleDescription('')
             return
-        count = (sum(bool(node.hits) for node in self.applications.entries.roots)
-                 if self.view == 2 else len(self.model.shown_findings))
-        label = ('connections', 'related listening ports', 'applications', '')[self.view]
+        if self.view == 2:
+            groups = [node for node in self.applications.entries.roots if node.hits]
+            count, trusted = len(groups), sum(node.trusted for node in groups)
+        else:
+            count = len(self.model.shown_findings)
+            trusted = sum(hit.trusted for hit in self.model.shown_findings.values())
+        label = ('connection', 'listening port', 'application', '')[self.view]
+        if count != 1:
+            label += 's'
         ready = self.watch.lists_ready
-        self.matches.setText(f'Matches · {count:,}' if ready else 'Lists…')
+        self.matches.setText(f'Matches · {count:,}' if ready else 'Waiting…')
         self.matches.setEnabled(bool(count or self.matches.isChecked()))
         tip = (f'{count:,} matching {label} within the current filters. Show only matches. '
                'A warning is a reason to investigate. A list match alone cannot prove malicious activity.'
-               if ready else 'No current list is available. Check Firewall → Alerts.')
+               if ready else 'No current list is available. Check Preferences → Lists.')
+        if trusted:
+            tip += f' {trusted:,} trusted only. Watch matches take priority.'
         if self.view == 1:
-            tip += ' A related port shares a local bind with a matching peer.'
+            tip += ' A match can come from an application name or a peer sharing the local bind.'
         tip += '\n\n' + self.watch.summary()
         self.matches.setToolTip(_tooltip(tip))
         self.matches.setAccessibleDescription(tip)
         c = self.model.colors
-        self.matches.setIcon(icon('alert', c.warn if count else c.muted, 15, axi=bool(c.ink))
-                             if c and not self.matches.isChecked() else QIcon())
+        good = bool(count and count == trusted)
+        self.matches.setIcon(icon('good' if good else 'alert', c.good if good else c.warn if count else c.muted,
+                                  15, axi=bool(c.ink)) if c and not self.matches.isChecked() else QIcon())
 
     def set_appearance(self, colors):
         self.model.colors = colors
@@ -782,6 +819,15 @@ class ActivityPage(TracePanel):
         if not row or row.stale or row.missing_since is not None or not (row.socket.listener or row.socket.peer):
             return None
         return Draft.from_row(row)
+
+    def rule_choices(self):
+        """Copy only the fields offered by a live context menu before clearing the tab."""
+        if self.controller.paused or self.state.status in ('Stale', 'Off', 'Unavailable', 'Paused'):
+            return ()
+        return tuple(dict.fromkeys(replace(Draft.from_row(row), source=owner.name)
+                                   for row in self.state.rows if not row.stale and row.missing_since is None
+                                   and (row.socket.listener or row.socket.peer)
+                                   for owner in row.socket.owners if owner.name))
 
     def _firewall_menu(self, view, point):
         # Freeze the endpoint before showing a popup. New samples can move the row.
@@ -922,7 +968,7 @@ class ActivityPage(TracePanel):
         self.view = index
         self.scope.setItemText(3, 'VPN interfaces' if index == 1 else 'VPN routes')
         for item in (self.scope, self.search, self.protocol, self.family, self.hide_loopback,
-                     self.pause, self.brief):
+                     self.pause, self.brief, self.lists_button):
             item.setVisible(index != 3)
         for item in (self.table, self.copy, self.details):
             item.setVisible(index < 2)
@@ -1097,12 +1143,13 @@ class ActivityPage(TracePanel):
             text = 'A listening port or UDP bind does not prove reachability. Select a row for details.'
         else:
             text = 'Route hints use local observations. Marks, proxies and policy rules can change the actual path.'
-        warning = ''
+        warning, trusted = '', False
         if self.view == 2:
-            warning = self.applications.selected_warning()
+            warning, trusted = self.applications.selected_match()
         elif row and (hit := self.model.findings.get(id(row.socket))):
-            warning = hit.details
-        status_color(self.brief, self.model.colors.warn if warning and self.model.colors else '')
+            warning, trusted = hit.details, hit.trusted
+        colors = self.model.colors
+        status_color(self.brief, (colors.good if trusted else colors.warn) if warning and colors else '')
         if warning:
             text = warning.replace('\n', '  ·  ')
         self.brief.setToolTip(_tooltip(text))

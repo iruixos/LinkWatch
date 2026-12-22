@@ -1363,7 +1363,7 @@ class DashboardTests(unittest.TestCase):
         w.apply_theme('The Developer', '#000000')
         for value, _ in w.metrics.values():
             self.assertIsNone(value.parentWidget().stripe)
-        self.assertEqual(w.graph.plot.colors, app.appearance('The Developer', '#000000'))
+        self.assertEqual(w.graph.plot.colors, app.appearance('The Developer', '#000000', 'Legacy'))
         w.apply_theme('The Developer', '#b1bfce')
         self.assertEqual(len({w.graph.plot.series_color(i) for i in range(3)}), 3)
 
@@ -1376,7 +1376,7 @@ class DashboardTests(unittest.TestCase):
 
         def edit(dialog):
             dialog._preview_highlight('#ff0000')
-            self.assertEqual(w.colors, app.appearance('The Developer', '#ff0000'))
+            self.assertEqual(w.colors, app.appearance('The Developer', '#ff0000', 'Legacy'))
             self.assertEqual(w.settings, original)
             self.assertNotEqual(w.banner.grab().toImage(), baseline)
             return result
@@ -1389,7 +1389,7 @@ class DashboardTests(unittest.TestCase):
                 w.open_preferences()
                 self.assertEqual(w.settings, original)
                 self.assertEqual(w.banner.grab().toImage(), baseline)
-                self.assertEqual(w.graph.plot.colors, app.appearance('The Developer', '#3e81f6'))
+                self.assertEqual(w.graph.plot.colors, app.appearance('The Developer', '#3e81f6', 'Legacy'))
             save.assert_called_once()
             warning.assert_called_once()
 

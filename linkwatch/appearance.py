@@ -58,16 +58,20 @@ def _rgb(value):
     return bytes.fromhex(value[1:])
 
 
-def _readable_tint(sample, threshold):
+def _luminance(rgb):
     def linear(channel):
         v = channel / 255
         return v / 12.92 if v <= .04045 else ((v + .055) / 1.055) ** 2.4
 
+    r, g, b = map(linear, rgb)
+    return .2126 * r + .7152 * g + .0722 * b
+
+
+def _readable_tint(sample, threshold):
     rgb = _rgb(sample)
     for step in range(101):
         tint = bytes(round(v + (255 - v) * step / 100) for v in rgb)
-        r, g, b = map(linear, tint)
-        if .2126 * r + .7152 * g + .0722 * b >= threshold:
+        if _luminance(tint) >= threshold:
             return '#' + tint.hex()
     return '#ffffff'
 
@@ -94,6 +98,11 @@ class Palette:
     ink: str = ''
     meta: str = ''
     rx: str = ''
+    highlight_ink: str = ''
+
+    @property
+    def on_selected(self):
+        return self.highlight_ink or self.ink or self.bg
 
     def state_ink(self, state: str) -> str:
         """Status colours are independent of traffic direction and the accent."""
@@ -150,8 +159,15 @@ THEME_NAMES = tuple(_PALETTES)
 
 
 @lru_cache(maxsize=32)
-def _developer(highlight):
-    fill = _readable_tint(highlight, .222)
+def _developer(highlight, trace):
+    # Trace keeps the exact hex on filled controls. Choose foreground ink
+    # at 4.5:1 or better without altering Axi outlines or the Legacy palette.
+    fill = highlight if trace else _readable_tint(highlight, .222)
+    foreground = AXI_INK
+    if trace:
+        light = _luminance(_rgb(fill)) + .05
+        if light / (_luminance(_rgb(AXI_INK)) + .05) < 4.5:
+            foreground = '#ffffff' if 1.05 / light >= 4.5 else '#000000'
     text = _readable_tint(highlight, .32)
     palette = _PALETTES['The Developer']
     # Accent plus neutrals. Keep three distinct series even if the chosen
@@ -159,10 +175,10 @@ def _developer(highlight):
     neutrals = (palette.muted, palette.fg, _readable_tint(palette.control, .32))
     tx, total = [ink for ink in neutrals if ink != text][:2]
     return replace(palette, accent=text, selected=fill, brand=(fill,) * 3, tx=tx,
-                   traffic_total=total)
+                   traffic_total=total, cube_inside=foreground, highlight_ink=foreground)
 
 
-def appearance(theme: str, accent: str) -> Palette:
+def appearance(theme: str, accent: str, ui_style='Trace') -> Palette:
     palette = _PALETTES[theme]
     if theme == 'Dark':
         ink, highlight = ACCENTS[accent]
@@ -173,7 +189,7 @@ def appearance(theme: str, accent: str) -> Palette:
                   'Coral': (ink, palette.tx)}.get(accent, (palette.rx, palette.tx))
         return replace(palette, accent=ink, selected=highlight, brand=brand, rx=rx, tx=tx)
     if theme == 'The Developer':
-        return _developer(accent if valid_highlight(accent) else DEFAULT_HIGHLIGHT)
+        return _developer(accent.lower() if valid_highlight(accent) else DEFAULT_HIGHLIGHT, ui_style == 'Trace')
     return palette
 
 
@@ -188,7 +204,7 @@ def _corners(style: str, theme: str) -> str:
 def stylesheet(theme: str, p: Palette) -> str:
     base = f"""
     QWidget {{ background: {p.panel}; color: {p.fg}; font-size: 13px;
-        selection-background-color: {p.selected}; selection-color: {p.bg}; }}
+        selection-background-color: {p.selected}; selection-color: {p.on_selected}; }}
     QMainWindow, QWidget#body {{ background: {p.bg}; }}
     QWidget#legacySummary, QFrame#legacyHeader, QFrame#legacyFooter {{ background: transparent; }}
     QLabel {{ background: transparent; }}
@@ -241,7 +257,7 @@ def stylesheet(theme: str, p: Palette) -> str:
         color: {p.bg}; background: {p.accent}; border-color: {p.accent}; font-weight: 600; }}
     QFrame#activityPane QHeaderView::section {{ padding: 5px 4px; font-size: 12px; }}
     QFrame#activityPane QTableView, QFrame#activityPane QTreeView {{
-        selection-background-color: {p.selected}; selection-color: {p.bg}; }}
+        selection-background-color: {p.selected}; selection-color: {p.on_selected}; }}
     QFrame#activityPane QTreeView::item {{ min-height: 25px; }}
     QHeaderView::section {{ background: {p.card}; color: {p.muted}; border: 0;
         border-bottom: 1px solid {p.border}; padding: 8px 7px; font-weight: 600; }}
@@ -251,7 +267,7 @@ def stylesheet(theme: str, p: Palette) -> str:
     QTabBar::tab {{ background: {p.panel}; padding: 8px 17px; color: {p.muted}; }}
     QTabBar::tab:selected {{ color: {p.accent}; background: {p.card}; border-bottom: 2px solid {p.selected}; }}
     QMenu {{ background: {p.card}; color: {p.fg}; border: 1px solid {p.border}; padding: 5px; }}
-    QMenu::item {{ padding: 7px 23px; }} QMenu::item:selected {{ background: {p.selected}; color: {p.bg}; }}
+    QMenu::item {{ padding: 7px 23px; }} QMenu::item:selected {{ background: {p.selected}; color: {p.on_selected}; }}
     QToolTip {{ background: {p.card}; color: {p.fg}; border: 1px solid {p.border}; }}
     QScrollBar:vertical {{ background: {p.bg}; width: 10px; margin: 1px; }}
     QScrollBar::handle:vertical {{ background: {p.border}; border-radius: 4px; min-height: 24px; }}
@@ -326,7 +342,7 @@ def _developer_style(p: Palette) -> str:
         QTableView::item, QTreeView::item {{ border-bottom: {AXI_RULE}px solid {p.border}; }}
         QTableView::item:hover:!selected, QTreeView::item:hover:!selected {{ background: {p.card}; }}
         QTableView::item:selected, QTreeView::item:selected {{
-            background: {p.selected}; color: {p.ink}; }}
+            background: {p.selected}; color: {p.on_selected}; }}
         QTableView:focus, QTreeView:focus {{ border-bottom: {AXI_RULE}px solid {p.accent}; }}
         QHeaderView::section {{ color: {p.fg}; border-bottom: {AXI_RULE}px solid {p.border}; font-weight: 700; }}
         QToolTip {{ background: {p.ink}; border: {AXI_RULE}px solid {p.border}; }}
@@ -346,12 +362,12 @@ def _developer_style(p: Palette) -> str:
         QPushButton:pressed {{ background: {p.card}; }}
         QPushButton#installUpdate, QPushButton#closeUpdate, QPushButton#allEvents:checked,
         QFrame#activityPane QPushButton:checked {{
-            background: {p.selected}; color: {p.ink}; border-color: {p.ink}; }}
+            background: {p.selected}; color: {p.on_selected}; border-color: {p.ink}; }}
         QPushButton#allEvents:checked:focus, QFrame#activityPane QPushButton:checked:focus {{
             border-color: {p.fg}; }}
         QTabBar::tab {{ padding: 5px 12px; border: {AXI_CONTROL}px solid transparent; font-weight: 650; }}
         QTabBar::tab:hover {{ background: {p.card}; }}
-        QTabBar::tab:selected {{ background: {p.selected}; color: {p.ink};
+        QTabBar::tab:selected {{ background: {p.selected}; color: {p.on_selected};
             border: {AXI_CONTROL}px solid {p.ink}; }}
         QScrollBar::handle:vertical {{ background: {p.control}; }}
     """
@@ -424,6 +440,9 @@ def preferences_style(theme: str, p: Palette, selection: str) -> str:
     QDialog#settingsDialog QPushButton:pressed {{ background: {selection}; }}
     QDialog#settingsDialog QSpinBox:disabled, QDialog#settingsDialog QSpinBox:disabled QLineEdit,
     QDialog#settingsDialog QCheckBox:disabled {{ color: {p.muted}; background: {p.panel}; }}
+    QDialog#settingsDialog QComboBox#listPurpose {{ padding: 2px 26px 2px 8px; font-size: 13px; }}
+    QDialog#settingsDialog QPushButton#listAction {{ padding: 4px 9px; font-size: 13px; }}
+    QDialog#settingsDialog QPushButton#listAction:disabled {{ color: {p.control or p.muted}; background: {p.panel}; }}
     QDialog#settingsDialog QPushButton#saveSettings {{ color: {p.bg}; padding: 10px 17px;
         border-color: transparent; background: qlineargradient(x1:0,y1:0,x2:1,y2:0,
         stop:0 {start}, stop:.5 {mid}, stop:1 {end}); }}
@@ -446,19 +465,19 @@ def preferences_style(theme: str, p: Palette, selection: str) -> str:
         QFrame#settingsCard {{ border: {AXI_PANEL}px solid {p.ink};
             border-right-width: {AXI_PANEL+AXI_OFFSET}px; border-bottom-width: {AXI_PANEL+AXI_OFFSET}px; }}
         QListWidget#settingsSections::item {{ font-weight: 650; }}
-        QListWidget#settingsSections::item:selected {{ background: {p.selected}; color: {p.ink}; }}
+        QListWidget#settingsSections::item:selected {{ background: {p.selected}; color: {p.on_selected}; }}
         QListWidget#settingsSections:focus::item:selected {{ border-color: {p.fg}; }}
         QDialog#settingsDialog QComboBox, QDialog#settingsDialog QLineEdit,
-        QDialog#settingsDialog QSpinBox, QDialog#settingsDialog QPushButton {{
+        QDialog#settingsDialog QPlainTextEdit, QDialog#settingsDialog QSpinBox, QDialog#settingsDialog QPushButton {{
             background: {p.bg}; border: {AXI_CONTROL}px solid {p.ink};
-            padding: 6px 11px; selection-background-color: {p.selected}; selection-color: {p.ink}; }}
+            padding: 6px 11px; selection-background-color: {p.selected}; selection-color: {p.on_selected}; }}
         QDialog#settingsDialog QComboBox, QDialog#settingsDialog QSpinBox {{ padding-right: 28px; }}
         QDialog#settingsDialog QComboBox QAbstractItemView {{
-            selection-background-color: {p.selected}; selection-color: {p.ink}; }}
+            selection-background-color: {p.selected}; selection-color: {p.on_selected}; }}
         QDialog#settingsDialog QPushButton {{ background: {p.card}; }}
         QDialog#settingsDialog QPushButton#highlightApply,
         QDialog#settingsDialog QPushButton#saveSettings {{
-            border-color: {p.ink}; background: {p.selected}; color: {p.ink}; }}
+            border-color: {p.ink}; background: {p.selected}; color: {p.on_selected}; }}
         QDialog#settingsDialog QPushButton#highlightApply:focus,
         QDialog#settingsDialog QPushButton#saveSettings:focus {{ border-color: {p.fg}; }}
         QDialog#settingsDialog QPushButton#highlightApply:disabled {{ background: {p.card}; color: {p.muted}; }}

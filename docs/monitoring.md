@@ -59,7 +59,7 @@ A VPN and its underlying Wi-Fi or Ethernet link can carry the same payload. Addi
 
 ## Investigate a list match
 
-Choose optional IP and domain lists under **Preferences → Firewall**. In **Network activity**, click **Matches** to narrow the current view. Expand an application to locate the affected process and socket, then check the peer and list source. A listening port can show a related peer only when the local bind can be associated with the connection. [What the evidence means](firewall.md#investigate-matches-in-network-activity)
+Choose optional [IP, hostname and application lists](firewall.md#manage-lists) under **Preferences → Lists**. Trusted matches show a green check. Watch matches keep their warning even when a Trusted list also matches. In **Network activity**, click **Matches** to narrow the current view. Expand an application to locate the affected process and socket, then check the peer and list source. A listening port can show a related peer only when the local bind can be associated with the connection. [What the evidence means](firewall.md#investigate-matches-in-network-activity)
 
 ![The affected application branch and matching peer with unrelated sockets left unmarked](activity-app-matches.png)
 

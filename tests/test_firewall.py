@@ -200,7 +200,7 @@ class UFWTests(unittest.TestCase):
         self.assertEqual([r.spec for r in report.rules], [
             Spec('in','allow','192.0.2.1','tcp',443), Spec('out','deny','2001:db8::3','udp',53,'lo'),
             Spec('in','reject','::/0','tcp',443,'lo'), Spec('out','allow','::/0','tcp',0,'lo'),
-            Spec('in','deny','2001:db8:1::/64'), None, None, None])
+            Spec('in','deny','2001:db8:1::/64'), Spec('in','allow','0.0.0.0/0',local='192.0.2.15'), None, None])
         self.assertFalse(parse.ufw('Status: inactive').editable)
         with self.assertRaises(FirewallError):
             parse.ufw('error')

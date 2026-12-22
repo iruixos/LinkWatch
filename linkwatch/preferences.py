@@ -18,8 +18,10 @@ from .discovery import adapter_identity, bind_adapter, inventory_signature, need
 from .firewall import ADMIN_MINUTES, MANAGERS, NOTICE
 from .firewall_access import inspect as inspect_firewall
 from .jobs import Request
+from .list_editor import ListEditor, ListPurpose
+from .list_sources import FEEDS, MAX_LISTS
 from .header_art import brand_icon
-from .preference_widgets import AdapterCheck, Check, Choice, HighlightDialog, NumberField, ThemePicker, section_icon
+from .preference_widgets import AdapterCheck, Check, Choice, ElidedCheck, HighlightDialog, NumberField, ThemePicker, section_icon
 from .startup import autostart_enabled
 from .traffic import HELPER
 
@@ -123,6 +125,7 @@ class SettingsDialog(QDialog):
         self._events_page()
         self._startup_page()
         self._firewall_page()
+        self._lists_page()
         self._about_page()
         for i in range(self.pages.count()):
             self.pages.widget(i).widget().layout().addStretch()
@@ -311,7 +314,7 @@ class SettingsDialog(QDialog):
             self.highlight.setToolTip(f'Change highlight colour · {accent.upper() if trace else name}')
             self.highlight_note.setText('Choose a preset or enter a custom hex colour for Trace.'
                                         if trace else 'Choose a highlight preset for Legacy.')
-        colors = appearance(theme, accent)
+        colors = appearance(theme, accent, self.ui_style.currentText())
         # Keep the selected section legible even with a bright accent.
         selection = QColor(colors.panel)
         highlight = QColor(colors.selected)
@@ -325,7 +328,7 @@ class SettingsDialog(QDialog):
         self.setWindowIcon(icon)
         for index in range(self.sections.count()):
             item = self.sections.item(index)
-            item.setIcon(section_icon(item.text(), colors.accent, selected_ink=colors.ink or None))
+            item.setIcon(section_icon(item.text(), colors.accent, selected_ink=colors.highlight_ink or None))
         self.setStyleSheet(preferences_style(theme, colors, colors.card if developer else selection.name()))
         self.theme_preview.emit(theme, accent)
         self.preview_display()
@@ -559,9 +562,9 @@ class SettingsDialog(QDialog):
             self.admin_time.addItem('1 minute' if minutes == 1 else f'{minutes} minutes', minutes)
         self.admin_time.setCurrentIndex(self.admin_time.findData(self.draft.firewall_admin_minutes))
         _row(module, 'Lock Admin after', self.admin_time)
-        module.addWidget(_text('The timer starts after approval. Leaving Firewall locks it immediately. '
-                               'Saving a different duration ends the current session. Choose the shortest '
-                               'time you need to review changes.'))
+        module.addWidget(_text('The timer starts after approval and continues across tabs. Use Lock in the '
+                               'header to end access. Hiding or minimising the window, compact mode, Wi-Fi '
+                               'changes and saving a new duration also end the session.'))
         self.retention = Choice()
         for days, label in ((0, 'Session only'), (1, '1 day'), (7, '7 days'), (30, '30 days'), (90, '90 days')):
             self.retention.addItem(label, days)
@@ -571,42 +574,179 @@ class SettingsDialog(QDialog):
                                'in your private profile. It keeps up to 32 snapshots or 32 MiB. Shortening retention '
                                'removes older files on Save. Session only removes all saved snapshots and keeps '
                                'new ones in memory.'))
-        feeds = _card(page)
-        feeds.addWidget(_text('Threat alerts', 'settingsHeading'))
-        feeds.addWidget(_text('Selected lists refresh daily. Network activity highlights matching peers, '
-                              'related listening ports and apps. Matches are leads to check. '
-                              'Checks run locally and never ask for a password. Protected DNS data is '
-                              'available only during an Admin session.'))
-        feeds.addWidget(_text('IP address lists', 'settingsCaption'))
-        self.feed_ips = _check(feeds, 'IPsum · level 3', self.draft.threat_ips,
-                               'IPs reported by at least three sources.')
-        self.hagezi_ips = _check(feeds, 'HaGeZi · TIF IPv4', self.draft.threat_hagezi_ips)
-        feeds.addWidget(_text('Domain lists', 'settingsCaption'))
-        self.feed_domains = _check(feeds, 'ShadowWhisperer · Malware', self.draft.threat_domains)
-        self.hagezi_domains = _check(feeds, 'HaGeZi · TIF Mini', self.draft.threat_hagezi_domains,
-                                     'Both domain lists use local DNS cache entries where available and your '
-                                     'manual name lookups. A shared address can cause a false match.')
-        self.feed_options = (self.feed_ips, self.hagezi_ips, self.feed_domains, self.hagezi_domains)
-        self.include_blocked = _check(feeds, 'Include blocked traffic', self.draft.threat_blocked,
-                                      'Include likely rule matches and new readable firewall block messages. '
-                                      'Visibility depends on logging and the Network activity setting.')
+        alerts = _card(page)
+        alerts.addWidget(_text('Threat alerts', 'settingsHeading'))
+        alerts.addWidget(_text('Manage the lists shared with Network activity. You can keep checking live sockets '
+                               'when Firewall is hidden.'))
+        self.manage_lists = _button('Lists…', 'listAction')
+        self.manage_lists.clicked.connect(lambda: self.sections.setCurrentRow(self.lists_index))
+        alerts.addWidget(self.manage_lists, 0, Qt.AlignmentFlag.AlignLeft)
         self.module.toggled.connect(self._module_changed)
-        for control in self.feed_options:
-            control.toggled.connect(self._feed_controls)
+
+    def _lists_page(self):
+        self.lists_index = self.pages.count()
+        page = self._page('Lists', 'Watch warns about matches. Trusted highlights them in green. A Watch match '
+                          'still warns if both apply. Neither changes firewall rules.')
+        self.list_watch = getattr(getattr(self.parent(), 'firewall_page', None), 'watch', None)
+        self.list_rows = {}
+        self.list_purpose = {}
+        self.custom_lists = list(self.draft.custom_lists)
+        tools = QHBoxLayout()
+        self.list_count = _text('', 'settingsCaption')
+        self.add_list = _button('Add list…', 'listAction')
+        self.add_list.clicked.connect(lambda: self._edit_list())
+        self.refresh_all = _button('Refresh all', 'listAction')
+        self.refresh_all.clicked.connect(lambda: self._refresh_lists())
+        tools.addWidget(self.list_count, 1)
+        tools.addWidget(self.refresh_all)
+        tools.addWidget(self.add_list)
+        page.addLayout(tools)
+        self.list_note = _text('')
+        page.addWidget(self.list_note)
+        self.custom_box = _card(page)
+        builtins = _card(page)
+        builtins.addWidget(_text('Built-in lists', 'settingsHeading'))
+        self.feed_ips = self._list_row(builtins, 'ips')
+        self.hagezi_ips = self._list_row(builtins, 'hagezi_ips')
+        self.feed_domains = self._list_row(builtins, 'domains')
+        self.hagezi_domains = self._list_row(builtins, 'hagezi_domains')
+        self.feed_options = (self.feed_ips, self.hagezi_ips, self.feed_domains, self.hagezi_domains)
+        options = _card(page)
+        self.include_blocked = _check(options, 'Include blocked traffic', self.draft.threat_blocked,
+                                      'With Firewall enabled, include likely rule matches and new readable '
+                                      'firewall block messages. Visibility depends on logging.')
+        options.addWidget(_text('Enabled online lists refresh daily. Checks run locally and follow the Network '
+                                'activity setting in Monitoring. DNS matches use available cache entries and '
+                                'manual lookups. Shared addresses can give false matches. Protected DNS data is '
+                                'available only during an Admin session.'))
+        self._custom_rows()
+        self.activity_mode.currentIndexChanged.connect(self._list_status)
+        if self.list_watch:
+            self.list_watch.changed.connect(self._list_status)
+
+    def _list_row(self, box, key, item=None):
+        name = item.name if item else FEEDS[key][0]
+        enabled = item.enabled if item else getattr(self.draft, 'threat_' + key)
+        panel = QWidget()
+        line = QVBoxLayout(panel)
+        line.setContentsMargins(0, 0, 0, 0)
+        line.setSpacing(2)
+        actions = QHBoxLayout()
+        actions.setSpacing(6)
+        toggle = ElidedCheck(name)
+        toggle.setChecked(enabled)
+        toggle.setToolTip(escape(name))
+        actions.addWidget(toggle, 1)
+        if item:
+            edit = _button('Edit…', 'listAction')
+            edit.setAccessibleName('Edit or delete ' + name)
+            edit.setToolTip('Edit or delete this list')
+            edit.clicked.connect(lambda: self._edit_list(item))
+            actions.addWidget(edit)
+        refresh = _button('Refresh', 'listAction')
+        refresh.setAccessibleName('Refresh ' + name)
+        refresh.clicked.connect(lambda: self._refresh_lists(key))
+        actions.addWidget(refresh)
+        line.addLayout(actions)
+        status = _text('')
+        details = QHBoxLayout()
+        details.setContentsMargins(0, 0, 0, 0)
+        details.addWidget(status, 1)
+        purpose = ListPurpose(item.trusted if item else key in self.draft.trusted_feeds)
+        purpose.setAccessibleName('Treatment for ' + name)
+        self.list_purpose[key] = purpose
+        details.addWidget(purpose)
+        line.addLayout(details)
+        box.addWidget(panel)
+        self.list_rows[key] = (toggle, refresh, status, item)
+        toggle.toggled.connect(self._feed_controls)
+        return toggle
+
+    def _custom_rows(self):
+        for key in tuple(self.list_rows):
+            if key not in FEEDS:
+                self.list_rows.pop(key)
+                self.list_purpose.pop(key)
+        while self.custom_box.count():
+            widget = self.custom_box.takeAt(0).widget()
+            widget.hide()
+            widget.deleteLater()
+        self.custom_box.addWidget(_text('Custom lists', 'settingsHeading'))
+        if not self.custom_lists:
+            self.custom_box.addWidget(_text('Add IP addresses, networks, domains, hostnames or partial app names.'))
+        for item in self.custom_lists:
+            self._list_row(self.custom_box, item.key, item)
+        self.add_list.setEnabled(len(self.custom_lists) < MAX_LISTS)
         self._feed_controls()
+
+    def _custom_selection(self):
+        return tuple(replace(item, enabled=self.list_rows[item.key][0].isChecked(),
+                             trusted=self.list_purpose[item.key].currentData()) for item in self.custom_lists)
+
+    def _edit_list(self, item=None):
+        selected = list(self._custom_selection())
+        index = self.custom_lists.index(item) if item else len(selected)
+        current = selected.pop(index) if item else None
+        editor = ListEditor(self, tuple(selected), current)
+        try:
+            if editor.exec() == QDialog.DialogCode.Accepted:
+                if editor.item:
+                    selected.insert(index, editor.item)
+                self.custom_lists = selected
+                self._custom_rows()
+        finally:
+            editor.deleteLater()
+
+    def _list_status(self, *_):
+        watch = self.list_watch
+        count = 0
+        ready = False
+        for key, (toggle, refresh, status, item) in self.list_rows.items():
+            active = toggle.isChecked()
+            count += active
+            kind = item.kind if item else key.split('_')[-1]
+            label = {'domains': 'DNS', 'ips': 'IP', 'apps': 'Apps'}[kind]
+            saved = watch and key in watch.selected and (not item or item == watch.custom.get(key))
+            if not active:
+                message = 'Off'
+            elif saved:
+                message = watch.status(key)
+            elif self.activity_mode.currentData() == 'off' and not self.module.isChecked():
+                message = 'Monitoring off'
+            else:
+                message = 'Save preferences to start'
+            status.setText(label + ' · ' + message)
+            toggle.setAccessibleDescription(status.text())
+            available = bool(active and saved and key not in watch.waiting and not watch.requests[key].isActive())
+            refresh.setEnabled(available)
+            refresh.setToolTip('Refresh the saved list now' if available else 'Only saved, active lists can refresh')
+            ready |= available
+        self.refresh_all.setEnabled(ready)
+        self.list_count.setText(f'{count} enabled')
+        if self.activity_mode.currentData() == 'off':
+            note = 'Live socket checks are off. Enable Network activity in Monitoring to check connections.'
+        else:
+            note = 'Save preferences to apply list changes. Refresh checks saved lists immediately.'
+        self.list_note.setText(note)
+
+    def _refresh_lists(self, only=None):
+        selected = {key for key, (_, refresh, _, _) in self.list_rows.items()
+                    if (only is None or key == only) and refresh.isEnabled()}
+        if self.list_watch and selected:
+            self.list_watch.check(True, only=selected)
 
     def _module_changed(self, enabled):
         self.acknowledge.setChecked(False)
         if not enabled:
-            for control in (*self.feed_options, self.include_blocked):
-                control.setChecked(False)
+            self.include_blocked.setChecked(False)
         self._feed_controls()
 
     def _feed_controls(self):
         enabled = self.module.isChecked()
-        for control in (self.acknowledge, self.admin_time, *self.feed_options):
-            control.setEnabled(enabled)
-        self.include_blocked.setEnabled(enabled and any(c.isChecked() for c in self.feed_options))
+        self.acknowledge.setEnabled(enabled)
+        self.admin_time.setEnabled(enabled)
+        self.include_blocked.setEnabled(enabled and any(row[0].isChecked() for row in self.list_rows.values()))
+        self._list_status()
 
     def _check_firewall(self, admin=False):
         if self.sections.currentRow() != self.firewall_index or self.firewall_request.isActive():
@@ -725,8 +865,10 @@ class SettingsDialog(QDialog):
         self.manager.setCurrentIndex(self.manager.findData(defaults.firewall_backend))
         self.admin_time.setCurrentIndex(self.admin_time.findData(defaults.firewall_admin_minutes))
         self.retention.setCurrentIndex(self.retention.findData(defaults.firewall_snapshot_days))
-        for control in (self.acknowledge, *self.feed_options, self.include_blocked):
+        for control in (self.acknowledge, *(row[0] for row in self.list_rows.values()), self.include_blocked):
             control.setChecked(False)
+        for key in FEEDS:
+            self.list_purpose[key].setCurrentIndex(0)
         self.exclusions.clear()
         self.auto_select.setChecked(defaults.auto_select and self.auto_select.isEnabled())
         self.startup_mode.setCurrentIndex(self.startup_mode.findData(defaults.startup_mode))
@@ -862,10 +1004,12 @@ class SettingsDialog(QDialog):
                        firewall_enabled=enabled, firewall_backend=self.manager.currentData(),
                        firewall_snapshot_days=self.retention.currentData(),
                        firewall_admin_minutes=self.admin_time.currentData(),
-                       threat_ips=enabled and self.feed_ips.isChecked(),
-                       threat_domains=enabled and self.feed_domains.isChecked(),
-                       threat_hagezi_ips=enabled and self.hagezi_ips.isChecked(),
-                       threat_hagezi_domains=enabled and self.hagezi_domains.isChecked(),
+                       custom_lists=self._custom_selection(),
+                       trusted_feeds=tuple(key for key in FEEDS if self.list_purpose[key].currentData()),
+                       threat_ips=self.feed_ips.isChecked(),
+                       threat_domains=self.feed_domains.isChecked(),
+                       threat_hagezi_ips=self.hagezi_ips.isChecked(),
+                       threat_hagezi_domains=self.hagezi_domains.isChecked(),
                        threat_blocked=enabled and self.include_blocked.isEnabled() and self.include_blocked.isChecked(),
                        hardware_interval=self.hw_interval.value(), auto_select=self.auto_select.isChecked(),
                        reviewed_inventory=inventory_signature(self.adapters), reviewed_adapter=self.draft.adapter_id)

@@ -106,7 +106,7 @@ def mark(colors, lamp):
         art = f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40">
         <path d="M20 2L38 20 20 38 2 20Z" fill="{a}" stroke="{colors.ink}" stroke-width="2.5"/>
         <path d="M12.5 15.5h15v8h-4v3h-7v-3h-4zM17.5 16v4m5-4v4"
-              fill="none" stroke="{colors.ink}" stroke-width="2.5"/>
+              fill="none" stroke="{colors.on_selected}" stroke-width="2.5"/>
         <path d="M32 25l6 6-6 6-6-6z" fill="{lamp}" stroke="{colors.ink}" stroke-width="2.5"/></svg>"""
     pix = QPixmap(80, 80) if colors.ink else QPixmap(64, 64)
     pix.fill(Qt.GlobalColor.transparent)
@@ -200,7 +200,7 @@ def paint_tools(widget, colors):
     for button in widget.findChildren(QPushButton):
         glyph = button.property('glyph')
         if glyph:
-            button.setIcon(icon(glyph, colors.muted, 17, colors.ink or colors.accent, axi=bool(colors.ink)))
+            button.setIcon(icon(glyph, colors.muted, 17, colors.highlight_ink or colors.accent, axi=bool(colors.ink)))
 
 
 def status_color(label, ink=''):

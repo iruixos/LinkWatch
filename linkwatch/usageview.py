@@ -45,14 +45,15 @@ def _matches(flow, query, protocol, family, hide_loopback, routes=None, *, findi
                      ' '.join(f'{o.name} {o.pid}' for o in s.owners)).casefold()
 
 
-def warning_style(c, role, col, endpoint=None):
-    """Consistent warning roles on socket rows and their application tree."""
+def match_style(c, role, col, trusted, endpoint=None):
+    """Use separate symbols as well as colours for trusted matches and warnings."""
+    ink = c.good if trusted else c.warn
     if not col and role == ROLE.DecorationRole:
-        return icon('alert', c.warn, 17, c.warn, axi=bool(c.ink))
+        return icon('good' if trusted else 'alert', ink, 17, ink, axi=bool(c.ink))
     if col in (0, endpoint) and role == ROLE.ForegroundRole:
-        return QColor(c.warn)
+        return QColor(ink)
     if role == ROLE.BackgroundRole:
-        return QColor(tint(c.card, c.warn, .09))
+        return QColor(tint(c.card, ink, .09))
 
 
 class _Node:
@@ -63,6 +64,7 @@ class _Node:
         self.key = key
         self.flows = flows
         self.hits = tuple(findings[id(f.socket)] for f in flows if id(f.socket) in findings) if findings else ()
+        self.trusted = bool(self.hits) and all(h.trusted for h in self.hits)
         self.children = None
         self.level = parent.level + 1 if parent else 0
         measured = [f.amount for f in flows if f.amount is not None]
@@ -87,9 +89,10 @@ class _Node:
         if self.level == 2:
             return self.hits[0].details
         count = len(self.hits)
-        detail = '\n'.join(dict.fromkeys(hit.details for hit in self.hits[:3]))
+        hits = self.hits if self.trusted else tuple(h for h in self.hits if not h.trusted)
+        detail = '\n'.join(dict.fromkeys(hit.details for hit in hits[:3]))
         return (f'{count} matching socket{"s" if count != 1 else ""}  ·  Expand to inspect each peer.\n'
-                + detail + '\nThe match concerns a peer. Check the program’s activity before drawing conclusions.')
+                + detail + '\nCheck each socket before drawing conclusions about the program.')
 
     def tooltip(self):
         reasons = sorted({f.reason for f in self.flows if f.reason})
@@ -246,7 +249,7 @@ class ApplicationModel(QAbstractItemModel):
         if node.hits:
             if role == ROLE.AccessibleDescriptionRole:
                 return node.warning
-            if self.colors and (style := warning_style(self.colors, role, col)) is not None:
+            if self.colors and (style := match_style(self.colors, role, col, node.trusted)) is not None:
                 return style
         if role == ROLE.TextAlignmentRole and col >= 2:
             return ALIGN.AlignRight | ALIGN.AlignVCenter
@@ -307,9 +310,12 @@ class Applications(QTreeView):
         self.empty.setWordWrap(True)
         self.empty.hide()
 
-    def selected_warning(self):
+    def selected_match(self):
         rows = self.selectionModel().selectedRows()
-        return rows[0].internalPointer().warning if rows else ''
+        if rows:
+            node = rows[0].internalPointer()
+            return node.warning, node.trusted
+        return '', False
 
     def selected_socket(self):
         rows = self.selectionModel().selectedRows()
@@ -508,7 +514,7 @@ class UsageView(QWidget):
                 QTableView::item {{ padding: 0; border: 0; }}
                 QTableView::item:disabled {{ color: {colors.muted}; }}
                 QTableView::item:enabled:hover {{ background: {tint(colors.panel, colors.accent, .18)}; }}
-                QTableView::item:selected {{ background: {colors.selected}; color: {colors.ink or colors.bg}; }}
+                QTableView::item:selected {{ background: {colors.selected}; color: {colors.on_selected}; }}
             """)
             for side, name in (('prev', 'left'), ('next', 'right')):
                 button = calendar.findChild(QToolButton, f'qt_calendar_{side}month')

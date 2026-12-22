@@ -20,40 +20,52 @@ def _simple(spec):
         return None
 
 
-def _ufw_spec(direction, dst, src, action):
-    # UFW prints the local interface under To for input and From for output.
-    # An app profile, source port, local-address constraint, comment or logging
-    # flag must never be lost when expressing a rule as a simple form.
-    local, peer = (dst, src) if direction == 'in' else (src, dst)
-    local, _, interface = local.partition(' on ')
-    if action not in ('ALLOW', 'DENY', 'REJECT') or ' on ' in peer:
-        return None
-    v6 = '(v6)' in local or '(v6)' in peer
-    local = local.removesuffix(' (v6)')
-    peer = peer.removesuffix(' (v6)')
-    proto = 'any'
-    port = 0
-    if direction == 'in':
-        if local not in ('Anywhere', 'Anywhere/tcp', 'Anywhere/udp'):
-            parts = re.fullmatch(r'([0-9]{1,5})/(tcp|udp)', local)
-            if not parts or not int(parts[1]):
-                return None
-            port, proto = int(parts[1]), parts[2]
-    else:
-        if local not in ('Anywhere', 'Anywhere/tcp', 'Anywhere/udp'):
+def _ufw_endpoint(text):
+    # Verbose status may print "addr port/proto", "addr/proto",
+    # "port/proto" or just an address. Do not consume profile names.
+    marker = text.endswith(' (v6)')
+    text = text.removesuffix(' (v6)')
+    proto = ''
+    if text.endswith(('/tcp', '/udp')):
+        text, proto = text.rsplit('/', 1)
+    address, sep, number = text.rpartition(' ')
+    if number.isascii() and number.isdigit():
+        if not proto or not re.fullmatch('[1-9][0-9]{0,4}', number) or sep and not address:
             return None
-        parts = re.fullmatch(r'(?:(\S+) )?([0-9]{1,5})/(tcp|udp)', peer)
-        if parts:
-            if not int(parts[2]):
-                return None
-            peer, port, proto = parts[1] or 'Anywhere', int(parts[2]), parts[3]
-    if peer.endswith(('/tcp', '/udp')):
-        peer, proto = peer.rsplit('/', 1)
-    elif local.endswith(('/tcp', '/udp')) and not port:
-        proto = local.rsplit('/', 1)[1]
-    if peer == 'Anywhere':
+        port = int(number)
+    elif sep:
+        return None
+    else:
+        address, port = text, 0
+    if address == 'Anywhere':
+        address = ''
+    if marker and address and ':' not in address:
+        return None
+    return address, port, proto, marker
+
+
+def _ufw_spec(direction, dst, src, action):
+    # Only the local column can carry a single interface restriction.
+    local, peer = (dst, src) if direction == 'in' else (src, dst)
+    local, sep, interface = local.partition(' on ')
+    if action not in ('ALLOW', 'DENY', 'REJECT') or ' on ' in peer or sep and not interface:
+        return None
+    left, right = _ufw_endpoint(local), _ufw_endpoint(peer)
+    if not left or not right:
+        return None
+    local, local_port, lproto, lv6 = left
+    peer, remote_port, rproto, rv6 = right
+    if lproto and rproto and lproto != rproto:
+        return None
+    v6 = lv6 or rv6 or ':' in local or ':' in peer
+    if lv6 != rv6 and not (local or peer):
+        return None
+    if not peer:
         peer = '::/0' if v6 else '0.0.0.0/0'
-    return _simple(Spec(direction, action.lower(), peer, proto, port, interface))
+    source, destination = (remote_port, local_port) if direction == 'in' else (local_port, remote_port)
+    spec = _simple(Spec(direction, action.lower(), peer, lproto or rproto or 'any', destination,
+                        interface, source_port=source, local=local))
+    return spec if spec and spec.family == (6 if v6 else 4) else None
 
 
 def _ufw_profile(direction, dst, src, action):
@@ -194,15 +206,17 @@ def ufw_position(text, report, anchor):
 def _rich(text, direction):
     # Accept only the exact subset emitted by the editor. For example, removing
     # a rule with a priority, rate limit or log expression would require all of it.
-    endpoint = 'source' if direction == 'in' else 'destination'
     match = re.fullmatch(
-        rf'rule(?: family="ipv([46])" {endpoint} address="([^"]+)")?'
-        r'(?: port port="([0-9]{1,5})" protocol="(tcp|udp)"| protocol value="(tcp|udp)")?'
+        r'rule(?: family="ipv([46])")?(?: source address="([^"]+)")?(?: destination address="([^"]+)")?'
+        r'(?: (source-port|port) port="([1-9][0-9]{0,4})" protocol="(tcp|udp)"| protocol value="(tcp|udp)")?'
         r' (accept|drop|reject)', text)
-    if not match or not (match[1] or match[3] or match[5]) or match[3] and not int(match[3]):
+    if not match or not any(match.group(2, 3, 4, 7)):
         return None
-    spec = _simple(Spec(direction, INVERSE[match[6]], match[2] or '', match[4] or match[5] or 'any',
-                        int(match[3] or 0)))
+    source, destination = match[2] or '', match[3] or ''
+    peer, local = (source, destination) if direction == 'in' else (destination, source)
+    spec = _simple(Spec(direction, INVERSE[match[8]], peer, match[6] or match[7] or 'any',
+                        int(match[5]) if match[4] == 'port' else 0,
+                        source_port=int(match[5]) if match[4] == 'source-port' else 0, local=local))
     if spec and spec.family == int(match[1] or 0):
         return spec
     return None
@@ -257,7 +271,7 @@ def firewalld(text, view=0):
 
 
 def _nft_spec(expressions, direction):
-    if not isinstance(expressions, list) or not expressions or len(expressions) > 5:
+    if not isinstance(expressions, list) or not expressions or len(expressions) > 6:
         return None
     verdict = expressions[-1]
     if verdict not in ({'accept': None}, {'drop': None}, {'reject': None}, {'reject': {}},
@@ -265,7 +279,7 @@ def _nft_spec(expressions, direction):
                        {'reject': {'type': 'icmpv6', 'expr': 'port-unreachable'}},
                        {'reject': {'type': 'icmpx', 'expr': 'port-unreachable'}}):
         return None
-    proto, peer, port, interface = 'any', '', 0, ''
+    proto, interface, values = 'any', '', {}
     inbound = direction == 'in'
     for clause in expressions[:-1]:
         if not isinstance(clause, dict) or set(clause) != {'match'}:
@@ -282,26 +296,34 @@ def _nft_spec(expressions, direction):
             if proto != 'any' or right not in ('tcp', 'udp'):
                 return None
             proto = right
-        elif left in ({'payload': {'protocol': transport, 'field': 'dport'}} for transport in ('tcp', 'udp')):
-            if proto != 'any' or type(right) is not int or right <= 0:
+        elif left in ({'payload': {'protocol': transport, 'field': key}}
+                      for transport in ('tcp', 'udp') for key in ('sport', 'dport')):
+            field, transport = left['payload']['field'], left['payload']['protocol']
+            if field in values or type(right) is not int or right <= 0 or proto not in ('any', transport):
                 return None
-            proto, port = left['payload']['protocol'], right
-        elif left in ({'payload': {'protocol': family, 'field': 'saddr' if inbound else 'daddr'}}
-                      for family in ('ip', 'ip6')):
-            if peer:
+            proto = transport
+            values[field] = right
+        elif left in ({'payload': {'protocol': family, 'field': key}}
+                      for family in ('ip', 'ip6') for key in ('saddr', 'daddr')):
+            field = left['payload']['field']
+            if field in values:
                 return None
             if isinstance(right, dict) and set(right) == {'prefix'}:
                 prefix = right['prefix']
-                if not isinstance(prefix, dict) or set(prefix) != {'addr', 'len'}:
+                if (not isinstance(prefix, dict) or set(prefix) != {'addr', 'len'}
+                        or type(prefix['len']) is not int or not isinstance(prefix['addr'], str)):
                     return None
                 right = f"{prefix['addr']}/{prefix['len']}"
             if not isinstance(right, str) or not right or (
                     (':' in right) != (left['payload']['protocol'] == 'ip6')):
                 return None
-            peer = right
+            values[field] = right
         else:
             return None
-    return _simple(Spec(direction, INVERSE[next(iter(verdict))], peer, proto, port, interface))
+    peer, local = ('saddr', 'daddr') if inbound else ('daddr', 'saddr')
+    return _simple(Spec(direction, INVERSE[next(iter(verdict))], values.get(peer, ''), proto,
+                        values.get('dport', 0), interface, source_port=values.get('sport', 0),
+                        local=values.get(local, '')))
 
 
 def nftables(text):

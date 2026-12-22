@@ -12,20 +12,23 @@ import sqlite3
 import tempfile
 import time
 from bisect import bisect_left
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from itertools import groupby
+from heapq import merge
+from itertools import groupby, islice
 from operator import itemgetter
 from pathlib import Path
 from typing import TYPE_CHECKING, Iterable
 
 from .firewall import ADMIN_MINUTES, DEFAULT_ADMIN_MINUTES
+from .list_sources import CustomList, from_settings, trusted_feeds, validate_lists
 from .appearance import ACCENTS, DEFAULT_HIGHLIGHT, THEME_NAMES, UI_STYLES, valid_highlight
 
 if TYPE_CHECKING:
     from .neighbors import NeighborSnapshot
 
-VERSION = '1.1.0-beta.16'
+VERSION = '1.1.0-beta.17'
 IS_BETA = '-beta.' in VERSION
 APP = 'iruixos LinkWatch Beta' if IS_BETA else 'iruixos LinkWatch'
 # A separate beta download has its own settings, event database and login
@@ -171,6 +174,13 @@ class Settings:
     threat_blocked: bool = False
     wifi_signal: str = 'percent'
     wifi_distance: str = 'm'
+    custom_lists: tuple[CustomList, ...] = ()
+    trusted_feeds: tuple[str, ...] = ()
+
+    @property
+    def domain_checks(self):
+        return (self.threat_domains or self.threat_hagezi_domains
+                or any(item.enabled and item.kind == 'domains' for item in self.custom_lists))
 
     @property
     def interfaces(self) -> tuple[str, ...]:
@@ -186,6 +196,9 @@ class Settings:
         return self.highlight_for(self.ui_style) if self.theme == 'The Developer' else self.accent
 
     def __post_init__(self):
+        validate_lists(self.custom_lists)
+        if trusted_feeds(self.trusted_feeds) != self.trusted_feeds:
+            raise ValueError('Invalid built-in list classifications.')
         if (type(self.firewall_snapshot_days) is not int or self.firewall_snapshot_days not in (0, 1, 7, 30, 90)
                 or type(self.firewall_admin_minutes) is not int or self.firewall_admin_minutes not in ADMIN_MINUTES
                 or self.firewall_backend not in ('auto', 'ufw', 'firewalld', 'nftables')
@@ -333,6 +346,8 @@ class Settings:
                    threat_hagezi_ips=data.get('threat_hagezi_ips', False),
                    threat_hagezi_domains=data.get('threat_hagezi_domains', False),
                    threat_blocked=data.get('threat_blocked', False),
+                   custom_lists=from_settings(data.get('custom_lists', [])),
+                   trusted_feeds=trusted_feeds(data.get('trusted_feeds', [])),
                    wifi_signal=data.get('wifi_signal') if data.get('wifi_signal') in WIFI_SIGNAL_MODES
                    else defaults.wifi_signal,
                    wifi_distance=data.get('wifi_distance') if data.get('wifi_distance') in WIFI_DISTANCE_UNITS
@@ -349,6 +364,7 @@ class Settings:
                 # 1.0.10 and earlier betas reject the whole profile for an
                 # unknown theme. Give them a usable theme after a downgrade.
                 data = vars(self).copy()
+                data['custom_lists'] = [vars(item) for item in self.custom_lists]
                 if self.trace_developer_highlight is None:
                     del data['trace_developer_highlight']
                 if self.theme in ('Skyline', 'The Developer', 'Graphite'):
@@ -625,6 +641,61 @@ def outage_stats(events: Iterable[tuple[str, float, float | None]]) -> OutageSta
                        pending[0] if pending else None, durations[-1] if durations else None)
 
 
+def _event_rows(db, adapter: str | tuple[str, ...], boot: str | None = None, severity: str | None = None,
+                source: str | None = None, search: str = '', limit: int | None = 500,
+                settings: Settings | None = None) -> Iterable[sqlite3.Row]:
+    adapters = [adapter] if isinstance(adapter, str) else list(dict.fromkeys(adapter))
+    if not adapters or limit == 0:
+        return []
+    # With multiple adapters, SQLite can sort the entire matching log
+    # before LIMIT. Merge a small number of already ordered
+    # index scans, with a single cursor for large adapter inventories.
+    split = (limit is None or limit > 0) and 1 < len(adapters) <= 32
+    args = [] if split else adapters.copy()
+    conditions = ['adapter = ?' if split else 'adapter IN (' + ','.join('?' for _ in args) + ')']
+    for col, value in (('boot', boot), ('severity', severity), ('source', source)):
+        if value:
+            conditions.append(f'{col} = ?')
+            args.append(value)
+    if settings is not None:
+        if settings.exclude_firewall:
+            conditions.append("NOT (source='kernel' AND instr(message,'[')>0 AND is_ufw(message))")
+        for term in settings.journal_exclusions:
+            conditions.append("NOT (source='kernel' AND kind='kernel_info' AND instr(casefold(message),?)>0)")
+            args.append(term.casefold())
+    if search:
+        conditions.append('(instr(casefold(message), ?) > 0 OR instr(casefold(kind), ?) > 0)')
+        args += [search.casefold(), search.casefold()]
+    sql = 'SELECT * FROM events WHERE ' + ' AND '.join(conditions) + ' ORDER BY timestamp DESC, id DESC'
+    if limit is not None:
+        sql += ' LIMIT ?'
+        args.append(limit)
+    if split:
+        streams = [db.execute(sql, [name, *args]) for name in adapters]
+        return islice(merge(*streams, key=itemgetter('timestamp', 'id'), reverse=True), limit)
+    return db.execute(sql, args)
+
+
+@contextmanager
+def _reader(path, cancelled):
+    """Worker-owned, read-only connection. Never create a missing profile."""
+    db = sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True, timeout=1)
+    try:
+        db.row_factory = sqlite3.Row
+        db.set_progress_handler(cancelled, 4096)
+        db.execute('BEGIN')
+        yield db
+    finally:
+        db.close()
+
+
+def search_events(path, filters, settings, cancelled):
+    with _reader(path, cancelled) as db:
+        db.create_function('is_ufw', 1, is_firewall, deterministic=True)
+        db.create_function('casefold', 1, str.casefold, deterministic=True)
+        return list(_event_rows(db, *filters, settings=settings))
+
+
 class Store:
     def __init__(self, path: Path):
         self.path = path
@@ -643,6 +714,7 @@ class Store:
             UNIQUE(adapter, cursor)
         );
         CREATE INDEX IF NOT EXISTS events_adapter_time ON events(adapter, timestamp DESC, id DESC);
+        CREATE INDEX IF NOT EXISTS events_adapter_boot_time ON events(adapter, boot, timestamp DESC, id DESC);
         CREATE INDEX IF NOT EXISTS events_adapter_boot_kind ON events(adapter, boot, kind, monotonic);
         CREATE INDEX IF NOT EXISTS events_observation_clock ON events(adapter, boot, monotonic)
             WHERE source IN ('sysfs','ethtool');
@@ -703,26 +775,11 @@ class Store:
 
     def query(self, adapter: str | tuple[str, ...], boot: str | None = None, severity: str | None = None,
               source: str | None = None, search: str = '', limit: int | None = 500, settings: Settings | None = None) -> list[sqlite3.Row]:
-        args = [adapter] if isinstance(adapter, str) else list(adapter)
-        conditions = ['adapter IN (' + ','.join('?' for _ in args) + ')']
-        for col, value in (('boot', boot), ('severity', severity), ('source', source)):
-            if value:
-                conditions.append(f'{col} = ?')
-                args.append(value)
-        if settings is not None:
-            if settings.exclude_firewall:
-                conditions.append("NOT (source='kernel' AND is_ufw(message))")
-            for term in settings.journal_exclusions:
-                conditions.append("NOT (source='kernel' AND kind='kernel_info' AND instr(casefold(message),?)>0)")
-                args.append(term.casefold())
-        if search:
-            conditions.append('(instr(casefold(message), ?) > 0 OR instr(casefold(kind), ?) > 0)')
-            args += [search.casefold(), search.casefold()]
-        sql = 'SELECT * FROM events WHERE ' + ' AND '.join(conditions) + ' ORDER BY timestamp DESC, id DESC'
-        if limit is not None:
-            sql += ' LIMIT ?'
-            args.append(limit)
-        return list(self.db.execute(sql, args))
+        return list(_event_rows(self.db, adapter, boot, severity, source, search, limit, settings))
+
+    def export_rows(self, *filters, settings=None):
+        """Stream the complete result directly to the CSV writer."""
+        return _event_rows(self.db, *filters, limit=None, settings=settings)
 
     def _link_events(self, adapter: str, boot: str | None):
         sql = """SELECT id, boot, kind, timestamp, monotonic, message FROM events
@@ -891,6 +948,20 @@ def sampled_uptime(rows, max_gap: float = 10) -> tuple[float, float, float]:
                 else: unknown += elapsed
         old = row
     return up, down, unknown
+
+
+def read_uptime(path: Path, adapter: str, now: float, max_gap: float, days, cancelled):
+    """Read consistent windows on a worker-owned connection. Never create a missing history."""
+    with _reader(path, cancelled) as db:
+        result = {}
+        for window in days:
+            if cancelled():
+                return {}
+            rows = db.execute("""SELECT boot, mono, timestamp, state FROM samples
+                                 WHERE adapter=? AND timestamp BETWEEN ? AND ?
+                                 ORDER BY boot, mono""", (adapter, now-window*86400, now))
+            result[window] = sampled_uptime(rows, max_gap)
+        return result
 
 
 def _observation_bounds(outage: Outage, margin: float):

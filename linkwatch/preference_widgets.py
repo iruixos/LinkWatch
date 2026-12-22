@@ -25,6 +25,7 @@ _SYMBOLS = {
               'M8 8h8m-8 4h8m-8 4h5',
     'Startup': 'M12 2v10 M6 5a9 9 0 1 0 12 0',
     'Firewall': 'M12 2l8 3v6c0 5-4 9-8 11-4-2-8-6-8-11V5zM8 12l3 3 5-6',
+    'Lists': 'M3 5h3M3 12h3M3 19h3M10 5h11M10 12h11M10 19h11',
     'About': 'M12 2a10 10 0 1 0 0 20 10 10 0 1 0 0-20 M12 11v6m0-10v.3',
     'Stable': 'M12 2 3.5 5.5v6C3.5 17 8 20 12 22c4-2 8.5-5 8.5-10.5v-6Z M8 12l2.5 2.5L16 9',
     'Preview': 'M12 2 2 7l10 5 10-5Z M2 12l10 5 10-5 M2 17l10 5 10-5',
@@ -114,11 +115,11 @@ class Check(QCheckBox):
             p.end()
 
 
-class AdapterCheck(Check):
-    """A full-width check target. Keep long hardware names out of the minimum width."""
-    def __init__(self, name, description):
+class ElidedCheck(Check):
+    """A full-width check target. Keep long labels out of the minimum width."""
+    def __init__(self, name):
         super().__init__()
-        self.caption = name + '   ·   ' + description
+        self.caption = name
         self.setAccessibleName(self.caption)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
@@ -132,6 +133,12 @@ class AdapterCheck(Check):
 
     def hitButton(self, point):
         return self.rect().contains(point)
+
+
+class AdapterCheck(ElidedCheck):
+    def __init__(self, name, description):
+        super().__init__(name + '   ·   ' + description)
+        self.setText(name.replace('&', '&&'))
 
 
 class _GridTile(QRadioButton):
@@ -204,7 +211,7 @@ class _ThemeTile(_GridTile):
         if (self.sample is None or self.sample.size() != size * ratio
                 or self.sample.devicePixelRatio() != ratio):
             accent = self.group().highlight if self.text() == 'The Developer' else self.group().accent
-            palette = appearance(self.text(), accent)
+            palette = appearance(self.text(), accent, 'Trace' if self.group().trace else 'Legacy')
             self.sample = (_trace_sample(size, ratio, palette) if self.group().trace
                            else banner_art(size, ratio, self.text(), palette, self.artwork))
         p.drawPixmap(0, 0, self.sample)
@@ -226,7 +233,7 @@ class _ThemeTile(_GridTile):
             if QFontMetrics(font).horizontalAdvance(self.accessibleName()) <= self.width() - 6:
                 break
         p.setFont(font)
-        p.setPen(QColor(colors.ink if colors.ink and self.isChecked() else colors.fg))
+        p.setPen(QColor(colors.on_selected if colors.ink and self.isChecked() else colors.fg))
         p.drawText(0, self.height() - 27, self.width(), 26, Qt.AlignmentFlag.AlignCenter, self.accessibleName())
         p.setClipping(False)
         p.setBrush(Qt.BrushStyle.NoBrush)
@@ -436,7 +443,7 @@ class HighlightDialog(QDialog):
             self.sample.clear()
             return
         self.value = rgb
-        self.presets.colors = appearance('The Developer', rgb)
+        self.presets.colors = appearance('The Developer', rgb, 'Trace' if self.trace else 'Legacy')
         self.preview.emit(rgb)
         for tile in self.presets.buttons():
             tile.update()
@@ -445,6 +452,7 @@ class HighlightDialog(QDialog):
         self.sample.setPixmap(sample)
         if not self.trace and self.presets.checkedButton() is None:
             self.note.setText('Your saved colour stays in use until you choose a preset.')
+        elif self.trace:
+            self.note.setText('Trace uses this exact colour for fills. Text and chart lines may use a lighter tint.')
         else:
-            scope = 'Trace' if self.trace else 'Legacy'
-            self.note.setText(f'{scope} remembers its own highlight. Dark shades are lightened for readability.')
+            self.note.setText('Legacy remembers its own highlight. Dark shades are lightened for readability.')

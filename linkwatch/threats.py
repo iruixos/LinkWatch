@@ -1,32 +1,34 @@
 """Opt-in, local indicator checks. No peer or DNS name appears in a download."""
 from __future__ import annotations
 
+from bisect import bisect_right
 from dataclasses import dataclass, replace
+from heapq import merge
 from http.client import HTTPSConnection, HTTPException
 from ipaddress import IPv4Address, IPv6Address, ip_address, ip_network
 import json
 import os
 from pathlib import Path
 import re
+import socket
+import ssl
 import stat
+from threading import Lock
 import tempfile
 import time
 
 from .core import PROFILE, xdg
+from .list_sources import FEEDS, domain, public_url
 from .firewall import Draft, FirewallError, require
 
 HOST = 'raw.githubusercontent.com'
-FEEDS = {
-    'ips': ('IPsum · level 3', '/stamparm/ipsum/master/levels/3.txt'),
-    'domains': ('ShadowWhisperer · Malware', '/ShadowWhisperer/BlockLists/master/Lists/Malware'),
-    'hagezi_ips': ('HaGeZi · TIF IPv4', '/hagezi/dns-blocklists/main/ips/tif.txt'),
-    'hagezi_domains': ('HaGeZi · TIF Mini', '/hagezi/dns-blocklists/main/wildcard/tif.mini-onlydomains.txt'),
-}
 DAY = 86400
 EXPIRES = 7 * DAY
 MAX_BYTES = 12 * 1024 * 1024
 MAX_ENTRIES = 400_000
-LABEL = re.compile(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?')
+MAX_CUSTOM_BYTES = 4 * 1024 * 1024
+MAX_CUSTOM_ENTRIES = 100_000
+_CACHE_LOCK = Lock()
 
 
 @dataclass(frozen=True)
@@ -35,45 +37,130 @@ class Feed:
     entries: frozenset
     updated: float
     note: str = ''
+    label: str = ''
+    local: bool = False
+    ranges: tuple = ()
 
     @property
     def title(self):
-        return FEEDS[self.kind][0]
+        return self.label or FEEDS[self.kind][0]
+
+    def contains_ip(self, ip):
+        if ip in self.entries:
+            return True
+        if not self.ranges:
+            return False
+        spans = self.ranges[ip.version == 6]
+        value = int(ip)
+        i = bisect_right(spans, (value, 1 << 128))
+        return bool(i and spans[i - 1][1] >= value)
 
     def usable(self, now):
-        return bool(self.entries) and 0 <= now - self.updated < EXPIRES
+        return bool(self.entries) and (self.local or 0 <= now - self.updated < EXPIRES)
 
     def status(self, now):
         if not self.usable(now):
             return self.title + ' · ' + (self.note or 'List unavailable or expired')
-        stamp = time.strftime('%d %b %H:%M', time.localtime(self.updated))
+        stamp = 'Local' if self.local else time.strftime('%d %b %H:%M', time.localtime(self.updated))
         suffix = ' · ' + self.note if self.note else ''
-        return f'{self.title} · {len(self.entries):,} entries · {stamp}{suffix}'
-
-
-def domain(value):
-    if not isinstance(value, str) or len(value) > 254:
-        return ''
-    try:
-        name = value.removesuffix('.').lower()
-        if not name.isascii():
-            name = name.encode('idna').decode('ascii')
-        labels = name.split('.')
-        if (len(name) <= 253 and len(labels) > 1 and not labels[-1].isdigit()
-                and all(LABEL.fullmatch(label) for label in labels)):
-            return name
-    except UnicodeError:
-        pass
-    return ''
+        count = len(self.entries)
+        unit = 'entry' if count == 1 else 'entries'
+        return f'{self.title} · {count:,} {unit} · {stamp}{suffix}'
 
 
 def listed(name, domains):
-    name = domain(name)
+    name = domain(name, host=True)
+    if name and '.' not in name:
+        return name in domains
     while '.' in name:
         if name in domains:
             return True
         name = name.partition('.')[2]
     return False
+
+
+def _intervals(networks):
+    """Sorted, disjoint ranges for logarithmic lookup, even for an IPv6 /0."""
+    output = []
+    for version in (4, 6):
+        ranges = []
+        for net in sorted((n for n in networks if n.version == version), key=lambda n: int(n.network_address)):
+            start, end = int(net.network_address), int(net.broadcast_address)
+            if ranges and ranges[-1][1] + 1 >= start:
+                ranges[-1] = (ranges[-1][0], max(end, ranges[-1][1]))
+            else:
+                ranges.append((start, end))
+        output.append(tuple(ranges))
+    return tuple(output)
+
+
+def parse_custom(source, body):
+    """Accept a complete list in the selected grammar or reject it as a unit."""
+    require(0 < len(body) <= MAX_CUSTOM_BYTES, 'Invalid list size.')
+    try:
+        text = body.decode('utf-8-sig').replace('\r\n', '\n').replace('\r', '\n')
+    except UnicodeError:
+        raise FirewallError('Use UTF-8 plain text.') from None
+    require(text.count('\n') <= 2 * MAX_CUSTOM_ENTRIES, 'Too many lines.')
+    entries, networks = set(), set()
+    for index, raw in enumerate(text.split('\n'), 1):
+        # Validate the raw line first, including comments. Never let strip(),
+        # splitlines() or IDNA normalization discard a control character.
+        require(len(raw) <= 4096 and raw.replace('\t', ' ').isprintable() and not raw.lstrip().startswith('#!'),
+                f'Check line {index}. Use plain text without scripts, hidden controls or long lines.')
+        value = raw.partition('#')[0].strip()
+        if not value or (source.kind == 'domains' and (value == '!' or value.startswith('! '))):
+            continue
+        try:
+            if len(value) > 320:
+                raise ValueError
+            if source.kind == 'ips':
+                if '%' in value:
+                    raise ValueError
+                if '/' in value:
+                    if not re.fullmatch('[0-9]{1,3}', value.partition('/')[2]):
+                        raise ValueError
+                    net = ip_network(value, strict=True)
+                    if net.version == 6 and net.network_address.ipv4_mapped:
+                        net = ip_network((net.network_address.ipv4_mapped, net.prefixlen - 96))
+                    networks.add(net)
+                else:
+                    entries.add(canonical(value))
+            elif source.kind == 'domains':
+                fields = value.split()
+                hosts = len(fields) > 1 and fields[0] in ('0.0.0.0', '127.0.0.1', '::', '::1')
+                if not hosts and len(fields) != 1:
+                    raise ValueError
+                for host in (fields[1:] if hosts else fields):
+                    if host.startswith('||') and host.endswith('^'):
+                        host = host[2:-1]
+                    name = domain(host.removeprefix('*.'), host=True)
+                    if not name:
+                        raise ValueError
+                    entries.add(name)
+            else:
+                # Literal process names only. Quote names with spaces to
+                # distinguish them from pasted prose or command lines.
+                if len(value) > 1 and value.startswith('"') and value.endswith('"'):
+                    value = value[1:-1]
+                    if value != value.strip():
+                        raise ValueError
+                elif ' ' in value:
+                    raise ValueError
+                if (len(value) > 128 or not any(c.isalnum() for c in value)
+                        or any(not (c.isalnum() or c in ' ._+-') for c in value)):
+                    raise ValueError
+                entries.add(value.casefold())
+        except ValueError:
+            hint = {'ips': 'an IP address or CIDR network', 'domains': 'a domain, hostname or hosts entry',
+                    'apps': 'a literal name or fragment, with double quotes around names containing spaces'}
+            raise FirewallError(f'Check line {index}. Expected {hint[source.kind]}.') from None
+        if source.kind == 'apps':
+            require(len(entries) <= 32, 'Use up to 32 application names per list.')
+        require(len(entries) + len(networks) <= MAX_CUSTOM_ENTRIES, 'Use up to 100,000 entries per list.')
+    require(entries or networks, 'Enter at least one entry.')
+    return Feed(source.key, frozenset(entries | networks), time.time(), label=source.name,
+                local=not source.url, ranges=_intervals(networks) if networks else ())
 
 
 def parse(kind, body):
@@ -111,17 +198,55 @@ def parse(kind, body):
     return frozenset(entries)
 
 
+class _PublicHTTPS(HTTPSConnection):
+    """Use one validated resolution for both the address check and TLS connection."""
+    def connect(self):
+        targets = socket.getaddrinfo(self.host + '.', 443, type=socket.SOCK_STREAM)
+        require(targets, 'List host unavailable.')
+        for _, _, _, _, address in targets:
+            ip = ip_address(address[0])
+            require(ip.is_global and not (ip.is_multicast or ip.is_reserved or ip.is_loopback or ip.is_link_local)
+                    and (ip.version == 4 or not (ip.ipv4_mapped or ip.sixtofour or ip.teredo or ip.is_site_local)),
+                    'HTTPS lists need a public address.')
+        context = ssl.create_default_context()
+        for family, kind, proto, _, address in targets[:4]:
+            raw = socket.socket(family, kind, proto)
+            try:
+                raw.settimeout(self.timeout)
+                raw.connect(address)
+            except OSError:
+                raw.close()
+                continue
+            try:
+                self.sock = context.wrap_socket(raw, server_hostname=self.host)
+                return
+            except Exception:
+                raw.close()
+                raise
+        raise FirewallError('List host unavailable.')
+
+
 def download(kind, cancel):
-    """Fixed HTTPS origin, no redirects, credentials, cookies, telemetry or URL parameters."""
-    path = FEEDS[kind][1]
-    connection = HTTPSConnection(HOST, timeout=10)
+    """No redirects, URL parameters, credentials, cookies, or observation data."""
+    if kind in FEEDS:
+        path, maximum = FEEDS[kind][1], MAX_BYTES
+        connection = HTTPSConnection(HOST, timeout=10)
+    else:
+        host, path = public_url(kind.url)
+        maximum = MAX_CUSTOM_BYTES
+        connection = _PublicHTTPS(host, timeout=6)
     until = time.monotonic() + 35
     try:
         require(not cancel.is_set(), 'Cancelled.')
         connection.request('GET', path, headers={'User-Agent': 'LinkWatch', 'Accept-Encoding': 'identity'})
         with connection.getresponse() as response:
-            require(response.status == 200 and (response.length is None or response.length <= MAX_BYTES),
+            require(response.status == 200 and (response.length is None or response.length <= maximum),
                     'Unexpected list response.')
+            if kind not in FEEDS:
+                content = response.getheader('Content-Type', '').split(';')[0].strip().lower()
+                encoding = response.getheader('Content-Encoding', 'identity').strip().lower()
+                require(content in ('', 'text/plain', 'text/x-hosts', 'application/octet-stream')
+                        and encoding == 'identity', 'Expected an uncompressed plain text list.')
             data = bytearray()
             while True:
                 require(not cancel.is_set() and time.monotonic() < until, 'Download interrupted.')
@@ -129,14 +254,14 @@ def download(kind, cancel):
                 if not chunk:
                     break
                 data.extend(chunk)
-                require(len(data) <= MAX_BYTES, 'List exceeds the size limit.')
+                require(len(data) <= maximum, 'List exceeds the size limit.')
             require(response.length in (None, 0), 'Incomplete download.')
             return bytes(data)
     finally:
         connection.close()
 
 
-def _read(path, kind, now):
+def _read(path, kind, now, source=None):
     # Cache files contain only public feed data. Never store hits, sockets or DNS answers.
     try:
         with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as stream:
@@ -144,7 +269,10 @@ def _read(path, kind, now):
             if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
                     or info.st_mode & 0o077 or not 0 <= now - info.st_mtime < EXPIRES):
                 return None
-            return Feed(kind, parse(kind, stream.read(MAX_BYTES + 1)), info.st_mtime)
+            body = stream.read((MAX_CUSTOM_BYTES if source else MAX_BYTES) + 1)
+            if source:
+                return replace(parse_custom(source, body), updated=info.st_mtime)
+            return Feed(kind, parse(kind, body), info.st_mtime)
     except (ValueError, OSError):
         return None
 
@@ -163,28 +291,45 @@ def _save(path, body):
             Path(name).unlink(missing_ok=True)
 
 
-def load(kind, cancel, force=False, *, directory=None, fetch=download):
-    require(kind in FEEDS, 'Unknown list.')
-    folder = directory or xdg('XDG_CACHE_HOME', '.cache') / PROFILE / 'lists'
+def cache_folder():
+    return xdg('XDG_CACHE_HOME', '.cache') / PROFILE / 'lists'
+
+
+def forget_cache(source, *, directory=None):
+    if source.url:
+        with _CACHE_LOCK:
+            ((directory or cache_folder()) / (source.key + '.txt')).unlink(missing_ok=True)
+
+
+def load(kind, cancel, force=False, *, directory=None, fetch=download, source=None):
+    require(kind in FEEDS if source is None else kind == source.key, 'Unknown list.')
+    require(not cancel.is_set(), 'Cancelled.')
+    if source and not source.url:
+        return parse_custom(source, source.text.encode('utf-8'))
+    folder = directory or cache_folder()
     path = folder / (kind + '.txt')
     now = time.time()
-    previous = _read(path, kind, now)
+    previous = _read(path, kind, now, source)
     if previous and now - previous.updated < DAY and not force:
         return previous
     try:
-        body = fetch(kind, cancel)
-        values = parse(kind, body)
-    except (OSError, HTTPException, ValueError):
+        body = fetch(source or kind, cancel)
+        feed = parse_custom(source, body) if source else Feed(kind, parse(kind, body), time.time())
+    except (OSError, HTTPException, ValueError) as exc:
+        if cancel.is_set():
+            raise FirewallError('Cancelled.') from None
+        reason = ' · ' + str(exc) if source and isinstance(exc, FirewallError) else ''
         if previous:
-            return Feed(kind, previous.entries, previous.updated, 'Refresh failed · cached')
-        return Feed(kind, frozenset(), 0, 'Download failed · no current list')
-    require(not cancel.is_set(), 'Cancelled.')
-    note = ''
+            return replace(previous, note='Refresh failed · cached' + reason)
+        return Feed(kind, frozenset(), 0, 'Download failed · no current list' + reason,
+                    source.name if source else '')
     try:
-        _save(path, body)
+        with _CACHE_LOCK:
+            require(not cancel.is_set(), 'Cancelled.')
+            _save(path, body)
     except OSError:
-        note = 'Memory only'
-    return Feed(kind, values, time.time(), note)
+        return replace(feed, note='Memory only')
+    return feed
 
 
 def canonical(address):
@@ -202,6 +347,7 @@ def cache_matches(text, domains, now):
         raise FirewallError('DNS cache format unavailable.') from None
     require(isinstance(scopes, list), 'DNS cache format unavailable.')
     hits = {}
+    associations = 0
     for scope in scopes:
         if not isinstance(scope, dict) or scope.get('protocol') != 'dns':
             continue
@@ -214,15 +360,19 @@ def cache_matches(text, domains, now):
             for item in entry.get('rrs') or ():
                 try:
                     record = item['rr']
-                    name = domain(record['key']['name'])
+                    name = domain(record['key']['name'], host=True)
                     if not listed(name, domains):
                         continue
                     packed = record['address']
                     if not isinstance(packed, list) or len(packed) not in (4, 16):
                         continue
                     ip = canonical(bytes(packed))
-                    hits[ip] = (name, min(limit / 1e6, now + 60))
-                    if len(hits) >= 1024:
+                    # Preserve distinct matching names that share an address.
+                    # A later trusted name must never overwrite a warning.
+                    entry_hit = (name, min(limit / 1e6, now + 60))
+                    hits.setdefault(ip, []).append(entry_hit)
+                    associations += 1
+                    if associations >= 1024:
                         return hits
                 except (ValueError, KeyError, TypeError, OverflowError):
                     continue
@@ -244,8 +394,7 @@ def socket_draft(sock, evidence=''):
     peer = canonical(sock.peer.ip)
     if peer.is_unspecified:
         return None
-    direction = {'SYN sent': 'out', 'SYN received': 'in'}.get(evidence or sock.state_name, '')
-    return Draft(sock.application, str(peer), sock.protocol.lower(), sock.local.port, sock.peer.port, direction)
+    return Draft.from_socket(sock, evidence)
 
 
 @dataclass(frozen=True, slots=True)
@@ -258,18 +407,31 @@ class Finding:
     domain: bool
     direct: bool
     related: bool = False
+    application: bool = False
+    rating: str = 'watch'
+
+    @property
+    def trusted(self):
+        return self.rating == 'trusted'
 
     @property
     def summary(self):
-        kind = 'IP and domain' if self.domain and self.direct else 'Domain' if self.domain else 'IP'
-        return ('Related peer  ·  ' if self.related else '') + f'{kind} list match  ·  {self.indicator}  ·  {self.source}'
+        kind = ('Application' if self.application else 'IP and domain' if self.domain and self.direct
+                else 'Domain' if self.domain else 'IP')
+        prefix = {'watch': '', 'trusted': 'Trusted · ', 'conflict': 'Conflicting lists · '}[self.rating]
+        return prefix + ('Related peer  ·  ' if self.related else '') + f'{kind} list match  ·  {self.indicator}  ·  {self.source}'
 
     @property
     def details(self):
         association = ('A current peer shares this local bind. The port itself is not listed.\n'
                        if self.related else '')
-        caveat = ('Shared IPs can cause false matches. DNS does not prove a visit.' if self.domain
+        caveat = ('Application names can be shared. Check the process before acting.' if self.application
+                  else 'Shared IPs can cause false matches. DNS does not prove a visit.' if self.domain
                   else 'A listed peer alone does not establish malicious activity.')
+        if self.trusted:
+            caveat = 'This label reflects your list. It cannot establish safety or change firewall policy.'
+        elif self.rating == 'conflict':
+            caveat = 'Both Watch and Trusted match. The warning stays visible. ' + caveat
         return f'{self.summary}\n{self.endpoint}  ·  {self.assessment}\n{association}{caveat}'
 
 
@@ -298,7 +460,7 @@ def related_listeners(rows, findings):
         sock = row.socket
         hit = findings.get(id(sock))
         evidence = row.evidence or sock.state_name
-        if not hit or sock.listener or evidence == 'SYN sent' or sock.local.ip.is_unspecified:
+        if not hit or hit.application or sock.listener or evidence == 'SYN sent' or sock.local.ip.is_unspecified:
             continue
         local = sock.local
         keys = ((sock.table, local.port, ip, interface, zone)
@@ -316,7 +478,13 @@ def related_listeners(rows, findings):
             if not same_process:
                 continue
         if same_process or (sock.protocol == 'TCP' and evidence == 'SYN received'):
-            findings.setdefault(id(bound), replace(hit, related=True))
+            old = findings.get(id(bound))
+            if old and old.trusted != hit.trusted and old.rating != 'conflict':
+                watched, trusted = (hit, old) if old.trusted else (old, hit)
+                findings[id(bound)] = replace(watched, related=True, rating='conflict',
+                                               source=watched.source + ' · ' + trusted.source)
+            elif not old:
+                findings[id(bound)] = replace(hit, related=True)
 
 
 def blocked_record(record, boot, since):
@@ -342,6 +510,8 @@ def blocked_record(record, boot, since):
         if incoming == outgoing:
             return None  # forwarding or unknown
         peer = canonical(fields['SRC' if incoming else 'DST'])
+        local = fields.get('DST' if incoming else 'SRC', '')
+        local = str(canonical(local)) if local else ''
         protocol = fields['PROTO'].lower()
         if protocol not in ('tcp', 'udp') or peer.is_unspecified:
             return None
@@ -351,34 +521,68 @@ def blocked_record(record, boot, since):
     except (ValueError, KeyError, TypeError, OverflowError):
         return None
     return Draft('Kernel log', str(peer), protocol, dst if incoming else src,
-                 src if incoming else dst, 'in' if incoming else 'out')
+                 src if incoming else dst, 'in' if incoming else 'out', local)
 
 
-def assess(report, draft):
+class RuleCoverage:
+    """A read-only index for one live inventory. Preserve first-match order across prefixes."""
+
+    def __init__(self, report):
+        self.report = report
+        self.by_prefix = {}
+        self.partial = False
+        for index, row in enumerate(report.rules):
+            spec = row.spec
+            if not spec or spec.interface:
+                self.partial = True
+                continue
+            network = ip_network(spec.peer) if spec.peer else None
+            local = ip_network(spec.local) if spec.local else None
+            mask = int(network.netmask) if network else 0
+            address = int(network.network_address) if network else 0
+            for family, kind in ((4, 'ip'), (6, 'ip6')):
+                if (network and family != network.version
+                        or row.scope.kind in ('ip', 'ip6') and row.scope.kind != kind):
+                    continue
+                prefixes = self.by_prefix.setdefault((spec.direction, family), {})
+                bucket = prefixes.setdefault(mask, {})
+                bucket.setdefault((address, spec.port), []).append((index, spec, local, self.partial))
+
+    def assess(self, draft):
+        peer = ip_address(draft.peer)
+        port = draft.local_port if draft.direction == 'in' else draft.peer_port
+        source_port = draft.peer_port if draft.direction == 'in' else draft.local_port
+        prefixes = self.by_prefix.get((draft.direction, peer.version), {})
+        streams = []
+        for mask, bucket in prefixes.items():
+            address = int(peer) & mask
+            # An unspecified port also covers UFW service profiles and ranges.
+            for number in ((0, port) if port else (0,)):
+                matches = bucket.get((address, number))
+                if matches:
+                    streams.append(matches)
+        for _, spec, local, partial in merge(*streams):
+            if (not spec.covers(draft.protocol, port)
+                    or spec.source_port and spec.source_port != source_port
+                    or local and (not draft.local or ip_address(draft.local) not in local)):
+                continue
+            if spec.action == 'allow':
+                return 'Allow rule seen'
+            if partial or self.report.backend == 'firewalld':
+                return 'Check block scope'
+            if self.report.backend == 'nftables' and sum(
+                    s.direction == draft.direction for s in self.report.scopes) != 1:
+                return 'Check block scope'
+            return 'Likely block'
+        return 'Rules partly verified' if self.partial else 'No explicit block seen'
+
+
+def assess(report, draft, coverage=None):
     """An inventory is evidence of possible coverage, never a packet verdict."""
     if not report or report.status != 'active' or report.saved or report.conflict:
         return 'Rules unverified'
     if not draft.direction:
         return 'Direction unknown'
-    peer = ip_address(draft.peer)
-    port = draft.local_port if draft.direction == 'in' else draft.peer_port
-    partial = False
-    for row in report.rules:
-        spec = row.spec
-        if not spec or spec.interface:
-            partial = True
-            continue
-        if (spec.direction != draft.direction or not spec.covers(draft.protocol, port)
-                or spec.peer and peer not in ip_network(spec.peer)
-                or row.scope.kind == 'ip' and peer.version != 4
-                or row.scope.kind == 'ip6' and peer.version != 6):
-            continue
-        # Zones, other chains, services, state and rule ordering may take precedence.
-        if spec.action == 'allow':
-            return 'Allow rule seen'
-        if partial or report.backend == 'firewalld':
-            return 'Check block scope'
-        if report.backend == 'nftables' and sum(s.direction == draft.direction for s in report.scopes) != 1:
-            return 'Check block scope'
-        return 'Likely block'
-    return 'Rules partly verified' if partial else 'No explicit block seen'
+    if coverage is None or coverage.report is not report:
+        coverage = RuleCoverage(report)
+    return coverage.assess(draft)

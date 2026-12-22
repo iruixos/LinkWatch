@@ -11,7 +11,7 @@ from PySide6.QtGui import QColor, QIcon, QPainter, QPen
 from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QDialog, QHBoxLayout, QHeaderView,
     QLabel, QLineEdit, QMenu, QPushButton, QSizePolicy, QStackedLayout, QTableView, QVBoxLayout, QWidget)
 
-from . import firewall_access as access
+from . import firewall_access as access, list_rules
 from .firewall import (ACTIONS, DEFAULT_ADMIN_MINUTES, DIRECTIONS, MANAGERS, VIEWS, Change, FirewallError, plan,
                        policy_options, verify)
 from .jobs import Request
@@ -40,7 +40,7 @@ def _button(title, handler):
 
 
 HEADERS = (
-    ('Action', 'Direction', 'Peer / expression', 'Service', 'Interface', 'Scope'),
+    ('Action', 'Direction', 'Remote / local or expression', 'Service', 'Interface', 'Scope'),
     ('Direction', 'Scope', 'Default policy', 'Context', 'Rules'),
     ('Time', 'Match', 'Peer', 'Application', 'Direction', 'Evidence'),
 )
@@ -63,7 +63,7 @@ def _row(section, entry, report):
             return (ACTIONS[spec.action], direction, f'{peer}  ·  {spec.profile}', ports,
                     spec.interface or '—', scope.title)
         any_ip = {'ip': 'Any IPv4', 'ip6': 'Any IPv6'}.get(scope.kind, 'Any address')
-        return (ACTIONS[spec.action], direction, spec.peer or any_ip, spec.service,
+        return (ACTIONS[spec.action], direction, spec.address if spec.local else spec.peer or any_ip, spec.service,
                 spec.interface or '—', scope.title)
     if section == 1:
         return (DIRECTIONS[entry.direction], entry.title, entry.policy or 'Unknown', entry.context or '—',
@@ -153,6 +153,7 @@ class AdminButton(QPushButton):
 
 
 class FirewallPage(TracePanel):
+    lists_requested = Signal()
     preferences = Signal()
     access_changed = Signal()
     notify = Signal()
@@ -181,6 +182,7 @@ class FirewallPage(TracePanel):
         self.prompt_shown = False
         self.session = None
         self.report = self.draft = self.dialog = None
+        self.draft_choices = ()
         self.receipt = self.inverse = None
         self.expires = 0.
         self.cancel = Event()
@@ -213,7 +215,7 @@ class FirewallPage(TracePanel):
         bar.addWidget(self.refresh_button)
         self.admin = AdminButton()
         self.admin.clicked.connect(self._admin)
-        bar.addWidget(self.admin)
+        self.admin.hide()  # Owned by the shared main header once the window is assembled.
         result = QHBoxLayout()
         body.addLayout(result)
         self.status = _label('muted', True)
@@ -239,6 +241,8 @@ class FirewallPage(TracePanel):
         self.search.setAccessibleName('Filter visible firewall entries')
         self.search.textChanged.connect(self._populate)
         actions.addWidget(self.search, 1)
+        self.lists_button = _button('Lists…', self.lists_requested.emit)
+        actions.addWidget(self.lists_button)
         self.refresh_lists = _button('Refresh lists', lambda: self.watch.check(True))
         actions.addWidget(self.refresh_lists)
         self.sources = _label('muted', True)
@@ -312,6 +316,7 @@ class FirewallPage(TracePanel):
         for button in self.actions:
             footer.addWidget(button)
         self.watch.changed.connect(self._alerts)
+        self.watch.history_changed.connect(self._alerts)
         self.watch.alert.connect(self.notify)
         self._alerts()
         self._populate()
@@ -319,12 +324,12 @@ class FirewallPage(TracePanel):
 
     @property
     def authorized(self):
-        return bool(self.active and self.session and self.session.alive
+        return bool(self.enabled and self.session and self.session.alive
                     and not self.cancel.is_set() and access.session_time() < self.expires)
 
     @property
     def unlocked(self):
-        return bool(self.authorized and self.report and self.report.editable)
+        return bool(self.active and self.authorized and self.report and self.report.editable)
 
     def _prune(self):
         if self.job.isActive() or self.cleanup.isActive():
@@ -352,7 +357,7 @@ class FirewallPage(TracePanel):
             self.prune_timer.stop()
         self.enabled = settings.firewall_enabled
         self.backend = settings.firewall_backend
-        domains = settings.threat_domains or settings.threat_hagezi_domains
+        domains = settings.domain_checks
         if self.session and (duration_changed or self.session.domains != domains):
             changed = True
         self.watch.configure(settings)
@@ -363,7 +368,7 @@ class FirewallPage(TracePanel):
             self.view.blockSignals(True)
             self.view.setCurrentIndex(0)
             self.view.blockSignals(False)
-            self.draft = None
+            self._discard()
             self.set_active(False)
         self._controls()
 
@@ -374,24 +379,33 @@ class FirewallPage(TracePanel):
         self.padlock.setPixmap(icon('lock', colors.selected if colors.ink else colors.accent, 60,
                                     axi=bool(colors.ink)).pixmap(QSize(60, 60), 2.))
         trace = getattr(self.window(), 'ui_style', '') == 'Trace'
-        ink = (colors.ink or colors.bg) if trace else colors.accent
+        ink = colors.on_selected if trace else colors.accent
         self.unlock_button.setIcon(icon('unlock', ink, 17, axi=bool(colors.ink)))
         self.table.viewport().update()
         self._controls()
 
-    def set_active(self, active):
+    def set_active(self, active, *, navigating=False):
+        """Retain an approved session only while the full window stays visible."""
         active = bool(active and self.enabled)
-        if active == self.active:
+        if active == self.active and (active or navigating or not self.session):
             return
         self.active = active
         self.prompt_shown = False
         if active:
-            self.refresh()
+            # Revalidate inventory (and any available Undo) with the same
+            # helper. Neither a page change nor a read resets its deadline.
+            if self.receipt and self.authorized:
+                self._verify()
+            else:
+                self.refresh()
         else:
-            self.draft = None
-            self._lock()
+            self._discard()
+            if not navigating or not self.authorized:
+                # Includes a pending prompt. A late reply must not unlock.
+                self._lock()
             self.search.clear()
             self._populate()
+        self._controls()
 
     def shutdown(self):
         self.enabled = False
@@ -464,7 +478,7 @@ class FirewallPage(TracePanel):
             self._review(self.inverse)
 
     def _read(self, admin, receipt=None, *, start=False, feedback='', failure=False):
-        if not self.active or self.job.isActive():
+        if self.job.isActive() or not (self.active or admin and self.authorized):
             return
         passive = self.report if start else None
         if start:
@@ -497,7 +511,7 @@ class FirewallPage(TracePanel):
             return access.inspect(backend, view, False, cancel=token)
 
         def finish(report, error):
-            if token.is_set() or not self.active:
+            if token.is_set() or not (self.active or session and self.authorized):
                 if self.active:
                     self.refresh()
                 return
@@ -520,7 +534,7 @@ class FirewallPage(TracePanel):
                 self.watch.set_session(session)
                 self.access_changed.emit()
             self.report = report
-            if self.route_draft and not admin:
+            if self.route_draft:
                 self.route_draft = False
                 if self._route_draft():
                     return
@@ -549,10 +563,11 @@ class FirewallPage(TracePanel):
         self.search.clear()
         self._populate()
 
-    def show_draft(self, draft):
+    def show_draft(self, draft, choices=()):
         if not self.enabled:
             return
         self.draft = draft
+        self.draft_choices = choices
         self._section(0)
         self.route_draft = self.job.isActive()
         if not self.route_draft:
@@ -569,6 +584,7 @@ class FirewallPage(TracePanel):
     def _discard(self):
         self.route_draft = False
         self.draft = None
+        self.draft_choices = ()
         self._controls()
 
     def show_alerts(self):
@@ -605,7 +621,7 @@ class FirewallPage(TracePanel):
             text = 'No entries match this filter.'
         elif self.section == 2:
             text = ('No matches seen in this session. Observations and lists may be incomplete.'
-                    if self.watch.selected else 'Choose IP addresses or domains in Preferences → Firewall.')
+                    if self.watch.selected else 'Choose lists in Preferences → Lists.')
         elif not report or report.status != 'active':
             text = ('Use Admin to read protected rules.' if self._can_start() and report.status == 'unknown' else
                     'No active rules available in this view.')
@@ -666,18 +682,26 @@ class FirewallPage(TracePanel):
         self.padlock.setVisible(show_prompt)
         self.unlock_button.setVisible(show_prompt)
         self.unlock_button.setEnabled(show_prompt)
+        self.admin.setVisible(self.enabled and (self.active or bool(self.session)))
         self.admin.setEnabled(bool(self.session) or can_start)
         duration = '1 minute' if self.admin_minutes == 1 else f'{self.admin_minutes} minutes'
-        description = (f'One system approval for up to {duration} on this tab. The prompt may name '
-                       'Python and LinkWatch-Firewall. Leaving, hiding or minimising locks the tab. '
-                       'Every change still requires Review.')
+        description = (f'One system approval for up to {duration} across tabs. The prompt may name '
+                       'Python and LinkWatch-Firewall. Use Lock in the header to end access early. '
+                       'Hiding, minimising or switching to compact mode also locks it.')
+        self.admin.setAccessibleName('Lock Firewall Admin' if self.authorized else
+                                     'Cancel Firewall authorization' if self.session else 'Firewall Admin')
         self.admin.setToolTip(('End this Admin session now' if self.authorized else 'Cancel authorization')
                               if self.session else description)
         self.unlock_button.setToolTip(description)
         if self.colors:
             c = self.colors
-            self.admin.setIcon(icon('lock', c.accent, 16, axi=bool(c.ink)) if can_start else QIcon())
-            style = f'QPushButton {{ color: {c.accent}; }}' if can_start else ''
+            authorized = self.authorized
+            ink = c.bad if authorized else c.accent
+            self.admin.setIcon(icon('unlock' if authorized else 'lock', ink,
+                                    16, axi=bool(c.ink)) if authorized or can_start else QIcon())
+            style = (f'QPushButton {{ color: {c.bad}; background: {c.bg}; font-weight: 700; }}'
+                     f'QPushButton:hover, QPushButton:focus {{ border-color: {c.bad}; }}' if authorized else
+                     f'QPushButton {{ color: {c.accent}; }}' if can_start else '')
             if self.admin.styleSheet() != style:
                 self.admin.setStyleSheet(style)
         if not protected:
@@ -690,9 +714,11 @@ class FirewallPage(TracePanel):
         remaining = max(0, ceil(self.expires - access.session_time()))
         self.admin.setText(f'Lock · {remaining // 60}:{remaining % 60:02}' if self.authorized else
                            'Cancel' if self.session else 'Admin…')
+        self.admin.setAccessibleDescription(self.admin.text() if self.authorized else self.admin.toolTip())
         for control in (self.view, self.refresh_button, self.preferences_button):
             control.setEnabled(not busy)
         self.sources.setVisible(section == 2)
+        self.lists_button.setVisible(section == 2)
         self.refresh_lists.setVisible(section == 2)
         draft = self.draft if section == 0 else None
         self.pending.setVisible(bool(draft))
@@ -729,7 +755,7 @@ class FirewallPage(TracePanel):
                 detail += '  ·  Delete removes this family’s complete application rule.'
         else:
             detail = ('Review compares the current and proposed settings before each change.' if self.authorized else
-                      f'Admin unlocks editing for up to {duration}. Leaving this tab locks it again.')
+                      f'Admin stays unlocked across tabs for up to {duration}. Use Lock in the header to end access.')
         self.details.setText(detail)
         self.details.setToolTip('<span>' + escape(detail) + '</span>')
 
@@ -761,17 +787,18 @@ class FirewallPage(TracePanel):
         if self.section == 2 and entry:
             self.show_draft(entry.draft)
 
-    def _show(self, dialog):
+    def _show(self, dialog, *, keep=False):
         self.dialog = dialog
         try:
             return dialog.exec() == QDialog.DialogCode.Accepted and self.unlocked
         finally:
             self.dialog = None
-            dialog.deleteLater()
+            if not keep:
+                dialog.deleteLater()
 
     def _add(self):
         if self.unlocked:
-            self._editor(RuleEditor(self, self.report, draft=self.draft))
+            self._editor(RuleEditor(self, self.report, draft=self.draft, choices=self.draft_choices))
 
     def _edit(self):
         row = self._selected()
@@ -795,8 +822,11 @@ class FirewallPage(TracePanel):
             self._editor(PolicyEditor(self, self.report, self.report.scopes[0], logging=True))
 
     def _editor(self, editor):
-        if self._show(editor) and editor.proposal:
-            self._review(editor.proposal)
+        # Keep the form alive through preflight so Back can restore every field.
+        if self._show(editor, keep=True) and editor.proposal:
+            self._review(editor.proposal, editor=editor)
+        else:
+            editor.deleteLater()
 
     def _snapshots(self, operation='', entry=None):
         if not self.unlocked or self.job.isActive():
@@ -832,28 +862,50 @@ class FirewallPage(TracePanel):
         self.job.submit(work, ready)
         self._status('Checking the current inventory…' if operation == 'take' else 'Reading snapshots…')
 
-    def _review(self, proposal, *, restore=None):
+    def _review(self, proposal, *, restore=None, editor=None):
         if not self.unlocked or self.job.isActive() or self.report is not proposal.before:
+            if editor:
+                editor.deleteLater()
             return
         token = self.cancel
 
         def ready(host, error):
-            if token.is_set() or not self.unlocked:
+            if token.is_set() or not self.unlocked or self.report is not proposal.before:
+                if editor:
+                    editor.deleteLater()
                 if self.active:
                     self.refresh()
                 return
             self._status(error, failure=bool(error))
             if error:
+                if editor:
+                    editor.deleteLater()
                 return
-            final = ReviewDialog(self, proposal, host, undo=proposal is self.inverse, restore=restore)
-            if self._show(final) and not token.is_set() and proposal.before is self.report:
-                self._apply(proposal, host, final.confirmation.text(), restore=restore)
+            batch = getattr(editor, 'batch', None)
+            if batch and not batch.current(self.watch):
+                self._status('A list changed or expired. Open a new rule to review the current lists.', failure=True)
+                editor.deleteLater()
+                return
+            final = ReviewDialog(self, proposal, host, undo=proposal is self.inverse, restore=restore,
+                                 editor=editor)
+            accepted = self._show(final)
+            if self.unlocked and not token.is_set() and proposal.before is self.report:
+                if accepted:
+                    self._apply(proposal, host, final.confirmation.text(), restore=restore, batch=batch)
+                elif final.go_back and editor:
+                    self._editor(editor)
+                    return
+            if editor:
+                editor.deleteLater()
 
         self.job.submit(access.surroundings, ready)
         self._status('Checking local addresses, gateways and DNS servers…')
 
-    def _apply(self, proposal, host, confirmed, *, restore=None):
+    def _apply(self, proposal, host, confirmed, *, restore=None, batch=None):
         if not self.unlocked or self.job.isActive():
+            return
+        if batch and not batch.current(self.watch):
+            self._status('A list changed during Review. No rules were submitted. Review the current lists.', failure=True)
             return
         token, expires, session = self.cancel, self.expires, self.session
         self.writing = True
@@ -863,19 +915,22 @@ class FirewallPage(TracePanel):
             self.writing = False
             self.access_changed.emit()
             self.watch.inventory(None)
-            if not self.active or token.is_set() or not self.authorized:
+            if token.is_set() or not self.authorized:
                 self._lock()
                 self._status('Admin session ended. Refresh the rules to check the result.', failure=True)
                 self._populate()
                 return
             if not error and not restore and proposal.change.operation == 'Add':
-                self.draft = None
+                self._discard()
             # The previous inventory can no longer be edited. Read it again
             # under the original deadline, without retrying a failed write.
-            self._read(True, None if error or restore else proposal, feedback=error or message, failure=bool(error))
+            self._read(True, None if error or restore or batch else proposal, feedback=error or message, failure=bool(error))
 
         history = self.history
-        if restore:
+        if batch:
+            self.job.submit(lambda: list_rules.apply(batch, host, confirmed, expires, token,
+                                                     history=history, session=session), finish)
+        elif restore:
             self.job.submit(lambda: access.restore(history, *restore, host, confirmed, expires, token,
                                                    session=session), finish)
         else:

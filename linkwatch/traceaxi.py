@@ -180,7 +180,7 @@ class TraceTabBar(QTabBar):
             elif scope or hovered == i:
                 block(p, r, c.card if hovered == i else c.bg, c.ink,
                       offset=AXI_CONTROL_OFFSET if lift else 0)
-            p.setPen(QColor(c.ink if current else c.fg if hovered == i else c.muted))
+            p.setPen(QColor(c.on_selected if current else c.fg if hovered == i else c.muted))
             caption = self.tabText(i).replace('&&', '&')
             if scope:
                 caption = caption.upper()
@@ -249,14 +249,14 @@ def style(c):
     QWidget#body QDateEdit::down-arrow {{ width: 0; height: 0; image: none; }}
     QWidget#body QComboBox QAbstractItemView {{ background: {c.panel}; color: {c.fg};
         border: {AXI_PANEL}px solid {c.ink}; selection-background-color: {c.selected};
-        selection-color: {c.ink}; }}
+        selection-color: {c.on_selected}; }}
     QWidget#body QPushButton:enabled:hover:!pressed {{
         border-right-width: {AXI_CONTROL+AXI_CONTROL_OFFSET}px;
         border-bottom-width: {AXI_CONTROL+AXI_CONTROL_OFFSET}px; padding: 2px 6px 3px 5px; }}
     QWidget#body QPushButton:pressed {{ background: {c.card}; }}
     QWidget#body QPushButton:checked, QWidget#body QPushButton#tracePrimary,
     QWidget#body QPushButton#traceTool:checked {{
-        color: {c.ink}; background: {c.selected}; border-color: {c.ink}; }}
+        color: {c.on_selected}; background: {c.selected}; border-color: {c.ink}; }}
     QWidget#body QPushButton:disabled {{ background: {c.panel}; color: {c.control}; }}
     QWidget#body QPushButton#traceTool, QWidget#body QPushButton#traceTool:enabled:hover:!pressed {{
         padding: 0; background: {c.bg}; border: {AXI_CONTROL}px solid {c.ink}; }}
