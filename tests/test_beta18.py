@@ -212,12 +212,13 @@ class Controls(unittest.TestCase):
             w._accept_network(report())
             self.qt.processEvents()
             inspector = w.trace.inspector
-            for button in (w.lists_button,inspector.wifi,inspector.router,inspector.edit_ip):
+            self.assertFalse(hasattr(w, 'lists_button'))
+            for button in (inspector.wifi,inspector.router,inspector.edit_ip):
                 self.assertTrue(button.isVisible() and button.isEnabled())
-            with patch.object(w,'open_preferences') as opened:
-                w.lists_button.click()
-                opened.assert_called_once_with(lists=True)
             w.tabs.setCurrentWidget(w.activity)
+            with patch.object(w,'open_preferences') as opened:
+                w.activity.lists_button.click()
+                opened.assert_called_once_with(lists=True)
             self.assertTrue(w.activity.lists_button.isVisible() and w.activity.refresh_lists.isVisible())
 
     def test_short_popups_and_wireless_highlights_keep_all_rows(self):

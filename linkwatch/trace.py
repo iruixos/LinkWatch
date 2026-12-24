@@ -265,7 +265,7 @@ class AdapterRail(QWidget):
             # Parent controls before layout. Reparenting during a hidden
             # resize can leave Qt's inherited updates-disabled flag set.
             card = AdapterCard(self)
-            card.clicked.connect(lambda _, item=card: self._focus(item))
+            card.clicked.connect(lambda checked=False, item=card: self._focus(item))
             self.cards.append(card)
             self.items.addWidget(card, 1)
         for i, card in enumerate(self.cards):
@@ -780,8 +780,12 @@ class RateButton(QAbstractButton):
             p.setPen(QPen(QColor(c.accent if self.hasFocus() else c.border)))
             p.setBrush(QColor(c.card))
             p.drawRoundedRect(self.rect().adjusted(0, 0, -1, -1), 3, 3)
-        if self.width() >= 235:
-            spark(p, QRectF(7, 6, self.width()-207, 20), self.values, c.rx or c.accent, axi=bool(c.ink))
+        if self.width() < 235:
+            spark(p, QRectF(7, 6, self.width()-36, 20), self.values, c.rx or c.accent, axi=bool(c.ink))
+            icon('pin', c.accent if self.isChecked() else c.muted, axi=bool(c.ink)).paint(p, self.width()-22, 7, 16, 16)
+            p.end()
+            return
+        spark(p, QRectF(7, 6, self.width()-207, 20), self.values, c.rx or c.accent, axi=bool(c.ink))
         p.setFont(mono())
         gigabit = self.rates and max(self.rates) >= 1000
         for i, (sign, ink) in enumerate((('↙', c.rx or c.accent), ('↗', c.tx))):
@@ -842,10 +846,15 @@ class TraceDashboard(QObject):
         bar.insertWidget(bar.indexOf(w.adapter_title), self.state)
         self.pin = RateButton()
         self.pin.clicked.connect(self.show_page)
+        self.rate_corner = QWidget()
+        corner = QHBoxLayout(self.rate_corner)
+        corner.setContentsMargins(0, 0, 14, 4)
+        corner.addWidget(self.pin)
+        w.tabs.setCornerWidget(self.rate_corner, Qt.Corner.TopRightCorner)
         self.clock = text('', 'traceTime')
         self.clock_icon = QLabel()
         self.mini_button = tool('mini', 'Compact monitor (Ctrl+M)', lambda: self.set_compact(True))
-        for item in (self.pin, self.clock_icon, self.clock, self.mini_button):
+        for item in (self.clock_icon, self.clock, self.mini_button):
             bar.insertWidget(bar.indexOf(w.prefs), item)
         self.more = tool('more', 'More options', self.menu)
         bar.addWidget(self.more)
@@ -1328,7 +1337,8 @@ class TraceDashboard(QObject):
         w.legacy_summary.setVisible(not self.enabled and w.tabs.currentWidget() is not w.firewall_page)
         general = w.tabs.currentWidget() is w.general
         pinned = self.enabled and not self.compact and not general and self.pin.isChecked()
-        self.pin.setVisible(self.enabled and not general)
+        self.pin.setVisible(self.enabled and not general and not self.compact)
+        self.rate_corner.setVisible(self.enabled and not general and not self.compact)
         self.pin_holder.setVisible(pinned)
         container = self.mini if self.compact else self.pin_holder if pinned else self.home
         if self.traffic.parentWidget() is not container:
@@ -1355,19 +1365,37 @@ class TraceDashboard(QObject):
         total = len(w.firewall_page.watch.history)
         label = f'Firewall · {total}' if total else 'Firewall'
         captions = (*PAGES[:-1], label)[:count]
-        narrow_tabs = small or ((axi or count > 6) and w.width() < w.tabs.tabBar().full_width(captions) + 30)
+        show_rates = self.enabled and not self.compact and w.tabs.currentWidget() is not w.general
+        bar = w.tabs.tabBar()
+        room = w.width() - 38
+        # Include the space for restoring the usual icons when resizing back up.
+        restore = (17 - bar.iconSize().width()) * count if self.enabled else 0
+        # Allow for Qt rounding each tab separately. Leave a little headroom
+        # before expanding so repeated layouts at the threshold stay stable.
+        expand = 14 if bar.tabText(3) == SHORT[3] else 0
+        narrow_tabs = small or room < bar.full_width(captions) + restore + expand + (106 if show_rates else 0)
         short = w.height() < 760
         if (self.enabled or count > 6) and narrow_tabs:
             captions = (*SHORT[:-1], label)[:count]
         for i, name in enumerate(captions):
             if w.tabs.tabText(i) != name:
                 w.tabs.setTabText(i, name)
-        w.lists_button.setVisible(not self.enabled or not small or w.tabs.currentWidget() is w.general)
+        # Platform fonts differ. Keep the text and the alert count before
+        # reserving space for decorative icons on a crowded tab strip.
+        if self.enabled and not self.compact:
+            spare = room - bar.sizeHint().width() - restore - (72 if show_rates else 0)
+            size = 17 if spare >= 0 else 13 if spare >= -4 * count else 0
+            if bar.iconSize().width() != size:
+                w.tabs.setIconSize(QSize(size, size))
+        # QTabWidget reserves its corner's size hint even when it is hidden.
+        width = min(255, max(58, room - bar.sizeHint().width())) if show_rates else 0
+        self.pin.setFixedWidth(width)
+        self.rate_corner.setFixedWidth(width + 14 if show_rates else 0)
+        self.rate_corner.layout().setContentsMargins(0, 0, 14, 7 if axi else 4)
         self.clock_icon.setVisible(self.enabled and not small)
         self.clock.setVisible(self.enabled and not small)
         if self.enabled:
             w.header.setFixedHeight(46 if short else 54)
-            self.pin.setFixedWidth(202 if small else 255)
             rail_height = 52 if short else 65 if w.height() < 860 else 77
             self.rail.setFixedHeight(max(62, rail_height) if axi else rail_height)
             self.metrics.fit(w, short or (axi and w.height() < 810))

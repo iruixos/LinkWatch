@@ -39,15 +39,25 @@ def can_calibrate(point, now):
     return usable(point, now) and now - point.seen <= CALIBRATION_AGE
 
 
-def estimate(point, now, reference=None):
-    """Invert the log-distance path loss model. Suppress outliers and old observations."""
+def _metres(point, now, reference):
     if not usable(point, now):
         return None
     ref = reference or nominal(point)
     if not (-150 <= ref.dbm < 0 and 0.1 <= ref.metres <= 300):
         return None
-    metres = ref.metres * 10 ** ((ref.dbm - point.dbm) / (10 * EXPONENT))
-    return metres if 0.1 <= metres <= 300 else None
+    return ref.metres * 10 ** ((ref.dbm - point.dbm) / (10 * EXPONENT))
+
+
+def estimate(point, now, reference=None):
+    """Invert the log-distance path loss model. Suppress outliers and old observations."""
+    metres = _metres(point, now, reference)
+    return metres if metres is not None and 0.1 <= metres <= 300 else None
+
+
+def nearby(point, now, unit, reference=None):
+    """Compare before rounding or hiding outliers. Missing RSSI cannot rule out a neighbour."""
+    metres = _metres(point, now, reference)
+    return metres is None or metres <= (70 * FOOT if unit == 'ft' else 21)
 
 
 def distance_text(metres, unit):

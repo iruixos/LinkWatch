@@ -313,7 +313,8 @@ class Inspector(traceaxi.TracePanel):
         self.box.addStretch()
         self.actions = QHBoxLayout()
         outer.addLayout(self.actions)
-        self.bar = scroll.verticalScrollBar()
+        # Some Qt styles replace the scroll bar when the inspector is polished.
+        self.scroll_area = scroll
 
     def dismiss(self):
         self.table.clearSelection()
@@ -356,7 +357,7 @@ class Inspector(traceaxi.TracePanel):
         self.prev.setEnabled(row > 0)
         self.next.setEnabled(0 <= row < self.table.model().rowCount()-1)
         if changed:
-            self.bar.setValue(0)
+            self.scroll_area.verticalScrollBar().setValue(0)
         self.show()
 
     def clear(self):
@@ -389,6 +390,7 @@ def trace_style(p, squared=False):
     QTabBar#traceNav {{ background: {p.panel}; }}
     QTabBar#traceNav::tab {{ font-size: 13px; font-weight: 500; background: {p.panel};
         color: {p.muted}; border: 0; border-bottom: 2px solid transparent; padding: 10px 14px; }}
+    QTabBar#traceNav[extended="true"]::tab {{ padding-left: 8px; padding-right: 8px; }}
     QTabBar#traceNav::tab:hover {{ color: {p.fg}; background: {hover}; }}
     QTabBar#traceNav::tab:selected {{ background: {active}; color: {p.accent};
         border-bottom: 2px solid {p.accent}; font-weight: 600; }}

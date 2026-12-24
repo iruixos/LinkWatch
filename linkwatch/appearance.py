@@ -193,6 +193,14 @@ def appearance(theme: str, accent: str, ui_style='Trace') -> Palette:
     return palette
 
 
+def compatible_style(style: str) -> str:
+    """Qt 6.4 uses the palette for placeholders and warns on the newer CSS property."""
+    from PySide6.QtCore import qVersion
+    if tuple(map(int, qVersion().split('.')[:2])) < (6, 5):
+        return re.sub(r'placeholder-text-color:\s*[^;]+;', '', style)
+    return style
+
+
 def _corners(style: str, theme: str) -> str:
     """Keep the geometry of every control when changing its corner radius."""
     if theme in ('Skyline', 'The Developer'):
@@ -488,4 +496,4 @@ def preferences_style(theme: str, p: Palette, selection: str) -> str:
         QDialog#settingsDialog QPushButton#highlightApply:disabled {{ background: {p.card}; color: {p.muted}; }}
         QCheckBox::indicator:checked {{ background: {p.selected}; border-color: {p.ink}; }}
         """
-    return _corners(style, theme)
+    return compatible_style(_corners(style, theme))

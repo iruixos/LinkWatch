@@ -8,20 +8,40 @@ Choose the Wi-Fi button in **General → Link inspector**, **Adapters & VPN → 
 
 1. Choose the wireless interface at the upper left. The adapter selection here is independent of dashboard monitoring. **Refresh** checks the list of interfaces and [NetworkManager’s cached access points](https://networkmanager.dev/docs/api/latest/gdbus-org.freedesktop.NetworkManager.Device.Wireless.html). Opening the window does not request a scan.
 2. Choose **Scan now**. For more readings, pick **Every 5 s**, **Every 15 s**, **Every 30 s** or **Every 60 s** and choose **Start scans**. Each interval starts after the previous scan finishes. The service may defer or decline a scan. **Stop scans** stops subsequent requests. A scan already accepted can still finish.
-3. Search by network name (SSID) or access point address (BSSID). You can omit the colons in a BSSID. Click **Same SSID** to compare all matching access points, then narrow by band. Click a column heading to sort. The green dot identifies the active access point.
+3. Search by network name (SSID), access point address (BSSID) or vendor. You can omit the colons in a BSSID. Click **Same SSID** to compare all matching access points, then narrow by band. Click a column heading to sort. The green dot identifies the active access point.
 4. Select the BSSID you want. Compare its signal with the active row. **Copy BSSID** copies only the address to the system clipboard. Double-click or right-click a row to open its connection options.
 
 ![Four access points advertising the same name with separate signal readings](wifi-compare.png)
 
 A single physical access point can advertise several BSSIDs across radios and networks. The BSSID identifies the advertised network on that radio. It may differ from the MAC address printed on the case. Two networks can share a name without belonging to the same operator. Check that you recognise the network and its security before connecting.
 
+**Vendor** uses the longest matching 36, 28 or 24 bit [IEEE assignment](https://standards.ieee.org/products-programs/regauth/). LinkWatch reads the computer’s systemd OUI table or falls back to installed hwdata or ieee-data files. No address goes to a lookup service. The registered owner may differ from the retail brand. **Local** means the address is locally administered, so its prefix cannot reliably identify the manufacturer. A dash means the records are missing or contain no public match.
+
 ## Highlight shared channels
 
-Select **Overlap**. Tinted rows with a solid edge and ◆ show two or more distinct BSSIDs on one band and primary channel. Select a row to see how many share it. The count on the button is the number of highlighted rows currently visible. Search, band and **Same SSID** filters can hide a neighbour, so LinkWatch checks the full cache for the selected radio first. **Filtered · Reset** clears those filters without changing the highlight, scan schedule or signal units.
+Select **Overlap**. A solid edge and ◆ mark access points sharing a band and primary channel. The tint identifies the band. The button counts visible highlighted rows. Search, band and **Same SSID** filters can hide a neighbour, so LinkWatch compares the full cache for the selected adapter. **Filtered · Reset** keeps the highlight, scan schedule and units.
 
-![Two pairs sharing channels. Another channel 1 on 6 GHz has no match](wifi-overlap.png)
+| Band | Highlight |
+| --- | --- |
+| 2.4 GHz | Teal |
+| 5 GHz | Amber |
+| 6 GHz | Violet |
+| 60 GHz | Blue |
+| 4.9 GHz | Rose |
 
-The connected AP and observations from the last two minutes count. Unknown channels, duplicate observations of one BSSID and older inactive entries cannot create a match. Channel 1 on 2.4 GHz and channel 1 on 6 GHz are separate. Several BSSIDs can share a physical radio. The highlight indicates potential co-channel contention. It does not measure interference, channel utilisation or overlap between different primary channels.
+![Two hidden BSSIDs grouped with Studio and a distant AP excluded from channel 6](wifi-overlap.png)
+
+The connected AP and observations from the last two minutes count. LinkWatch ignores unknown channels and duplicate BSSIDs. It excludes estimates above **21 m** in metres or **70 ft** in feet, before rounding. When distance display is off the 21 m limit still applies. APs without a usable estimate remain eligible. A distance estimate describes the path from this computer to the AP. It cannot measure the separation between two APs.
+
+In the example, **Studio** has two hidden networks. Their locally administered BSSIDs share the last five bytes with one named, globally addressed AP on the same band and channel. LinkWatch treats them as likely companions when the signals are close (within 6 dB, or 10 percentage points if either RSSI is missing). The hidden rows keep their own readings and controls. They cannot trigger a warning or a channel suggestion by themselves. **Cedar** is a separate AP on channel 197, so Studio and Cedar both get a violet highlight. This grouping is an estimate. A shared name or vendor alone never joins two radios.
+
+### Choose a channel
+
+Click the SSID of a shared AP, even with **Overlap** off. The line below its details compares the current channel with a candidate on the same band. **Other nearby APs 1 → 0** means that the scan found one competing radio on the current channel and none around the candidate. If no candidate has fewer competitors, LinkWatch says so. A suggestion never changes the router.
+
+LinkWatch compares [channels 1, 6 and 11 on 2.4 GHz and common non-DFS 5 GHz channels](https://www.cisco.com/c/en/us/td/docs/wireless/controller/9800/technical-reference/wireless-rf-reference-guide.html), [preferred scanning channels on 6 GHz](https://www.cisco.com/c/en/us/support/docs/wireless/catalyst-9166-series-access-points/220526-configure-and-verify-wi-fi-6e-band-opera.html) and channels 1–4 on 60 GHz. It includes primary frequencies less than 25 MHz apart on 2.4 GHz and favours more separation on ties. There is no default 4.9 GHz channel plan.
+
+Where available, LinkWatch reads the [Linux adapter channel list](https://kernel.org/doc/html/v6.19/netlink/specs/nl80211.html) and excludes disabled, radar and restricted-width channels. A 6 GHz client can listen for an AP even on a channel where [the client cannot initiate beacons](https://wireless.docs.kernel.org/en/latest/en/developers/regulatory/processing_rules.html). Without a channel list LinkWatch uses common candidates and limits 5 and 6 GHz to their lower channels. Check your AP’s allowed channels and channel width before making a change. The comparison uses the observed primary frequencies. It cannot measure traffic load, wider bonded channels or actual interference.
 
 ## Read the signal
 
@@ -81,7 +101,7 @@ Only 2.4, 5 and 6 GHz readings up to two minutes old are eligible. LinkWatch omi
 
 The UTF-8 CSV includes export and last-seen times in UTC, interface, display name, raw SSID in hex, BSSID, active connection, signal percentage and measured dBm, frequency, band, channel, security and advertised maximum bitrate. Both signal columns are present regardless of the display setting. Missing values stay blank. The table rounds power to whole dBm. The CSV preserves the reported precision in `signal_dbm`, the RSSI field.
 
-The last three columns are `estimated_distance` (a number), `distance_unit` (`m` or `ft`) and `distance_basis` (`assumed` or `calibrated`). All three are blank when distance is Off or an estimate is unavailable. A calibration’s reference reading and known distance are excluded.
+The distance columns are `estimated_distance` (a number), `distance_unit` (`m` or `ft`) and `distance_basis` (`assumed` or `calibrated`). All three are blank when distance is Off or an estimate is unavailable. A calibration’s reference reading and known distance are excluded. The final `vendor` column contains the registered owner or stays blank for local or unknown addresses.
 
 LinkWatch quotes CSV fields and protects formula-like names when opened in a spreadsheet. The hex column preserves the original SSID bytes. The file contains no profile configuration, passwords or signal history. It can reveal nearby networks and your location. Keep it private or redact identifiers before sharing. Closing LinkWatch leaves your exported files in place.
 

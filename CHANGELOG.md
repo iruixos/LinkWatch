@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.1.0-beta.19 · December 24, 2026
+
+- **Wi-Fi → Overlap** uses different colours per band. It excludes estimates above 21 m or 70 ft and counts likely hidden networks on one radio together. Each BSSID stays visible.
+- **Select a shared AP** to see a less crowded channel on the same band when one is available. The comparison includes nearby networks hidden by filters. Router settings stay unchanged.
+- **Vendor** shows the registered MAC prefix owner when a local lookup succeeds. Search, sort and export the results without sending addresses to a vendor service.
+- **Trace** places the live mini graph below Settings on other tabs. Use Network activity, Preferences, the menus or Firewall to manage lists.
+- **Preferences → About** shows the animated iruixos box on the website button. It follows the reduced-motion setting.
+- **System Qt** fixes adapter switching and opening connection details on Qt 6.4.
+
 ## 1.1.0-beta.18 · December 24, 2026
 
 - **General → Link inspector** has shortcuts to Wi-Fi, router administration and IP settings. Choose a gateway and port, then open the browser or copy the address. Review the saved and proposed settings before confirming any network change.

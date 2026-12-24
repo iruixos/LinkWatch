@@ -18,6 +18,7 @@ PROGRAM_FILES = ('__init__.py', '__main__.py', 'core.py', 'controls.py', 'ipsett
                  'usageview.py', 'usageplot.py',
                  'systemtools.py', 'system_dialog.py', 'jobs.py', 'wifi.py', 'wifi_signal.py', 'wifi_access.py',
                  'wifiview.py', 'wifi_editor.py', 'wifi_export.py', 'wifi_distance.py',
+                 'wifi_channels.py', 'wifi_vendor.py',
                  'firewall.py', 'firewall_parse.py', 'firewall_access.py', 'firewallview.py',
                  'firewall_editor.py', 'firewall_history.py', 'firewall_session.py', 'firewall_helper.py', 'threats.py', 'threatwatch.py',
                  'list_sources.py', 'list_editor.py', 'list_rules.py',

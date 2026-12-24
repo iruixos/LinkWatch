@@ -165,6 +165,7 @@ class Radio:
     skipped: int = 0
     manager: str = 'NetworkManager'
     unmanaged: bool = False
+    frequencies: frozenset[int] | None = None  # Optional, only for the channel adviser.
 
     @property
     def current(self):
@@ -180,21 +181,10 @@ class Radio:
         require(len(same) == 1 and same[0].identity == point.identity, CHANGED)
         return same[0]
 
-    def shared_channels(self, now):
-        """Count distinct BSSIDs on the same known band and primary channel.
-
-        Use the full radio inventory, so searching for one AP won't hide a
-        neighbour. An active association is evidence even with an old scan.
-        """
-        groups, keys = {}, {}
-        for point in self.points:
-            if not point.recent(now) and not (self.state == 100 and point.path == self.active_ap):
-                continue
-            key = channel(point.freq)
-            if key[1]:
-                keys[point.path] = key
-                groups.setdefault(key, set()).add(point.bssid)
-        return {path: len(groups[key]) for path, key in keys.items() if len(groups[key]) > 1}
+    def shared_channels(self, now, unit='m', references=None):
+        """Count likely separate nearby radios on each primary channel."""
+        from .wifi_channels import Survey
+        return Survey(self, now, unit, references).shared
 
 
 @dataclass(frozen=True)

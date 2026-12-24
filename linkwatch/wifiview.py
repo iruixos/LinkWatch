@@ -23,11 +23,24 @@ from .traceaxi import TraceChoice, TracePanel
 from .tracewidgets import icon, mono, tint
 from .wifi import BANDS, WifiError, channel
 from .wifi_access import Choice
+from .wifi_channels import Survey
+from .wifi_signal import capabilities
+from .wifi_vendor import registry, vendor
 from .wireless import Wireless
 from .wifi_editor import DistanceDialog, WifiEditor, WifiReview
 from .wifi_export import csv_snapshot
 
-HEADERS = ('Network · SSID', 'Access point · BSSID', 'Signal', 'Band', 'Ch', 'Security', 'Last seen', 'Est. distance')
+HEADERS = ('Network · SSID', 'Access point · BSSID', 'Signal', 'Band', 'Ch', 'Security', 'Last seen',
+           'Est. distance', 'Vendor')
+VENDOR_NOTE = ('Registered MAC prefix owner from the local hardware database. Local addresses have no reliable '
+               'vendor prefix. A dash means no match was available.')
+BAND_COLOURS = {
+    '2.4 GHz': ('#27d4a2', '#007352'),
+    '5 GHz': ('#ffae41', '#a24a00'),
+    '6 GHz': ('#c297ff', '#7032ba'),
+    '60 GHz': ('#58bdff', '#006aab'),
+    '4.9 GHz': ('#ff829e', '#af2d52'),
+}
 ROLE = Qt.ItemDataRole
 SORT = ROLE.UserRole + 1
 MEASUREMENT_NOTE = ('Percentage is NetworkManager’s signal quality. RSSI is the signal power reported by the driver in dBm. '
@@ -36,6 +49,17 @@ MEASUREMENT_NOTE = ('Percentage is NetworkManager’s signal quality. RSSI is th
 
 DISTANCE_NOTE = ('Rough estimate from RSSI. Walls and transmitter power can greatly affect it. '
                  'Choose Distance… to switch between metres and feet, calibrate or turn estimates off.')
+
+
+def band_colour(band, colors):
+    return BAND_COLOURS[band][int(colors.light)]
+
+
+def _observations(client, radio=None):
+    devices = client.scan(radio) if radio else client.read()
+    if any(device.points for device in devices):
+        registry()  # Read the optional system tables once, outside the UI thread.
+    return capabilities(devices, client.cancel)
 
 
 def _age(seconds):
@@ -76,6 +100,7 @@ class PointTable(QAbstractTableModel):
         self.unit = parent.distance_unit
         self.references = parent.references
         self.radio = None
+        self.survey = None
         self.shared = {}
         self.now = session_time()
 
@@ -84,16 +109,22 @@ class PointTable(QAbstractTableModel):
         for p in radio.points if radio else ():
             if ssid is not None and p.ssid != ssid or band and p.band != band:
                 continue
-            fields = (p.name, p.bssid, p.strength(self.mode), p.band, str(channel(p.freq)[1] or '—'), p.security)
+            owner = 'Local' if int(p.bssid[:2], 16) & 2 else vendor(p.bssid) or '—'
+            fields = (p.name, p.bssid, p.strength(self.mode), p.band, str(channel(p.freq)[1] or '—'), p.security,
+                      '', '', owner)
             if query and query not in ' '.join((*fields, p.strength('both'), p.bssid.replace(':', ''), p.ssid.hex())).casefold():
                 continue
             rows.append((p, fields))
         self.beginResetModel()
         self.radio, self.now = radio, session_time()
         self.current = radio.active_ap if radio and radio.state == 100 else ''
-        self.shared = radio.shared_channels(self.now) if radio and self.parent().overlap.isChecked() else {}
+        self.analyse()
         self.rows = rows
         self.endResetModel()
+
+    def analyse(self):
+        self.survey = Survey(self.radio, self.now, self.unit, self.references) if self.radio else None
+        self.shared = self.survey.shared if self.survey and self.parent().overlap.isChecked() else {}
 
     def distance(self, point):
         if self.unit == 'off' or self.radio is None:
@@ -110,7 +141,7 @@ class PointTable(QAbstractTableModel):
         if orientation != Qt.Orientation.Horizontal or not 0 <= section < len(HEADERS):
             return None
         if role == ROLE.ToolTipRole:
-            return {2: MEASUREMENT_NOTE, 7: DISTANCE_NOTE}.get(section)
+            return {2: MEASUREMENT_NOTE, 7: DISTANCE_NOTE, 8: VENDOR_NOTE}.get(section)
         if role == ROLE.DisplayRole:
             if section == 2:
                 return {'percent': 'Signal', 'dbm': 'RSSI', 'both': 'Signal / RSSI'}[self.mode]
@@ -124,6 +155,8 @@ class PointTable(QAbstractTableModel):
         if role == ROLE.UserRole:
             return point
         if role == SORT:
+            if column == 8:
+                return values[8].casefold()
             if column == 7:
                 return self.distance(point)
             if column == 2 and self.mode == 'dbm':
@@ -142,13 +175,18 @@ class PointTable(QAbstractTableModel):
         shared = self.shared.get(point.path)
         if role == ROLE.AccessibleTextRole and not column:
             detail = f', {shared} access points on {point.band} channel {channel(point.freq)[1]}' if shared else ''
+            if point.path in self.survey.companions:
+                detail += ', likely a hidden network on the same radio as ' + self.survey.companions[point.path].name
             return ('Connected to ' if active else '') + point.name + detail
         if role == ROLE.ToolTipRole:
             if column == 7:
                 return DISTANCE_NOTE
             note = f'<br>{shared} APs on {point.band} channel {channel(point.freq)[1]}' if shared else ''
+            if point.path in self.survey.companions:
+                note += '<br>Likely shares a radio with ' + escape(self.survey.companions[point.path].name)
             return ('<span>' + ('Active access point<br>' if active else '') + escape(point.name) + note +
-                    f'<br>{point.bssid}  ·  {point.freq} MHz<br>{point.strength("both")}  ·  {point.security}' +
+                    f'<br>{point.bssid}  ·  {escape(values[8])}<br>{point.freq} MHz  ·  {point.strength("both")}  ·  {point.security}' +
+                    ('<br>' + VENDOR_NOTE if column == 8 else '') +
                     ('<br>' + MEASUREMENT_NOTE if column == 2 else '') + '</span>')
         if role == ROLE.TextAlignmentRole and column in (2, 7):
             return Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
@@ -184,7 +222,7 @@ class PointDelegate(QStyledItemDelegate):
         if p.path in model.shared:
             # Themed Qt styles may paint over a model's background brush.
             # Keep the selected row and add the same solid edge in every theme.
-            marker = QColor(model.colors.warn)
+            marker = QColor(band_colour(p.band, model.colors))
             box = option.rect
             if index.column() == 0:
                 painter.fillRect(box.x(), box.y(), 4, box.height(), marker)
@@ -366,7 +404,7 @@ class WifiWindow(QDialog):
         body.addLayout(filters)
         self.search = QLineEdit()
         self.search.setClearButtonEnabled(True)
-        self.search.setPlaceholderText('Search SSID, BSSID, band or security…')
+        self.search.setPlaceholderText('Search SSID, BSSID, vendor, band or security…')
         self.search.setAccessibleName('Filter Wi-Fi results')
         self.search.textChanged.connect(self._filter)
         filters.addWidget(self.search, 1)
@@ -377,8 +415,6 @@ class WifiWindow(QDialog):
         self.overlap = _button('Overlap', self._highlight)
         self.overlap.setCheckable(True)
         self.overlap.setAccessibleName('Highlight access points sharing a band and channel')
-        self.overlap.setToolTip('Highlight recent APs sharing the same band and channel, including peers '
-                                'outside your filters. Shared channels alone do not prove interference.')
         filters.addWidget(self.overlap)
         self.band = TraceChoice()
         self.band.setAccessibleName('Filter frequency band')
@@ -420,15 +456,15 @@ class WifiWindow(QDialog):
         self.table.verticalHeader().setDefaultSectionSize(33)
         header = self.table.horizontalHeader()
         header.moveSection(7, 3)
+        header.moveSection(8, 6)
         header.setMinimumSectionSize(55)
         header.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
-        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        for i, width in enumerate((177, 108, 96, 60, 134, 111), 1):
-            self.table.setColumnWidth(i, width)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
         self.table.selectionModel().selectionChanged.connect(self._controls)
         self.table.doubleClicked.connect(self._primary)
         self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self._context)
+        self.table.viewport().installEventFilter(self)
         self.stack.addWidget(self.table)
         self.empty = _text('Reading Wi-Fi interfaces…', 'muted')
         self.empty.setWordWrap(True)
@@ -436,14 +472,21 @@ class WifiWindow(QDialog):
         self.stack.addWidget(self.empty)
         info = QFrame()
         info.setObjectName('metric')
-        detail = QHBoxLayout(info)
+        detail = QVBoxLayout(info)
         detail.setContentsMargins(12, 5, 12, 5)
+        detail.setSpacing(2)
+        readings = QHBoxLayout()
+        detail.addLayout(readings)
         self.info = _text()
         self.info.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.info.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        detail.addWidget(self.info, 3)
+        readings.addWidget(self.info, 3)
         self.plot = SignalPlot(self)
-        detail.addWidget(self.plot, 2)
+        readings.addWidget(self.plot, 2)
+        self.advice = _text()
+        self.advice.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.advice.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        detail.addWidget(self.advice)
         body.addWidget(info)
         actions = QHBoxLayout()
         body.addLayout(actions)
@@ -491,7 +534,7 @@ class WifiWindow(QDialog):
         self._columns()
         self.table.viewport().update()
         self.plot.update()
-        self._link()
+        self._controls()
 
     def show_for(self, name):
         if self.isVisible() and not self.job.isActive() and not self.dialog:
@@ -509,27 +552,33 @@ class WifiWindow(QDialog):
         self.raise_()
         self.activateWindow()
 
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        if hasattr(self, 'table'):
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.Type.Resize and obj is self.table.viewport():
             self._columns()
+        return super().eventFilter(obj, event)
 
     def _columns(self):
         text = {'percent': '100%', 'dbm': '-100 dBm', 'both': '100% · -100 dBm'}[self.signal_mode]
         show_distance = self.distance_unit != 'off'
-        compact = show_distance and self.width() < 825
-        width = max(108, QFontMetrics(mono()).horizontalAdvance(text) + (14 if compact else 61))
+        compact = self.width() < 950
+        width = max(75 if compact else 108, QFontMetrics(mono()).horizontalAdvance(text) + (14 if compact else 61))
         heading = self.table.horizontalHeader().fontMetrics()
         extra = max(110, heading.horizontalAdvance(HEADERS[7]) + 28)
-        self.table.setColumnWidth(1, 166 if compact else 177)
-        self.table.setColumnWidth(2, width)
-        self.table.setColumnWidth(5, 118 if compact else 134)
-        self.table.setColumnWidth(7, extra)
+        widths = (max(160, QFontMetrics(mono()).horizontalAdvance('00:00:00:00:00:00') + 18),
+                  width, 72, 55, 116, 94, extra, 145 if self.width() >= 1130 else 124)
+        for column, size in enumerate(widths, 1):
+            self.table.setColumnWidth(column, max(size, heading.horizontalAdvance(HEADERS[column]) + 24))
         self.table.setColumnHidden(7, not show_distance)
-        available = self.width() - (width - 108) - (extra if show_distance else 0)
-        self.table.setColumnHidden(6, available < 900)
-        self.table.setColumnHidden(4, available < 804)
-        self.table.setColumnHidden(3, available < 755)
+        available = self.table.viewport().width() - sum(self.table.columnWidth(i) for i in (1, 2, 3, 4, 5, 7, 8))
+        self.table.setColumnHidden(6, available < 155 + max(widths[5], heading.horizontalAdvance(HEADERS[6]) + 24))
+        # Leave the network name legible even on the smallest window. Columns
+        # on the right can scroll into view without hiding channel or vendor.
+        self.table.setColumnWidth(0, max(132 if compact else 155, available - self.table.columnWidth(6)))
+        limit = '70 ft' if self.distance_unit == 'ft' else '21 m'
+        key = ' &nbsp; '.join(f'<span style="color:{band_colour(b, self.colors)}">◆</span> {b}' for b in BANDS)
+        self.overlap.setToolTip(f'<span>{key}<br>Show recent APs sharing a band and channel within {limit}. '
+                                'Unknown distances count. Filters do not hide neighbours from the analysis.<br>'
+                                'Likely hidden networks on one radio count together. Select a shared AP for channel advice.</span>')
 
     def _units(self):
         self.model.mode = self.signal_mode = self.units.currentData()
@@ -615,10 +664,8 @@ class WifiWindow(QDialog):
     def _ages(self):
         if self.model.rows:
             self.model.now = session_time()
-            shared = self.radio.shared_channels(self.model.now) if self.overlap.isChecked() else {}
-            start = 6 if self.model.shared == shared else 0
-            self.model.shared = shared
-            self.model.dataChanged.emit(self.model.index(0, start), self.model.index(len(self.model.rows)-1, 7))
+            self.model.analyse()
+            self.model.dataChanged.emit(self.model.index(0, 0), self.model.index(len(self.model.rows)-1, len(HEADERS)-1))
         self._controls()
 
     def _highlight(self):
@@ -656,7 +703,7 @@ class WifiWindow(QDialog):
         if self.job.isActive():
             return
         self._stop()
-        self._submit(lambda client: client.read(), self._read, 'Reading Wi-Fi interfaces and cached results…')
+        self._submit(_observations, self._read, 'Reading Wi-Fi interfaces and cached results…')
 
     def _read(self, devices, error):
         self._set_devices(devices or ())
@@ -770,7 +817,7 @@ class WifiWindow(QDialog):
             else:
                 self._stop()
 
-        self._submit(lambda client: client.scan(radio), scanned, f'Scanning on {radio.name}…')
+        self._submit(lambda client: _observations(client, radio), scanned, f'Scanning on {radio.name}…')
 
     def _selected(self):
         rows = self.table.selectionModel().selectedRows()
@@ -824,9 +871,45 @@ class WifiWindow(QDialog):
             self.link.setToolTip('')
             self.link.setStyleSheet('')
 
+    def _channel_advice(self, point):
+        survey = self.model.survey
+        text = detail = ''
+        if survey and point:
+            anchor = survey.companions.get(point.path)
+            extra = survey.anchors[point.path]
+            result = survey.advice(point, self.radio.frequencies)
+            if result:
+                if result.suggested:
+                    text = (f'{point.band}  ·  Try channel {result.suggested} if supported'
+                            f'  ·  Other nearby APs {result.neighbours} → {result.alternative}')
+                else:
+                    text = f'{point.band}  ·  Channel {result.current} is shared. No clearer channel found.'
+                source = ('Common channels only. The adapter list is unavailable.' if self.radio.frequencies is None
+                          else 'Candidates limited to common channels enabled on this adapter.')
+                detail = (source + ' Compares other radios across the full scan, including adjacent 2.4 GHz channels. '
+                          'Channel widths and traffic can change the result. Check the AP’s permitted channels '
+                          'before changing it. LinkWatch does not apply changes.')
+            elif anchor or extra:
+                if anchor:
+                    text = f'Likely shares a radio with {anchor.name}  ·  Counted together for overlap'
+                else:
+                    networks = 'hidden network' if extra == 1 else 'hidden networks'
+                    text = f'Likely on this radio  ·  {extra} {networks}  ·  Counted once for overlap'
+                detail = ('A hidden local address matches the last five bytes of one named AP on the same '
+                          'band and channel with similar signal. This is an estimate. Each BSSID remains selectable.')
+        self.advice.setVisible(bool(text))
+        self.advice.setText(self.advice.fontMetrics().elidedText(
+            text, Qt.TextElideMode.ElideRight, max(500, self.width() - 110)))
+        self.advice.setAccessibleName(text)
+        self.advice.setToolTip(escape(text + '\n' + detail) if text else '')
+        self.advice.setAccessibleDescription(detail)
+
     def _controls(self):
         self._link()
         p, radio = self._selected(), self.radio
+        if self.model.radio is not radio:
+            p = None  # A device switch can signal before the old selection is reset.
+        self._channel_advice(p)
         busy = self.job.isActive() or self.dialog is not None
         available = bool(radio and not radio.unavailable)
         self.interfaces.setEnabled(not busy and bool(self.devices))
@@ -856,9 +939,10 @@ class WifiWindow(QDialog):
             self.plot.present(())
             return
         rate = f'  ·  Up to {p.max_rate/1000:g} Mb/s' if p.max_rate else ''
-        if p.path in self.model.shared:
-            rate = f'  ·  {self.model.shared[p.path]} APs share this channel'
-        note = ('Connected  ·  ' if connected else '') + p.name
+        if p.path in self.model.survey.shared:
+            rate = f'  ·  {self.model.survey.shared[p.path]} APs share this channel'
+        owner = vendor(p.bssid)
+        note = ('Connected  ·  ' if connected else '') + p.name + ('  ·  ' + owner if owner else '')
         title = self.info.fontMetrics().elidedText(note, Qt.TextElideMode.ElideRight, max(210, self.info.width()-10))
         self.info.setText(f'{title}\n{p.bssid}   ·   {p.strength(self.signal_mode)}  ·  {p.security}\n'
                           f'{p.freq} MHz  ·  Ch {channel(p.freq)[1] or "—"}{rate}')
@@ -989,7 +1073,7 @@ class WifiWindow(QDialog):
                 self._status('  '.join(x for x in (error or message, read_error) if x),
                              bool(error or read_error))
 
-            self._submit(lambda client: client.read(), checked, 'Checking the current Wi-Fi connection…')
+            self._submit(_observations, checked, 'Checking the current Wi-Fi connection…')
 
         self._submit(lambda client: client.apply(proposal), applied,
                      f'Waiting for {proposal.target.radio.manager}. Check your desktop for authentication prompts.')

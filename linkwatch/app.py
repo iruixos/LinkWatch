@@ -28,7 +28,7 @@ from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, 
     QHeaderView, QAbstractItemView, QPlainTextEdit, QSystemTrayIcon, QMenu,
     QMessageBox, QFileDialog, QScrollArea, QSizePolicy, QTabWidget)
 
-from .appearance import AXI_CONTROL, AXI_INK, AXI_PANEL, AXI_OFFSET, AXI_RULE, appearance, stylesheet
+from .appearance import AXI_CONTROL, AXI_INK, AXI_PANEL, AXI_OFFSET, AXI_RULE, appearance, compatible_style, stylesheet
 from .activityview import ActivityPage
 from .firewallview import FirewallPage
 from .wifiview import WifiWindow
@@ -506,9 +506,6 @@ class MainWindow(QMainWindow):
         toolbar.addWidget(self.focus_choice)
         self.adapter_title = AdapterTitle()
         toolbar.addWidget(self.adapter_title, 1)
-        self.lists_button = QPushButton('Lists…')
-        self.lists_button.clicked.connect(lambda: self.open_preferences(lists=True))
-        toolbar.addWidget(self.lists_button)
         self.prefs = QPushButton('Preferences')
         self.prefs.clicked.connect(self.open_preferences)
         toolbar.addWidget(self.prefs)
@@ -701,8 +698,6 @@ class MainWindow(QMainWindow):
         self.firewall_page.notify.connect(self._threat_notice)
         self.activity.firewall_requested.connect(self._firewall_draft)
         self.activity.set_watch(self.firewall_page.watch)
-        self.firewall_page.watch.changed.connect(self._list_status)
-        self._list_status()
         self.activity.controller.observed.connect(self.firewall_page.watch.observe)
         for resolver in (self.activity.resolver, self.activity.inspector.resolver):
             resolver.resolved.connect(self.firewall_page.watch.reverse)
@@ -1072,9 +1067,6 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self,APP,f'Diagnostic report exported to:\n{path}')
         except (OSError,ValueError) as e: QMessageBox.warning(self,APP,str(e))
 
-    def _list_status(self):
-        list_status(self.lists_button, None, self.firewall_page.watch)
-
     def list_menu(self, menu):
         watch = self.firewall_page.watch
         menu.addAction('Lists…', lambda: self.open_preferences(lists=True))
@@ -1125,7 +1117,7 @@ class MainWindow(QMainWindow):
         css = stylesheet(theme, colors)
         if trace:
             css += trace_style(colors, theme == 'Retro Terminal')
-        app.setStyleSheet(css)
+        app.setStyleSheet(compatible_style(css))
         for card in self.findChildren(DashboardCard):
             card.developer = theme == 'The Developer'
             card.ground = QColor(colors.bg)

@@ -17,7 +17,7 @@ from .systemtools import RequestError, SYSTEM_PATH, installed
 
 PROFILE_FILES = ('systemtools.py', 'wifi.py', 'ipsettings.py', 'managerbus.py', 'ipprofiles.py',
                  'networkfiles.py', 'profile_helper.py')
-PROFILE_SHA256 = '8ed8a9ca3f64462cc782cbc364f427cc889eab59399d35e80395ba60c2a11ebc'
+PROFILE_SHA256 = '2620cd222d8874211e7c8655a50c1c95bd5a093084f3457d8dbd43a155cd8747'
 DENIED = 'Authorization cancelled or unavailable. Check polkit, the desktop agent and system Python 3.10+.'
 
 

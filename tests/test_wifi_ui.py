@@ -18,6 +18,7 @@ try:
     from linkwatch.wifi import ROOT, WifiError
     from linkwatch.wifi_access import Choice, Network
     from linkwatch.wifi_editor import DistanceDialog, WifiEditor, WifiReview
+    from linkwatch.wifiview import band_colour
     from test_multimonitor import dashboard, settings
     from test_wifi import A, B, MAC, sample
 except ModuleNotFoundError as exc:
@@ -43,6 +44,7 @@ class WifiInterface(unittest.TestCase):
                              connection='/', state=30, points=())
         self.read = stack.enter_context(patch.object(Network, 'read', return_value=(self.radio, self.other)))
         self.scan = stack.enter_context(patch.object(Network, 'scan', return_value=(self.radio, self.other)))
+        stack.enter_context(patch('linkwatch.wifiview.capabilities', side_effect=lambda radios, cancel: radios))
         self.review = stack.enter_context(patch.object(Network, 'target', return_value=self.target))
         self.write = stack.enter_context(patch.object(Network, 'apply', return_value='Verified'))
         self.w = stack.enter_context(dashboard(self.qt, settings())).window
@@ -64,6 +66,50 @@ class WifiInterface(unittest.TestCase):
         self.wait()
         self.assertTrue(self.page.isVisible())
         return self.page
+
+    def test_vendor_column_and_channel_advice_follow_the_selected_bssid(self):
+        a, b = self.radio.points
+        a = replace(a, ssid=b'Studio', bssid='9C:05:D6:01:23:04', freq=6935, dbm=-30)
+        b = replace(b, ssid=b'Studio', bssid='00:03:93:01:02:04', freq=6935, dbm=-40)
+        hidden = replace(a, path=A+'8', ssid=b'', bssid='A2'+a.bssid[2:])
+        distant = replace(b, path=B+'9', bssid='00:03:93:01:02:05', dbm=-90)
+        r = replace(self.radio, points=(a,b,hidden,distant), frequencies=frozenset((6935, 5975, 6055)))
+        self.read.return_value = (r, self.other)
+        with patch('linkwatch.wifi_vendor.registry', return_value={'9C05D6': 'Ubiquiti', '000393': 'Apple'}):
+            p = self.open()
+            p.resize(1080,635)
+            self.qt.processEvents()
+            self.assertEqual(p.model.headerData(8, Qt.Orientation.Horizontal), 'Vendor')
+            self.assertFalse(p.table.isColumnHidden(8))
+            self.assertEqual(p.table.horizontalScrollBar().maximum(), 0)
+            self.assertEqual(p.model.index(0,8).data(), 'Ubiquiti')
+            self.assertEqual(p.model.index(2,8).data(), 'Local')
+            self.assertIn('Try channel 5', p.advice.text())
+            self.assertFalse(p.model.shared)
+            p.overlap.click()
+            self.assertEqual(p.model.shared, {a.path: 2, b.path: 2})
+            p.table.sortByColumn(8, Qt.SortOrder.AscendingOrder)
+            self.assertEqual(p.proxy.index(0,8).data(), 'Apple')
+            p.search.setText('ubiQUiti')
+            self.assertEqual(p.proxy.rowCount(), 1)
+            self.assertIn('Try channel 5', p.advice.text())
+            p.search.setText('Hidden network')
+            self.assertIn('Likely shares a radio with Studio', p.advice.text())
+            self.assertNotIn('Try channel', p.advice.text())
+            p.search.clear()
+            self.qt.processEvents()
+            index = p.proxy.mapFromSource(p.model.index(1,0))
+            QTest.mouseClick(p.table.viewport(), Qt.MouseButton.LeftButton,
+                             pos=p.table.visualRect(index).center())
+            self.assertEqual(p._selected(), b)
+            self.assertIn('Try channel 5', p.advice.text())
+            self.assertIn('1 → 0', p.advice.text())
+            self.assertEqual(len({band_colour(band,p.colors) for band in ('2.4 GHz','5 GHz','6 GHz','60 GHz')}),4)
+            p.interfaces.setCurrentIndex(1)
+            self.assertFalse(p.advice.isVisible())
+            self.assertFalse(p.model.shared)
+            self.scan.assert_not_called()
+            self.write.assert_not_called()
 
     def test_no_automatic_operation_interface_switch_and_refresh(self):
         self.assertIsNone(self.w.wifi_window)

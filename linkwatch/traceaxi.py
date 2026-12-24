@@ -188,14 +188,14 @@ class TraceTabBar(QTabBar):
             caption = self.tabText(i).replace('&&', '&')
             if scope:
                 caption = caption.upper()
-            else:
+            elif self.iconSize().width():
                 size = self.iconSize().width()
                 x = max(r.x()+4, r.center().x() - (size+7+p.fontMetrics().horizontalAdvance(caption))//2)
                 symbol = QRect(x, r.y()+(r.height()-size)//2, size, size)
                 self.tabIcon(i).paint(p, symbol, Qt.AlignmentFlag.AlignCenter,
                                       QIcon.Mode.Selected if current else QIcon.Mode.Normal)
                 r.setLeft(symbol.right()+8)
-            align = Qt.AlignmentFlag.AlignCenter if scope else Qt.AlignmentFlag.AlignVCenter
+            align = Qt.AlignmentFlag.AlignCenter if scope or self.iconSize().isEmpty() else Qt.AlignmentFlag.AlignVCenter
             p.drawText(r, align, p.fontMetrics().elidedText(caption, Qt.TextElideMode.ElideRight, r.width()-5))
         p.end()
 

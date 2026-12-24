@@ -42,6 +42,9 @@ class SystemQtImageTests(unittest.TestCase):
                              (ROOT / 'CHANGELOG.md').read_bytes())
             self.assertEqual((appdir / 'usr/share/linkwatch/linkwatch/skyline.png').read_bytes(),
                              (ROOT / 'linkwatch/skyline.png').read_bytes())
+            for name in ('wifi_channels.py', 'wifi_vendor.py'):
+                self.assertEqual((appdir / 'usr/share/linkwatch/linkwatch' / name).read_bytes(),
+                                 (ROOT / 'linkwatch' / name).read_bytes())
             der = subprocess.check_output(['openssl', 'pkey', '-pubin', '-in', public, '-outform', 'DER'])
             details = subprocess.check_output([image, '--appimage-extract-and-run', '--update-info'])
             channel = 'stable' if VERSION.replace('.', '').isdigit() else 'preview'

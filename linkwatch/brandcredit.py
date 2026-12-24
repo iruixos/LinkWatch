@@ -1,9 +1,9 @@
 """The dashboard footer buttons share keyboard navigation and motion preferences."""
 from PySide6.QtCore import (QEasingCurve, QEvent, QPointF, QRectF, QSettings, QSize,
                             QStandardPaths, Qt, QUrl, QVariantAnimation)
-from PySide6.QtGui import (QColor, QDesktopServices, QLinearGradient, QPainter,
-                           QPainterPath, QPen, QPolygonF, QTransform)
-from PySide6.QtWidgets import (QAbstractButton, QApplication, QMessageBox, QSizePolicy,
+from PySide6.QtGui import (QColor, QDesktopServices, QIcon, QLinearGradient, QPainter,
+                           QPainterPath, QPen, QPixmap, QPolygonF, QTransform)
+from PySide6.QtWidgets import (QAbstractButton, QApplication, QMessageBox, QPushButton, QSizePolicy,
                                QStyle)
 
 from .appearance import appearance
@@ -13,18 +13,7 @@ def polygon(*points):
     return QPolygonF([QPointF(x, y) for x, y in points])
 
 
-class FooterButton(QAbstractButton):
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-
-    def set_appearance(self, palette):
-        self.colors = palette
-        self.accent = QColor(palette.accent)
-        self.update()
-
+class _Motion:
     def allows_motion(self):
         if self.property('reduceMotion'):
             return False
@@ -41,6 +30,19 @@ class FooterButton(QAbstractButton):
             except (TypeError, ValueError):
                 pass
         return True
+
+
+class FooterButton(_Motion, QAbstractButton):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+
+    def set_appearance(self, palette):
+        self.colors = palette
+        self.accent = QColor(palette.accent)
+        self.update()
 
     def keyPressEvent(self, event):
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
@@ -162,37 +164,21 @@ class VersionButton(FooterButton):
         p.end()
 
 
-class BrandCredit(FooterButton):
-    box_size = 26
+class _AnimatedBox:
+    """Use the same lid motion and vector art in the footer and About."""
 
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setText('by iruixos')
-        self.setAccessibleName(self.text())
-        self.setAccessibleDescription('Open iruixos.com in your default browser')
-        self.setToolTip('Visit iruixos.com')
-        self.clicked.connect(self.open_website)
+    def _init_box(self):
         self.hovered = False
-        self.set_appearance(appearance('Dark', 'Pink'))
         self.lid = QVariantAnimation(self)
         self.lid.setStartValue(0.)
         self.lid.setEndValue(0.)
         curve = QEasingCurve(QEasingCurve.Type.BezierSpline)
         curve.addCubicBezierSegment(QPointF(.22, .74), QPointF(.28, 1.), QPointF(1., 1.))
         self.lid.setEasingCurve(curve)
-        self.lid.valueChanged.connect(lambda _value: self.update())
+        self.lid.valueChanged.connect(self._box_frame)
         hints = QApplication.styleHints()
         if hasattr(hints, 'accessibility'):
             hints.accessibility().motionPreferenceChanged.connect(self.update_lid)
-
-    def sizeHint(self):
-        metrics = self.fontMetrics()
-        return QSize(8 + self.box_size + 6 + metrics.horizontalAdvance(self.text()),
-                     4 + max(self.box_size, metrics.height()))
-
-    def open_website(self):
-        if not QDesktopServices.openUrl(QUrl('https://iruixos.com')):
-            QMessageBox.warning(self, 'Open website', 'Could not open iruixos.com in your default browser.')
 
     def update_lid(self, *_):
         motion = self.isVisible() and self.allows_motion()
@@ -217,27 +203,6 @@ class BrandCredit(FooterButton):
             return handled
         self.update_lid()
         return handled
-
-    def paintEvent(self, _event):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.save()
-        p.translate(4, (self.height() - self.box_size) / 2)
-        p.scale(self.box_size / 64, self.box_size / 64)
-        self.draw_box(p, self.lid.currentValue())
-        p.restore()
-        active = self.hovered or self.hasFocus()
-        font = self.font()
-        font.setUnderline(active)
-        p.setFont(font)
-        p.setPen(self.accent if active else QColor(self.colors.muted))
-        p.drawText(self.rect().adjusted(4 + self.box_size + 6, 0, -4, 0),
-                   Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, self.text())
-        if self.hasFocus():
-            p.setPen(QPen(self.accent, 1, Qt.PenStyle.DotLine))
-            p.setBrush(Qt.BrushStyle.NoBrush)
-            p.drawRoundedRect(QRectF(self.rect()).adjusted(.5, .5, -.5, -.5), 4, 4)
-        p.end()
 
     def draw_box(self, p, lid):
         top = polygon((4, 16), (32, 2), (60, 16), (32, 30))
@@ -269,3 +234,82 @@ class BrandCredit(FooterButton):
         p.drawPolygon(top)
         p.setOpacity(1)
         p.drawPolygon(polygon((4, 16), (32, 2), (40, 6), (12, 20), (12, 23.5), (4, 19.5)))
+
+
+class BrandCredit(_AnimatedBox, FooterButton):
+    box_size = 26
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setText('by iruixos')
+        self.setAccessibleName(self.text())
+        self.setAccessibleDescription('Open iruixos.com in your default browser')
+        self.setToolTip('Visit iruixos.com')
+        self.clicked.connect(self.open_website)
+        self.set_appearance(appearance('Dark', 'Pink'))
+        self._init_box()
+
+    def _box_frame(self, _value):
+        self.update()
+
+    def sizeHint(self):
+        metrics = self.fontMetrics()
+        return QSize(8 + self.box_size + 6 + metrics.horizontalAdvance(self.text()),
+                     4 + max(self.box_size, metrics.height()))
+
+    def open_website(self):
+        if not QDesktopServices.openUrl(QUrl('https://iruixos.com')):
+            QMessageBox.warning(self, 'Open website', 'Could not open iruixos.com in your default browser.')
+
+    def paintEvent(self, _event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.save()
+        p.translate(4, (self.height() - self.box_size) / 2)
+        p.scale(self.box_size / 64, self.box_size / 64)
+        self.draw_box(p, self.lid.currentValue())
+        p.restore()
+        active = self.hovered or self.hasFocus()
+        font = self.font()
+        font.setUnderline(active)
+        p.setFont(font)
+        p.setPen(self.accent if active else QColor(self.colors.muted))
+        p.drawText(self.rect().adjusted(4 + self.box_size + 6, 0, -4, 0),
+                   Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, self.text())
+        if self.hasFocus():
+            p.setPen(QPen(self.accent, 1, Qt.PenStyle.DotLine))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRoundedRect(QRectF(self.rect()).adjusted(.5, .5, -.5, -.5), 4, 4)
+        p.end()
+
+
+class WebsiteButton(_AnimatedBox, _Motion, QPushButton):
+    """Keep the native Preferences push button and render its icon at display scale."""
+
+    def __init__(self, title):
+        super().__init__(title)
+        self.setAccessibleDescription('Open iruixos.com in your default browser')
+        self.setIconSize(QSize(24, 24))
+        self._init_box()
+        self.set_appearance(appearance('Dark', 'Pink'))
+
+    def set_appearance(self, colors):
+        self.colors = colors
+        self._box_frame(self.lid.currentValue())
+
+    def _box_frame(self, lid):
+        scale = self.devicePixelRatioF()
+        image = QPixmap(self.iconSize() * scale)
+        image.setDevicePixelRatio(scale)
+        image.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(image)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.scale(self.iconSize().width() / 64, self.iconSize().height() / 64)
+        self.draw_box(painter, lid)
+        painter.end()
+        self.setIcon(QIcon(image))
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == getattr(QEvent.Type, 'DevicePixelRatioChange', None) and hasattr(self, 'colors'):
+            self._box_frame(self.lid.currentValue())

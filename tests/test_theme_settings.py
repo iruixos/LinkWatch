@@ -179,6 +179,29 @@ class AppearanceDialogTests(unittest.TestCase):
         self.addCleanup(dialog.close)
         return dialog
 
+    def test_about_box_uses_motion_preference_and_existing_website(self):
+        dialog = self.dialog(Settings(reduce_motion=False))
+        dialog.sections.setCurrentRow(dialog.sections.count()-1)
+        self.qt.processEvents()
+        button = dialog.website
+        self.assertTrue(button.isVisible())
+        self.assertFalse(button.icon().isNull())
+        self.assertEqual(button.text(), 'iruixos.com')
+        with patch.object(button, 'allows_motion', side_effect=lambda: not button.property('reduceMotion')):
+            button.hovered = True
+            button.update_lid()
+            key = button.icon().cacheKey()
+            button.lid.setCurrentTime(button.lid.duration())
+            self.assertEqual(button.lid.currentValue(), 1.)
+            self.assertNotEqual(button.icon().cacheKey(), key)
+            dialog.reduce_motion.setChecked(True)
+            self.assertEqual(button.lid.currentValue(), 0.)
+            dialog.theme.setCurrentText('The Developer')
+            self.assertFalse(button.icon().isNull())
+        with patch.object(dialog, '_open_url') as opened:
+            button.click()
+            opened.assert_called_once_with('https://iruixos.com/#linkwatch')
+
     def test_dark_accent_is_conditional_and_remembered(self):
         original = Settings(expected_speed=0, accent='Coral')
         dialog = self.dialog(original)

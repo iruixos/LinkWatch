@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QDialogBut
     QStackedWidget, QVBoxLayout, QWidget)
 
 from .appearance import ACCENTS, UI_STYLES, appearance, developer_highlights, preferences_style
+from .brandcredit import WebsiteButton
 from .core import APP, VERSION, Settings, snapshot, valid_iface
 from .discovery import adapter_identity, bind_adapter, inventory_signature, needs_review
 from .firewall import ADMIN_MINUTES, MANAGERS, NOTICE
@@ -35,7 +36,7 @@ def _text(value, style='settingsNote'):
 
 
 def _button(title, name):
-    button = QPushButton(title)
+    button = WebsiteButton(title) if name == 'website' else QPushButton(title)
     button.setObjectName(name)
     button.setAutoDefault(False)
     button.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -263,6 +264,8 @@ class SettingsDialog(QDialog):
                                     'Use still controls for review and update indicators.')
 
     def preview_display(self, *_):
+        self.website.setProperty('reduceMotion', self.reduce_motion.isChecked())
+        self.website.update_lid()
         self.graph_views[self.graph_style] = self.traffic_view.currentData()
         self.display_preview.emit(self.graph_views['Trace'], self.graph_views['Legacy'],
                                   self.density.currentText(), self.reduce_motion.isChecked())
@@ -326,6 +329,7 @@ class SettingsDialog(QDialog):
         icon = brand_icon(colors)
         self.mark.setPixmap(icon.pixmap(QSize(28, 28), self.devicePixelRatioF()))
         self.setWindowIcon(icon)
+        self.website.set_appearance(colors)
         for index in range(self.sections.count()):
             item = self.sections.item(index)
             item.setIcon(section_icon(item.text(), colors.accent, selected_ink=colors.highlight_ink or None))
@@ -799,6 +803,8 @@ class SettingsDialog(QDialog):
                 ('iruixos.com', 'website', 'https://iruixos.com/#linkwatch'),
                 ('GitHub', 'github', 'https://github.com/iruixos/LinkWatch')):
             button = _button(title, name)
+            if name == 'website':
+                self.website = button
             button.setToolTip(address)
             button.clicked.connect(lambda _checked=False, url=address: self._open_url(url))
             links.addWidget(button)

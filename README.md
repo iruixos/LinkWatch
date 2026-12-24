@@ -21,18 +21,18 @@
 
 LinkWatch is a Linux desktop monitor for investigating intermittent network links. It shows carrier state, negotiated speed, the connected switch and port when advertised, and a history of link losses and recoveries. Use it to answer questions such as *When did Ethernet go down?*, *How long did recovery take?* and *Which switch port did the adapter see afterward?*
 
-**Beta 18** puts [Wi-Fi, router access and IP settings](docs/network-settings.md) on General. Highlight access points sharing a channel, see which filters are active and read [explanations of hardware and Wi-Fi events](docs/monitoring.md#interpret-an-event). Open [Lists](docs/firewall.md#manage-lists) from the header, even with Firewall disabled. Firewall and all lists start off on a fresh profile.
+**Beta 19** helps you compare [nearby Wi-Fi channels](docs/wifi.md#highlight-shared-channels). Select an access point to see a channel suggestion, check the registered vendor and distinguish likely hidden networks on the same radio. Open [Wi-Fi, router access and IP settings](docs/network-settings.md) from General. [Lists](docs/firewall.md#manage-lists) remains available on Network activity with Firewall disabled.
 
 New profiles open in [Trace](#using-trace) with **iruixos Dark**. Existing profiles keep their colours and layout. To return to the earlier dashboard, select **Preferences → Appearance → UI Style → Legacy**. [Release notes](RELEASE_NOTES.md) · [Monitoring guide](docs/monitoring.md)
 
 ## Run the AppImage
 
-For most Linux desktops, download **LinkWatch-1.1.0-beta.18-x86_64.AppImage** and its matching `.sha256` from [Beta 18](https://github.com/iruixos/LinkWatch/releases/tag/beta-1.1.0-18). This edition includes Python, Qt 6.8.3 and the tools for signed updates. Save it in a folder you own, separately from stable, and run it as your desktop user.
+For most Linux desktops, download **LinkWatch-1.1.0-beta.19-x86_64.AppImage** and its matching `.sha256` from [Beta 19](https://github.com/iruixos/LinkWatch/releases/tag/beta-1.1.0-19). This edition includes Python, Qt 6.8.3 and the tools for signed updates. Save it in a folder you own, separately from stable, and run it as your desktop user.
 
 ```sh
-sha256sum -c LinkWatch-1.1.0-beta.18-x86_64.AppImage.sha256
-chmod +x LinkWatch-1.1.0-beta.18-x86_64.AppImage
-./LinkWatch-1.1.0-beta.18-x86_64.AppImage
+sha256sum -c LinkWatch-1.1.0-beta.19-x86_64.AppImage.sha256
+chmod +x LinkWatch-1.1.0-beta.19-x86_64.AppImage
+./LinkWatch-1.1.0-beta.19-x86_64.AppImage
 ```
 
 Run one beta edition at a time. Separate beta downloads share a beta profile. For a login shortcut, open **Preferences → Startup**. If you integrate a copy with Gear Lever, replace an existing entry only when you intend to update that installation.
@@ -82,7 +82,7 @@ For an AppImage upgraded in place, click the **version number** at the bottom of
 
 **The portable x86_64 edition starts with Beta 7.** Stable 1.0.10 has no matching portable build. To leave the beta, quit and open a separate compatible stable copy if you have one. In-app switches between editions are unavailable.
 
-For the system Qt and v3 editions, returning from **1.1.0-beta.18** to **1.0.10** preserves the regular profile, login path and event history. Older versions show their original dashboard and use Dark for unsupported themes such as Graphite. Saving there can discard the layout, newer theme, highlight, monitored group and VPN choices. The older release has its original Updates window. Enable **Include pre-releases** there if you want to try the beta again. Automatic checks may offer a newer stable build, and always ask before restarting. To stay on a particular older build without further offers, disable automatic checks.
+For the system Qt and v3 editions, returning from **1.1.0-beta.19** to **1.0.10** preserves the regular profile, login path and event history. Older versions show their original dashboard and use Dark for unsupported themes such as Graphite. Saving there can discard the layout, newer theme, highlight, monitored group and VPN choices. The older release has its original Updates window. Enable **Include pre-releases** there if you want to try the beta again. Automatic checks may offer a newer stable build, and always ask before restarting. To stay on a particular older build without further offers, disable automatic checks.
 
 For a **separate beta**, quit it and open your usual stable copy. Switching that separate AppImage to stable replaces only its executable and opens the regular profile. Close any running stable copy first. The beta profile stays separate.
 
@@ -131,14 +131,14 @@ The supplied installer needs Bash, `/usr/bin/python3` 3.10+ and PySide6 6.4+ wit
 sudo pacman -S --needed python pyside6 qt6-svg unzip
 ```
 
-Download **Source code (zip)** from the [Beta 18 release](https://github.com/iruixos/LinkWatch/releases/tag/beta-1.1.0-18), extract the archive and run `./install.sh` inside the extracted folder as your regular desktop user. The repository root contains the full source.
+Download **Source code (zip)** from the [Beta 19 release](https://github.com/iruixos/LinkWatch/releases/tag/beta-1.1.0-19), extract the archive and run `./install.sh` inside the extracted folder as your regular desktop user. The repository root contains the full source.
 
 If you have the separate maintainer archive and its matching `SHA256SUMS`, you can use these commands. The checksum applies only to that archive. GitHub generates its own source archives with different filenames and bytes.
 
 ```sh
 sha256sum -c SHA256SUMS
-unzip iruixos-linkwatch-1.1.0-beta.18.zip
-cd iruixos-linkwatch-1.1.0-beta.18
+unzip iruixos-linkwatch-1.1.0-beta.19.zip
+cd iruixos-linkwatch-1.1.0-beta.19
 ./install.sh
 ```
 
@@ -197,7 +197,7 @@ With one adapter and automatic selection enabled, LinkWatch samples existing tra
 | Inspect a traffic sample | Point at the chart or focus it and press the arrow keys. Home and End move to the first and last visible samples. The time selector shows 30, 60 or 90 sampling intervals. |
 | Examine an interruption | Freeze the chart while monitoring continues. Choose a red marker for the corresponding kernel outage, or choose a recent event to open its log entry. Unpaired losses have no inferred duration. |
 | Check link health | Select the negotiated speed for hardware diagnostics. The other readings open stability history. Sampled uptime covers known intervals over the past 24 hours. Kernel loss and downtime totals cover this boot. Tunnel readings use session observations. |
-| Follow traffic on another tab | Click the rates in the header to pin or hide the chart above that tab. |
+| Follow traffic on another tab | Click the mini graph below Settings to pin or hide the full chart. Hover over the graph to read both rates in a narrow window. |
 | Keep a small window open | Press **Ctrl+M** or use the compact monitor button. The [compact monitor](docs/monitor.png) shows live totals and lets you change adapters. Press **Esc** or **Ctrl+M** to restore the dashboard. |
 | Work with the keyboard | Use **Alt+1** through **Alt+6** for dashboard sections, **Alt+7** for Firewall when enabled, **Ctrl+F** to search, **Ctrl+,** for Preferences and **F1** for shortcuts. **Ctrl+C** copies a selected event or socket endpoint. |
 
@@ -285,9 +285,9 @@ Sort by **Est. distance** to see the closest estimates first. Choose **Distance�
 
 Use **Export CSV…** or **Ctrl+E** to save the visible access points in their current sort order. The file includes both signal units and any distance estimate, unit and reference type. Check the SSIDs and BSSIDs before sharing the file.
 
-Choose **Overlap** to see APs with the same band and primary channel. A diamond and tinted row identify each match. The count uses distinct BSSIDs, including neighbours hidden by the search. [How to read the results](docs/wifi.md#highlight-shared-channels)
+Choose **Overlap** to highlight nearby radios sharing a primary channel. A diamond marks each match and the colour identifies its band. Select a row for a channel suggestion, even with highlighting off. The **Vendor** column uses local MAC prefix records. Search, sort or export the matching names. [How to read the results](docs/wifi.md#highlight-shared-channels)
 
-![Highlights on matching 2.4 GHz and 5 GHz channels](docs/wifi-overlap.png)
+![Nearby 2.4, 5 and 6 GHz channel matches with two hidden networks counted with the selected radio](docs/wifi-overlap.png)
 
 Choose **Connect…** to review the access point and profile. With NetworkManager, new connections are temporary unless you ask to save a profile. **Edit configuration…** changes the profile name, automatic connection, priority, metering or BSSID restriction. **Disconnect…** ends an active session. **Forget…** permanently removes a saved profile after confirmation. NetworkManager handles credentials. Other services may save connections automatically, choose their own BSSID or make session-only changes. [Wi-Fi controls and limitations](docs/network-settings.md#wi-fi-services)
 
@@ -418,7 +418,7 @@ The portable AppImage includes a prebuilt counter. Its installer checks the extr
 **AppImage install.** An existing helper works across upgrades. For a first installation, extract the helper files and their license to a new directory. Use the path to your AppImage, including its Gear Lever filename if you integrated it.
 
 ```sh
-./LinkWatch-1.1.0-beta.18-x86_64.AppImage --appimage-extract-and-run --extract-traffic-helper ./LinkWatch-helper && sudo ./LinkWatch-helper/install-traffic-helper.sh
+./LinkWatch-1.1.0-beta.19-x86_64.AppImage --appimage-extract-and-run --extract-traffic-helper ./LinkWatch-helper && sudo ./LinkWatch-helper/install-traffic-helper.sh
 ```
 
 LinkWatch retries automatically and starts drawing the split graphs after a complete sampling interval. Earlier gaps stay blank.
@@ -459,7 +459,7 @@ QT_QPA_PLATFORM=offscreen /usr/bin/python3 -m unittest discover -s tests -v
 /usr/bin/python3 build_release.py
 ```
 
-The build writes `dist/iruixos-linkwatch-1.1.0-beta.18.zip` and `dist/SHA256SUMS`. The repository root contains the official source. Archived development builds and generated release artifacts are excluded from the release payload. [Verification guide](TESTING.md) · [Release notes](RELEASE_NOTES.md) · [Sign and publish an AppImage update](UPDATES.md)
+The build writes `dist/iruixos-linkwatch-1.1.0-beta.19.zip` and `dist/SHA256SUMS`. The repository root contains the official source. Archived development builds and generated release artifacts are excluded from the release payload. [Verification guide](TESTING.md) · [Release notes](RELEASE_NOTES.md) · [Sign and publish an AppImage update](UPDATES.md)
 
 Build AppImages using Python 3.11+ and OpenSSL 3+. Each image includes the public verification key. Run `--update-info` on the finished AppImage to inspect its edition, version, revision and key fingerprint.
 
@@ -475,4 +475,4 @@ To build the system Qt edition from the same runtime, add `--system-qt`. The app
 /usr/bin/python3 packaging/appimage/build.py --system-qt --runtime /path/to/runtime-x86_64
 ```
 
-For the portable build on standard x86-64 Linux, run **Build portable x86-64 AppImage** in GitHub Actions. Leave the revision at its default for Beta 18. The workflow builds inside Debian 12, checks the required glibc symbols, exercises the packaged executable on an emulated CPU without AVX, and launches its dashboard under X11. A successful run provides a **LinkWatch-portable-x86_64** workflow artifact containing the AppImage and its checksum for publication. [Portable build workflow](.github/workflows/appimage.yml)
+For the portable build on standard x86-64 Linux, run **Build portable x86-64 AppImage** in GitHub Actions. Leave the revision at its default for Beta 19. The workflow builds inside Debian 12, checks the required glibc symbols, exercises the packaged executable on an emulated CPU without AVX, and launches its dashboard under X11. A successful run provides a **LinkWatch-portable-x86_64** workflow artifact containing the AppImage and its checksum for publication. [Portable build workflow](.github/workflows/appimage.yml)

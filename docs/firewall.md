@@ -136,7 +136,7 @@ To restore, choose a snapshot and **Review restore…**. Read the differences in
 
 ## Manage lists
 
-Choose **Lists…** on the dashboard, in the tray or Trace menu, on Network activity or on any Firewall view. **Preferences → Lists** opens the same controls. **Refresh lists** in the menus, on Network activity or on Firewall checks the enabled, saved sources. All lists start off. Each list has an on/off checkbox and a separate treatment. You can monitor lists without enabling Firewall.
+Choose **Lists…** in the tray or Trace menu, on Network activity or on any Firewall view. **Preferences → Lists** opens the same controls. **Refresh lists** in the menus, on Network activity or on Firewall checks the enabled, saved sources. All lists start off. Each list has an on/off checkbox and a separate treatment. You can monitor lists without enabling Firewall.
 
 | Treatment | What a match does |
 | --- | --- |

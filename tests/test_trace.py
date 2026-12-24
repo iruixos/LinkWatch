@@ -598,6 +598,38 @@ class DashboardStyles(unittest.TestCase):
         self.assertIs(w.tabs.currentWidget(), w.outages_page)
         self.assertEqual(len(w.outage_table.selectionModel().selectedRows()), 1)
 
+    def test_mini_graph_has_space_below_preferences_on_other_tabs(self):
+        w = self.open(replace(settings(), firewall_enabled=True))
+        t, bar = w.trace, w.tabs.tabBar()
+        self.assertTrue(t.pin.isHidden())
+        self.assertEqual(bar.count(), 7)
+        for theme in ('Dark', 'The Developer', 'Skyline', 'Retro Terminal'):
+            w.apply_theme(theme, ui_style='Trace')
+            for width in (840, 1010, 1238, 1596):
+                w.resize(width, 720)
+                for page in (w.events_page, w.outages_page, w.firewall_page):
+                    w.tabs.setCurrentWidget(page)
+                    self.settle()
+                    with self.subTest(theme=theme, width=width, page=bar.currentIndex()):
+                        corner = t.pin.mapTo(w, QPoint())
+                        gear = w.prefs.mapTo(w, w.prefs.rect().center())
+                        self.assertTrue(t.pin.isVisible())
+                        self.assertGreater(corner.y(), w.prefs.mapTo(w, w.prefs.rect().bottomRight()).y())
+                        self.assertLessEqual(corner.x(), gear.x())
+                        self.assertGreater(corner.x()+t.pin.width(), gear.x())
+                        self.assertTrue(bar.rect().contains(bar.tabRect(bar.count()-1)))
+                        self.assertLess(bar.mapTo(w, bar.tabRect(bar.count()-1).topRight()).x(), corner.x())
+                        self.assertEqual(w.centralWidget().horizontalScrollBar().maximum(), 0)
+                        layout = bar.tabText(3), bar.iconSize(), t.pin.width()
+                        t.fit()
+                        self.settle()
+                        self.assertEqual(layout, (bar.tabText(3), bar.iconSize(), t.pin.width()))
+        w.tabs.setCurrentWidget(w.general)
+        self.assertTrue(t.pin.isHidden())
+        w.apply_theme('Dark', ui_style='Legacy')
+        w.tabs.setCurrentWidget(w.events_page)
+        self.assertFalse(t.pin.isVisible())
+
     def test_pin_and_compact_mode_move_same_graph_then_restore_geometry_and_page(self):
         w = self.open()
         self.step()
@@ -712,6 +744,18 @@ class DashboardStyles(unittest.TestCase):
         self.assertEqual(p.model.rowCount(), 2)
         self.assertIn(w.colors.good, p.status.styleSheet())
         return p, state
+
+    def test_inspector_uses_current_scrollbar_after_style_change(self):
+        from PySide6.QtWidgets import QScrollArea, QScrollBar
+        page, _ = self.sockets(self.open())
+        pane = page.inspector
+        scroll = pane.findChild(QScrollArea)
+        scroll.setVerticalScrollBar(QScrollBar(Qt.Orientation.Vertical))
+        self.settle()
+        page.table.selectRow(0)
+        self.assertTrue(pane.isVisible())
+        self.assertEqual(scroll.verticalScrollBar().value(), 0)
+        self.assertEqual(pane.target[0], page.selected().key)
 
     def test_inspector_rates_copy_and_selection_do_not_start_reverse_lookup(self):
         from PySide6.QtNetwork import QHostInfo
