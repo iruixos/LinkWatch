@@ -118,7 +118,7 @@ def stage_shared_files(appdir):
     (appdir / desktop).parent.mkdir(parents=True)
     (appdir / desktop).write_text(
         f'[Desktop Entry]\nType=Application\nName={APP}\n'
-        f'Exec=AppRun\nIcon={name}\nTerminal=false\nCategories=System;Monitor;Network;\n'
+        f'Exec=AppRun\nIcon={name}\nStartupWMClass={name}\nTerminal=false\nCategories=System;Monitor;Network;\n'
         f'X-AppImage-Version={VERSION}\n'
     )
     (appdir / desktop.name).symlink_to(desktop)

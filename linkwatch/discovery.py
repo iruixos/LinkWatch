@@ -291,12 +291,28 @@ def parse_wireless_rate(text: str) -> int | None:
         return None
 
 
-def wireless_rate(name: str) -> int | None:
+def wireless_rate(name: str, details=False):
     if not valid_iface(name) or name.startswith('-'):
         return None
     try:
         p = subprocess.run(['iw', 'dev', name, 'link'], capture_output=True, text=True, errors='replace',
                            timeout=2, env=diagnostic_env())
-        return parse_wireless_rate(p.stdout) if p.returncode == 0 else None
+        if p.returncode == 0:
+            rate = parse_wireless_rate(p.stdout)
+            if details:
+                from .eventinfo import parse_association
+                return rate, parse_association(p.stdout, rate)
+            return rate
     except (OSError, subprocess.TimeoutExpired):
-        return None
+        pass
+    if details:
+        # iw is optional. Read only the associated row from the existing
+        # kernel cache and never start a scan from the background monitor.
+        from threading import Event
+        from .eventinfo import Association
+        from .wifi_signal import inventory
+        rows, active, _ = inventory(name, Event())
+        current = next((p for p in rows if p.path == active), None)
+        if current:
+            return None, Association.point(current)
+    return None

@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.1.0-beta.18 · December 24, 2026
+
+- **General → Link inspector** has shortcuts to Wi-Fi, router administration and IP settings. Choose a gateway and port, then open the browser or copy the address. Review the saved and proposed settings before confirming any network change.
+- **Network settings** detects the service for each adapter. Alongside NetworkManager, IP editing supports common systemd-networkd, Netplan, ifupdown, dhcpcd, ConnMan and iwd configurations. Wi-Fi controls support iwd, ConnMan and saved wpa_supplicant networks. Available actions depend on the service and permissions.
+- **Wi-Fi → Overlap** highlights access points sharing a band and channel. Search and filter without losing sight of neighbours on the same channel. Dropdowns fit their choices when screen space allows.
+- **Filtered · Reset** appears when a table's filters differ from its defaults. Clear the filters without changing your monitoring choices.
+- **Lists** is available from the header, menus and Network activity. Refresh from any Firewall view. The portable app uses system certificate roots for HTTPS downloads and explains common failures.
+- **Events** explains hardware counters and common link changes. Monitored Wi-Fi events now include available SSID, BSSID, signal and channel by default. You can turn this off in Preferences → Events. Check event exports for private details before sharing.
+- **Wayland** uses the installed launcher identity and the LinkWatch icon for application windows.
+
 ## 1.1.0-beta.17 · December 21, 2026
 
 - **Preferences → Lists** now manages built-in and custom IP, hostname and application lists. Paste text, import a file or use a public HTTPS source for addresses and domains. Check entries before saving. A failed check identifies the problem and leaves the last working list in place.

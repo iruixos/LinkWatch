@@ -13,6 +13,7 @@ import re
 import socket
 import ssl
 import stat
+import sys
 from threading import Lock
 import tempfile
 import time
@@ -198,6 +199,36 @@ def parse(kind, body):
     return frozenset(entries)
 
 
+def _list_context():
+    """The portable build's Debian OpenSSL may have no CA file on Arch or Fedora."""
+    if (getattr(sys, 'frozen', False) and 'SSL_CERT_FILE' not in os.environ
+            and 'SSL_CERT_DIR' not in os.environ and not ssl.get_default_verify_paths().cafile):
+        for bundle in ('/etc/ssl/certs/ca-certificates.crt', '/etc/ssl/cert.pem',
+                       '/etc/pki/tls/certs/ca-bundle.crt'):
+            if Path(bundle).is_file():
+                return ssl.create_default_context(cafile=bundle)
+    return ssl.create_default_context()
+
+
+def _problem(error):
+    # A URL, a server's response text or a local path can be sensitive.
+    if isinstance(error, FirewallError):
+        return str(error)
+    if isinstance(error, ssl.SSLCertVerificationError):
+        return 'Certificate verification failed. Check the system clock and trusted certificates.'
+    if isinstance(error, ssl.SSLError):
+        return 'Could not establish a secure TLS connection.'
+    if isinstance(error, socket.gaierror):
+        return 'DNS lookup failed. Check the connection and DNS settings.'
+    if isinstance(error, TimeoutError):
+        return 'Connection timed out.'
+    if isinstance(error, HTTPException):
+        return 'Invalid or incomplete HTTP response.'
+    if isinstance(error, OSError):
+        return 'Could not reach the list server.'
+    return 'Invalid list format.'
+
+
 class _PublicHTTPS(HTTPSConnection):
     """Use one validated resolution for both the address check and TLS connection."""
     def connect(self):
@@ -208,7 +239,7 @@ class _PublicHTTPS(HTTPSConnection):
             require(ip.is_global and not (ip.is_multicast or ip.is_reserved or ip.is_loopback or ip.is_link_local)
                     and (ip.version == 4 or not (ip.ipv4_mapped or ip.sixtofour or ip.teredo or ip.is_site_local)),
                     'HTTPS lists need a public address.')
-        context = ssl.create_default_context()
+        context = _list_context()
         for family, kind, proto, _, address in targets[:4]:
             raw = socket.socket(family, kind, proto)
             try:
@@ -228,9 +259,16 @@ class _PublicHTTPS(HTTPSConnection):
 
 def download(kind, cancel):
     """No redirects, URL parameters, credentials, cookies, or observation data."""
+    try:
+        return _download(kind, cancel)
+    except (OSError, HTTPException) as exc:
+        raise FirewallError(_problem(exc)) from None
+
+
+def _download(kind, cancel):
     if kind in FEEDS:
         path, maximum = FEEDS[kind][1], MAX_BYTES
-        connection = HTTPSConnection(HOST, timeout=10)
+        connection = HTTPSConnection(HOST, timeout=10, context=_list_context())
     else:
         host, path = public_url(kind.url)
         maximum = MAX_CUSTOM_BYTES
@@ -240,8 +278,8 @@ def download(kind, cancel):
         require(not cancel.is_set(), 'Cancelled.')
         connection.request('GET', path, headers={'User-Agent': 'LinkWatch', 'Accept-Encoding': 'identity'})
         with connection.getresponse() as response:
-            require(response.status == 200 and (response.length is None or response.length <= maximum),
-                    'Unexpected list response.')
+            require(response.status == 200, f'List server returned HTTP {response.status}.')
+            require(response.length is None or response.length <= maximum, 'List exceeds the size limit.')
             if kind not in FEEDS:
                 content = response.getheader('Content-Type', '').split(';')[0].strip().lower()
                 encoding = response.getheader('Content-Encoding', 'identity').strip().lower()
@@ -318,7 +356,7 @@ def load(kind, cancel, force=False, *, directory=None, fetch=download, source=No
     except (OSError, HTTPException, ValueError) as exc:
         if cancel.is_set():
             raise FirewallError('Cancelled.') from None
-        reason = ' · ' + str(exc) if source and isinstance(exc, FirewallError) else ''
+        reason = ' · ' + _problem(exc)
         if previous:
             return replace(previous, note='Refresh failed · cached' + reason)
         return Feed(kind, frozenset(), 0, 'Download failed · no current list' + reason,

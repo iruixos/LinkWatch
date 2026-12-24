@@ -1,4 +1,4 @@
-# Verifying LinkWatch 1.1.0-beta.17
+# Verifying LinkWatch 1.1.0-beta.18
 
 ## Automated checks
 
@@ -11,11 +11,27 @@ QT_QPA_PLATFORM=offscreen /usr/bin/python3 -m unittest discover -s tests -v
 (cd dist && sha256sum -c SHA256SUMS)
 ```
 
-The version command should print `1.1.0-beta.17`. The suite exercises the Qt dashboard, adapter discovery, journal parsing, outage timing, SQLite storage, CSV export, installer and traffic counters. LLDP fixtures include multiple neighbors, escaped fields, a port move, repeated observations and missing discovery data.
+The version command should print `1.1.0-beta.18`. The suite exercises the Qt dashboard, adapter discovery, journal parsing, outage timing, SQLite storage, CSV export, installer and traffic counters. LLDP fixtures include multiple neighbors, escaped fields, a port move, repeated observations and missing discovery data.
+
+## Beta 18 connection and display checks
+
+```sh
+QT_QPA_PLATFORM=offscreen PYTHONPATH=.:tests python3 -B -m unittest -v test_beta18 test_ip_settings test_networkfiles test_wireless_managers
+```
+
+Use a disposable local profile and example networks. These tests do not need a running network service or administrator privileges. The Netplan parser test needs PyYAML. Use the distribution's own system tools when checking file formats.
+
+1. Launch the portable build in a private native Wayland session twice, first directly and then with a renamed desktop launcher. On a compositor supporting the toplevel icon protocol, check the LinkWatch title-bar icon. The launcher ID should match only a desktop file that runs this image. Verify activation and tray restoration.
+2. Check **Lists…** with Firewall off and on. Compare a successful update using the host certificate store with a disposable profile using deliberately invalid trust paths. Look for a specific certificate message and check that an older valid list survives a failed refresh. Never disable TLS verification.
+3. On a small screen, open **Scan once**, **All bands**, the signal selector and Events sources. Check the last row is fully visible when there is room. Test with different themes and fractional scaling. Check that a list taller than the screen can still scroll.
+4. Toggle **Overlap** with distinct BSSIDs, a duplicated observation, an old observation, different bands with the same channel number and a hidden neighbour. Check that highlighting preserves selection, sort order and export. Test **Filtered · Reset** in Events, Outages, Hardware, Network activity, Usage, Adapters, Wi-Fi and Firewall.
+5. Preview each gateway scheme and a custom HTTPS port. Cancel without opening a browser. Use a local test handler on Wayland to confirm the exact URL arrives once, the dialog stays open and **Copy address** matches the preview. Change the selected interface before confirming and check that stale information cannot open a URL. Verify an adapter without a usable gateway has no active button.
+6. On disposable profiles only, check each [supported manager](docs/network-settings.md#which-service-owns-the-link). Keep Wi-Fi and IP ownership independent. Reject changed profiles, ambiguous owners, malformed addresses and unexpected source paths. Compare both families. Cancel a review and verify zero writes. Verify a save, a failed live change, recovery and external edits during review. Check both the separate protected read and the separate save authorization.
+7. Check an existing event database, the Flow Director explanation, observed changes of BSSID, signal availability, the Wi-Fi filter and AP searches. Confirm the original kernel message remains intact, the CSV has a separate AP column and turning off AP details preserves prior history.
 
 ## Wi-Fi and Firewall
 
-The regular suite uses synthetic wireless devices, fake NetworkManager replies, temporary snapshots, recorded list formats and injected firewall results. Run the focused checks without a radio, a list download or a polkit prompt.
+The regular suite uses synthetic wireless devices, simulated network services, temporary snapshots, recorded list formats and injected firewall results. Run the focused checks without a radio, a list download or a polkit prompt.
 
 ```sh
 QT_QPA_PLATFORM=offscreen PYTHONPATH=.:tests python3 -B -m unittest -v test_wifi test_wifi_signal test_wifi_ui test_firewall test_firewall_session test_firewall_history test_firewall_ui test_threats
@@ -23,7 +39,7 @@ QT_QPA_PLATFORM=offscreen PYTHONPATH=.:tests python3 -B -m unittest -v test_wifi
 
 Keep live checks separate from the automatic suite. Use disposable local devices and an isolated firewall with a local console. Leave production interfaces and rules alone.
 
-1. Upgrade a copy of a Beta 16 profile with Firewall and list checks disabled. Confirm six initial tabs and no automatic scans, manager prompts or list downloads. Open **Adapters & VPN → Wi-Fi…**, switch interfaces and compare cached results with **Scan now**. Check **Same SSID**, a BSSID search and sorting. Select **Every 5 s**. Confirm the delay starts after completion, with no overlapping scans. Repeat scans should stop on minimise, close and interface changes.
+1. Upgrade a copy of a Beta 17 profile with Firewall and list checks disabled. Confirm six initial tabs and no automatic scans, manager prompts or list downloads. Open **Adapters & VPN → Wi-Fi…**, switch interfaces and compare cached results with **Scan now**. Check **Same SSID**, a BSSID search and sorting. Select **Every 5 s**. Confirm the delay starts after completion, with no overlapping scans. Repeat scans should stop on minimise, close and interface changes.
 2. On an authorised test network with two access points, select a particular BSSID and check Review. Try cancel, missing credentials, a changed access point, a temporary connection, a saved profile, a different actual BSSID and a disconnect. Verify the active access point independently. Close the window and check previous signal history has gone.
 3. On disposable profiles, try an automatic connection priority, metering and a BSSID restriction. Re-open the editor, unpin the BSSID and verify roaming is available again. Check that forgetting an active profile is prevented and removing an inactive profile requires confirmation.
 4. In **Preferences → Firewall**, check the system status when the tool is missing, inactive, protected, or managed elsewhere. Test **Verify status…** independently from **Admin…**. Cancel, deny permissions, leave the tab and wait for expiry. Verify that access is revoked and no operation is submitted by opening a view.
@@ -132,7 +148,7 @@ QT_QPA_PLATFORM=offscreen PYTHONPATH=tests python3 -B -m unittest -v test_activi
 5. At 840 × 680 and on a wide display at 135%, switch between all four Network activity views in both layouts. Check that the active table or date controls start just below the filters or tabs. Exercise the pinned chart and confirm that a hidden inspector reserves no space.
 6. Start from an identified executable, child PID and socket. Choose **View history** and verify the same app stays selected across periods, including when two labels match. Check the filtered rates and socket count with expanded rows. Verify that unowned, shared and loopback rows have no history shortcut.
 7. In **Custom dates**, select one day and then 90 days, including the last date. Select individual apps, the focused adapter, observed TCP and loopback. Compare the chart totals to the table. Exercise hover, arrow keys, **Enter**, **Back to range**, **Hide chart** and **Show chart**. Distinguish a measured 0 B from a missing observation.
-8. Open a disposable Beta 11 ledger in Beta 17. Verify daily totals remain intact and old hours stay unknown. Add observations spanning midnight, a skipped hour and a repeated hour. Check byte conservation. Reopen in Beta 11 and verify that clearing and retention remove hourly records too.
+8. Open a disposable Beta 11 ledger in Beta 18. Verify daily totals remain intact and old hours stay unknown. Add observations spanning midnight, a skipped hour and a repeated hour. Check byte conservation. Reopen in Beta 11 and verify that clearing and retention remove hourly records too.
 
 ## Preferences and header themes
 
@@ -149,7 +165,7 @@ QT_QPA_PLATFORM=offscreen PYTHONPATH=tests python3 -B -m unittest -v test_activi
 
 ## Exercise AppImage updates
 
-Run as a regular desktop user with Python 3.11+, PySide6, Qt SVG, OpenSSL 3+, `readelf`, `mksquashfs` and a temporary filesystem that supports executable files and Linux atomic exchange. The second command also needs the Arch/CachyOS bundled AppImage build dependencies.
+Run as a regular desktop user with Python 3.11+, PySide6, Qt SVG, OpenSSL 3+, `readelf`, `mksquashfs` and a temporary filesystem that supports executable files and Linux atomic exchange. The second command also needs an Arch/CachyOS build environment with x86-64-v3 dependencies.
 
 ```sh
 python3 -B tests/upgrade_pilot.py
@@ -162,13 +178,13 @@ The [pilot](tests/upgrade_pilot.py) builds five disposable AppImages with a temp
 
 The simulated GitHub tag is independent of the signed label. Both the app and `sign_updates.py verify --github` must find a stable release under a different tag. Removing its AppImage must produce a specific error and leave the running file intact. Automatic stable checks must skip Atom.
 
-With **Include pre-releases** on, the beta pilot follows the Atom entry for `beta-1.1.0-17` to a signed `1.1.0-beta.17` build. Check that the app retains the existing profile at the original path. Turning off the option must avoid a downgrade. The pilot tests a manual stable replacement and an explicit return through the version picker. It interrupts the feed while browsing, checks the warning and **Retry** action, then restores the feed before choosing stable. It checks that the signed previous AppImage is reused, the regular profile remains intact and the next check stays on stable. After opting in again, the matching final release must replace the candidate, turn off pre-releases and check only stable releases on the following launch. The unit tests also cover malformed XML, unsafe links, modified signatures, numeric version ordering and clearing a pending early build when the user opts out.
+With **Include pre-releases** on, the disposable beta pilot follows the Atom entry for `beta-1.1.0-18` to a signed `1.1.0-beta.18` build. Check that the app retains the existing profile at the original path. Turning off the option must avoid a downgrade. The pilot tests a manual stable replacement and an explicit return through the version picker. It interrupts the feed while browsing, checks the warning and **Retry** action, then restores the feed before choosing stable. It checks that the signed previous AppImage is reused, the regular profile remains intact and the next check stays on stable. After opting in again, the matching final release must replace the candidate, turn off pre-releases and check only stable releases on the following launch. The unit tests also cover malformed XML, unsafe links, modified signatures, numeric version ordering and clearing a pending early build when the user opts out.
 
 The pilot disconnects its local transport, checks for a silent one-minute retry and restores the connection before advancing the timer. It checks the target version in the footer at 0% and 100%, the local publication date in the picker and the absence of date lookups on ordinary checks. The final stable upgrade skips the preview feed.
 
 The pilot checks silent background downloads, a modal restart prompt, opt-out, deferred installation, reuse of the staged file, one startup request pair, version detection, same-path relaunch, settings, SQLite history and the login entry. For each successful restart, it checks that the confirmation shows only the matching changelog entry. Its final signed build passes the version probe and then exits before GUI readiness. Confirm that the previous image restarts, displays the recovery dialog and skips the failed download on the next check.
 
-To test Beta 16 → Beta 17, repeat the opt-in check on a disposable Beta 16 AppImage of each edition. Confirm `beta-1.1.0-17` is offered and all three editions keep their own runtime. To test 1.0.10 → 1.1.0-beta.17, use a disposable writable 1.0.10 AppImage. Confirm **Include pre-releases** off offers only stable versions. Turn it on and confirm **Pre-release 1.1.0-beta.17** before **Restart & install**. Check the release notes, close the confirmation, quit and relaunch at the same path. The regular profile should remain in use. Separately launch a freshly downloaded beta at a different path and confirm an independent instance, login option, settings and event database. The standalone source installer must also leave a regular installation alone.
+To test Beta 17 → Beta 18, repeat the opt-in check on a disposable Beta 17 AppImage of each edition. Confirm `beta-1.1.0-18` is offered and all three editions keep their own runtime. To test 1.0.10 → 1.1.0-beta.18, use a disposable writable 1.0.10 AppImage. Confirm **Include pre-releases** off offers only stable versions. Turn it on and confirm **Pre-release 1.1.0-beta.18** before **Restart & install**. Check the release notes, close the confirmation, quit and relaunch at the same path. The regular profile should remain in use. Separately launch a freshly downloaded beta at a different path and confirm an independent instance, login option, settings and event database. The standalone source installer must also leave a regular installation alone.
 
 On the portable beta, verify that 1.0.10 offers no cross-edition download. On the system Qt and v3 betas, open **Choose version…**. Check **Back** and Escape, preview filtering, expired metadata, missing editions, changing Latest after selection, a damaged local copy and a failed settings save. No download should occur when browsing. Confirm the current and target versions before choosing **Restart & downgrade**. Reopen 1.0.10 at the same path, check the event count and confirm **Include pre-releases** is off. In all themes, test the error buttons and verify no action is clipped at 850 × 680.
 

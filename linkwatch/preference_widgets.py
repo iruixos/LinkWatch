@@ -5,13 +5,14 @@ from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import (QColor, QFont, QFontMetrics, QIcon,
                            QPainter, QPainterPath, QPen, QPixmap)
 from PySide6.QtSvg import QSvgRenderer
-from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QFrame, QGridLayout,
+from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QDialog, QFrame, QGridLayout,
                                 QHBoxLayout, QLabel, QLineEdit, QPushButton, QRadioButton, QScrollArea,
                                 QSizePolicy, QSpinBox, QStyle, QStyleOptionButton, QStyleOptionSpinBox,
                                 QVBoxLayout, QWidget)
 
 from .appearance import DEFAULT_HIGHLIGHT, THEME_NAMES, appearance, developer_highlights, valid_highlight
 from .header_art import banner_art
+from .controls import FitComboBox
 
 _ASSETS = Path(__file__).parent
 # Use the same line weight and accent for every section, independent of the
@@ -71,7 +72,7 @@ def _control_painter(widget):
     return p
 
 
-class Choice(QComboBox):
+class Choice(FitComboBox):
     """Use a simple chevron on all desktop styles."""
 
     def paintEvent(self, event):

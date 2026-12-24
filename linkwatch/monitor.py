@@ -29,6 +29,7 @@ class DeviceWatch:
     wifi_future: Future | None = None
     wifi_generation: int = 0
     wifi_cached: tuple | None = None
+    association: tuple | None = None
     wifi_at: float = 0.
     wifi_started: float = 0.
     wifi_future_generation: int = 0

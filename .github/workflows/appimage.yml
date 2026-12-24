@@ -1,6 +1,11 @@
 name: Build portable x86-64 AppImage
 on:
   workflow_dispatch:
+    inputs:
+      revision:
+        description: AppImage revision for this version
+        required: true
+        default: '1'
   push:
     tags:
       - 'release-*'
@@ -26,24 +31,34 @@ jobs:
       - name: Install pinned x86-64 build wheels
         run: |
           python3 -m venv /tmp/build-env
-          /tmp/build-env/bin/pip install --only-binary=:all: PySide6-Essentials==6.8.3 \
-            shiboken6==6.8.3 pyinstaller==6.13.0 pyinstaller-hooks-contrib==2025.4 \
+          /tmp/build-env/bin/pip install --only-binary=:all: PySide6-Essentials==6.12.1 \
+            shiboken6==6.12.1 pyinstaller==6.13.0 pyinstaller-hooks-contrib==2025.4 \
             altgraph==0.17.4 packaging==25.0 setuptools==79.0.1
       - name: Test application and build AppImage
+        shell: bash
+        env:
+          REQUESTED_REVISION: ${{ inputs.revision }}
         run: |
+          set -euo pipefail
           QT_QPA_PLATFORM=offscreen /tmp/build-env/bin/python -m unittest discover -s tests
-          /tmp/build-env/bin/python packaging/appimage/portable.py
+          revision=${REQUESTED_REVISION:-1}
+          if [[ $GITHUB_EVENT_NAME == push && $GITHUB_REF_NAME =~ -r([1-9][0-9]{0,8})$ ]]; then
+            revision=${BASH_REMATCH[1]}
+          fi
+          [[ $revision =~ ^[1-9][0-9]{0,8}$ ]]
+          /tmp/build-env/bin/python packaging/appimage/portable.py --revision "$revision"
+          echo "APPIMAGE_REVISION=$revision" >> "$GITHUB_ENV"
       - name: Exercise packaged binary and desktop
         shell: bash
         run: |
           set -euo pipefail
           cd dist
-          image=(LinkWatch-*-x86_64.AppImage)
+          image=(LinkWatch-*-x86_64*.AppImage)
           test "${#image[@]}" -eq 1
           sha256sum -c "${image[0]}.sha256"
           "./${image[0]}" --appimage-extract-and-run --version
           "./${image[0]}" --appimage-extract-and-run --update-info > build.json
-          python3 -c "import json; assert json.load(open('build.json'))['edition'] == 'x86_64'"
+          python3 -c "import json, os; b=json.load(open('build.json')); assert b['edition']=='x86_64' and b['revision']==int(os.environ['APPIMAGE_REVISION'])"
           "./${image[0]}" --appimage-extract >/dev/null
           cmp ../packaging/updater/public.pem squashfs-root/usr/updates/public.pem
           cmp ../CHANGELOG.md squashfs-root/usr/share/linkwatch/CHANGELOG.md
@@ -65,7 +80,9 @@ jobs:
           test -x squashfs-root/usr/lib/linkwatch/openssl
           LD_LIBRARY_PATH="$PWD/squashfs-root/usr/lib/linkwatch/_internal" \
             ./squashfs-root/usr/lib/linkwatch/openssl version
-          for lib in libfontconfig.so.1 libfreetype.so.6 libstdc++.so.6 libgcc_s.so.1; do
+          for lib in libfontconfig.so.1 libfreetype.so.6 libstdc++.so.6 libgcc_s.so.1 \
+              libglib-2.0.so.0 libgobject-2.0.so.0 libgthread-2.0.so.0 libgio-2.0.so.0 libgmodule-2.0.so.0 \
+              libmount.so.1 libblkid.so.1 libselinux.so.1; do
             test ! -e "squashfs-root/usr/lib/linkwatch/_internal/$lib"
           done
           runuser -u smoke -- env HOME=/home/smoke TMPDIR=/home/smoke/tmp \
@@ -86,6 +103,6 @@ jobs:
         with:
           name: LinkWatch-portable-x86_64
           path: |
-            dist/LinkWatch-*-x86_64.AppImage
-            dist/LinkWatch-*-x86_64.AppImage.sha256
+            dist/LinkWatch-*-x86_64*.AppImage
+            dist/LinkWatch-*-x86_64*.AppImage.sha256
           if-no-files-found: error

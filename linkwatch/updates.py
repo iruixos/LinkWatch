@@ -12,11 +12,12 @@ import stat
 from PySide6.QtCore import (QDateTime, QEvent, QLocale, QSignalBlocker, QSize, QSocketNotifier,
                             QTimer, Qt, QUrl, Signal)
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QStandardItem, QTextCursor, QTextDocument, QTextOption
-from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFrame, QHBoxLayout,
+from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QFrame, QHBoxLayout,
                                QLabel, QProgressBar, QPushButton, QStackedLayout, QTextBrowser,
                                QStyle, QStyledItemDelegate, QStyleOptionViewItem, QVBoxLayout, QWidget)
 
 from .core import IS_BETA, SIDE_BETA, UPDATE_INTERVALS, VERSION
+from .controls import FitComboBox
 from .preference_widgets import section_icon
 
 EXIT_UPDATE = 42
@@ -273,11 +274,10 @@ class VersionPicker(QWidget):
         self.warning.setWordWrap(True)
         self.warning.hide()
         layout.addWidget(self.warning)
-        self.versions = QComboBox()
+        self.versions = FitComboBox()
         self.delegate = VersionDelegate(self.versions)
         self.versions.setItemDelegate(self.delegate)
         self.versions.setAccessibleName('Verified LinkWatch versions')
-        self.versions.setMaxVisibleItems(10)
         self.versions.currentIndexChanged.connect(self.describe)
         layout.addWidget(self.versions)
         self.detail = QLabel()
@@ -496,7 +496,7 @@ class UpdateDialog(QDialog):
         layout.addWidget(self.automatic_updates)
         schedule = QHBoxLayout()
         self.interval_label = QLabel('Schedule')
-        self.update_interval = QComboBox()
+        self.update_interval = FitComboBox()
         self.interval_label.setBuddy(self.update_interval)
         self.update_interval.setAccessibleName('Automatic update schedule')
         for hours in UPDATE_INTERVALS:

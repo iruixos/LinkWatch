@@ -2,12 +2,56 @@
 from configparser import ConfigParser, Error
 import os
 from pathlib import Path
+import re
+import shlex
+import stat
 import sys
 import tempfile
 
 from .core import APP, SIDE_BETA, xdg
 
 APP_ID = 'org.iruixos.linkwatch.beta' if SIDE_BETA else 'org.iruixos.linkwatch'
+
+
+def desktop_id():
+    """Match the Wayland app ID to the actual installed AppImage launcher.
+
+    Managers can rename the desktop file independently of our profile ID.
+    Only match an entry for this executable. Never run its Exec command.
+    """
+    image = Path(os.environ.get('APPIMAGE', ''))
+    if not image.is_absolute():
+        return APP_ID
+    folder = xdg('XDG_DATA_HOME', '.local/share') / 'applications'
+    hint = Path(os.environ.get('GIO_LAUNCHED_DESKTOP_FILE', ''))
+    candidates = [hint] if hint.parent == folder else []
+    candidates += [folder / (name + '.desktop') for name in (image.stem, image.stem.lower(), APP_ID)]
+    try:
+        candidates.extend(p for p in folder.glob('*.desktop') if 'linkwatch' in p.stem.lower())
+    except OSError:
+        pass
+    for path in dict.fromkeys(candidates):
+        if not re.fullmatch(r'[A-Za-z0-9_.-]{1,240}\.desktop', path.name):
+            continue
+        try:
+            info = path.stat()
+            if not stat.S_ISREG(info.st_mode) or info.st_size > 65536:
+                continue
+            entry = ConfigParser(interpolation=None, strict=False)
+            entry.read(path, encoding='utf-8')
+            section = entry['Desktop Entry']
+            if section.get('Type') != 'Application' or section.getboolean('Hidden', False):
+                continue
+            args = shlex.split(section.get('Exec', '').replace('%%', '%'))
+            if args and args[0] in ('env', '/usr/bin/env'):
+                args.pop(0)
+                while args and re.fullmatch(r'[A-Za-z_]\w*=.*', args[0]):
+                    args.pop(0)
+            if args and Path(args[0]).is_absolute() and image.samefile(args[0]):
+                return path.stem
+        except (OSError, KeyError, Error, ValueError):
+            continue
+    return APP_ID
 
 
 def autostart_path():
@@ -56,7 +100,7 @@ def desktop_entry(root, autostart=False, *, appimage=None, checkout=False):
         command += ' --login'
     entry = (f'[Desktop Entry]\nType=Application\nName={APP}\n'
              'Comment=Read-only network adapter and kernel link monitor\n'
-             f'Exec={command}\nIcon={icon}\nTerminal=false\nCategories=System;Monitor;Network;\n')
+             f'Exec={command}\nIcon={icon}\nStartupWMClass={APP_ID}\nTerminal=false\nCategories=System;Monitor;Network;\n')
     if checkout:
         entry += 'Path=' + str(root).replace('\\', '\\\\') + '\n'
     if autostart:

@@ -10,6 +10,7 @@ import socket
 import struct
 
 from .systemtools import session_time
+from .wifi import EAP, OWE, PSK, SAE, SUITE_B, Point, mac
 
 # Linux uapi/linux/{netlink,genetlink,nl80211}.h, native byte order.
 _NETLINK_GENERIC, _GENL_ID_CTRL, _CTRL_CMD_GETFAMILY = 16, 16, 3
@@ -71,7 +72,7 @@ def _query(sock, family, command, attr, value, deadline, cancel, *, dump=False):
     raise TimeoutError
 
 
-def _cache(name, deadline, cancel):
+def _results(name, deadline, cancel):
     index = struct.pack('=I', socket.if_nametoindex(name))
     with socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, _NETLINK_GENERIC) as sock:
         sock.settimeout(.15)
@@ -80,17 +81,16 @@ def _cache(name, deadline, cancel):
         family, = struct.unpack('=H', response.get(_CTRL_ATTR_FAMILY_ID, b''))
         if family <= _GENL_ID_CTRL:
             raise ValueError
-        readings = {}
         for entry in _query(sock, family, _GET_SCAN, _IFINDEX, index, deadline, cancel, dump=True):
             if entry.get(_IFINDEX) != index:
                 continue
             bss = _attributes(entry.get(_BSS, b''))
             address = bss.get(_BSSID, b'')
-            if len(address) != 6 or _SIGNAL_MBM not in bss or _FREQUENCY not in bss:
+            if len(address) != 6 or _FREQUENCY not in bss:
                 continue
-            power, = struct.unpack('=i', bss[_SIGNAL_MBM])
+            power, = struct.unpack('=i', bss.get(_SIGNAL_MBM, bytes(4)))
             frequency, = struct.unpack('=I', bss[_FREQUENCY])
-            if not -15000 <= power < 0:
+            if not 0 < frequency < 100000:
                 continue
             if _LAST_SEEN_BOOTTIME in bss:
                 seen = struct.unpack('=Q', bss[_LAST_SEEN_BOOTTIME])[0] / 1e9
@@ -98,10 +98,82 @@ def _cache(name, deadline, cancel):
                 seen = session_time() - struct.unpack('=I', bss[_SEEN_MS_AGO])[0] / 1000
             else:
                 continue
-            key = (address.hex(':').upper(), frequency)
-            # Ignore ambiguous rows, even if a hidden SSID was later revealed.
-            readings[key] = None if key in readings else (seen, power / 100)
-        return readings
+            yield bss, address.hex(':').upper(), frequency, seen, power / 100 if -15000 <= power < 0 else None
+
+
+def _cache(name, deadline, cancel):
+    readings = {}
+    for _, address, frequency, seen, power in _results(name, deadline, cancel):
+        key = (address, frequency)
+        # Ignore ambiguous rows, even if a hidden SSID was later revealed.
+        readings[key] = None if key in readings or power is None else (seen, power)
+    return readings
+
+
+def _auth(data, oui):
+    """Decode authentication suites only. Unrecognised suites stay protected."""
+    if len(data) < 8 or data[:2] != b'\x01\x00':
+        return 1
+    offset = 8 + 4 * int.from_bytes(data[6:8], 'little')
+    count = int.from_bytes(data[offset:offset+2], 'little')
+    start = offset + 2
+    if not count or start + count * 4 > len(data):
+        return 1
+    flags = 0
+    for pos in range(start, start + count * 4, 4):
+        if data[pos:pos+3] == oui:
+            flags |= {1:EAP, 2:PSK, 3:EAP, 4:PSK, 5:EAP, 6:PSK, 8:SAE, 9:SAE,
+                      12:SUITE_B, 18:OWE}.get(data[pos+3], 1)
+    return flags or 1
+
+
+def _elements(data):
+    ssid, wpa, rsn, pos = None, 0, 0, 0
+    while pos < len(data):
+        tag, size = data[pos:pos+2]
+        pos += 2
+        if pos + size > len(data):
+            raise ValueError
+        value = data[pos:pos+size]
+        if tag == 0:
+            if ssid is not None or size > 32:
+                raise ValueError
+            ssid = value
+        elif tag == 48:
+            rsn = _auth(value, b'\x00\x0f\xac')
+        elif tag == 221 and value.startswith(b'\x00\x50\xf2\x01'):
+            wpa = _auth(value[4:], b'\x00\x50\xf2')
+        pos += size
+    if ssid is None:
+        raise ValueError
+    return ssid, wpa, rsn
+
+
+def inventory(name, cancel):
+    """Per-BSSID view for managers which aggregate by network name.
+
+    Uses only GET_SCAN on the given local radio. No active scan or invented
+    percentage. Omit incomplete observations and reject interrupted dumps.
+    """
+    points, active, skipped = [], '', 0
+    try:
+        for bss, address, freq, seen, power in _results(name, session_time() + .6, cancel):
+            try:
+                ident = mac(address)
+                caps, = struct.unpack('=H', bss[5])
+                ssid, wpa, rsn = _elements(bss.get(6) or bss.get(11, b''))
+                status, = struct.unpack('=I', bss.get(9, b'\xff' * 4))
+            except (ValueError, KeyError, struct.error):
+                skipped += 1
+                continue
+            path = f'{name}/{ident}/{freq}'
+            if status == 1:  # NL80211_BSS_STATUS_ASSOCIATED
+                active = path
+            points.append(Point(path, ssid, ident, None, freq, seen, int(bool(caps & 16)),
+                                wpa, rsn, 2 if caps & 1 else 1, dbm=power))
+    except (OSError, ValueError, struct.error, OverflowError):
+        return (), '', 1
+    return tuple(points), active, skipped
 
 
 def measured(radios, cancel):

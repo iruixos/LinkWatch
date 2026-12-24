@@ -20,7 +20,8 @@ class WifiDialog(SystemDialog):
 def _subtitle(parent, target):
     point = target.point
     strength = point.strength(getattr(parent, 'signal_mode', 'percent'))
-    return f'{point.name}  ·  {point.bssid}\n{target.radio.name}  ·  {point.security}  ·  {point.band}  ·  {strength}'
+    return (f'{point.name}  ·  {point.bssid}\n{target.radio.name}  ·  {target.radio.manager}  ·  '
+            f'{point.security}  ·  {point.band}  ·  {strength}')
 
 
 class DistanceDialog(WifiDialog):
@@ -148,13 +149,17 @@ class WifiEditor(WifiDialog):
                                   'Forget': 'Forget a saved profile'}[action],
                          _subtitle(parent, target), 'Review…', (580, 570 if action == 'Edit' else 470))
         self.target, self.action, self.proposal = target, action, None
-        self.body.addWidget(_label('NetworkManager profile', 'settingsCaption'))
+        self.manager = target.radio.manager
+        self.native = self.manager == 'NetworkManager'
+        self.body.addWidget(_label(self.manager + ' profile', 'settingsCaption'))
         items = [(i, f'{p.config.name}  ·  {p.auth}  ·  {p.uuid[:8]}')
                  for i, p in enumerate(target.profiles) if action == 'Connect' or not p.transient]
-        if action == 'Connect':
+        if action == 'Connect' and self.native:
             items.append((-1, 'New personal connection'))
+        elif action == 'Connect' and not items and self.manager != 'wpa_supplicant':
+            items.append((-1, 'Connect using the system agent'))
         self.profiles = _choice(items)
-        self.profiles.setAccessibleName('NetworkManager profile')
+        self.profiles.setAccessibleName(self.manager + ' profile')
         self.body.addWidget(self.profiles)
         if target.incomplete:
             self.body.addWidget(_label('Some profiles were unavailable. Check system settings before creating a duplicate.'))
@@ -171,11 +176,14 @@ class WifiEditor(WifiDialog):
             form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
             for title, field in (('Profile name', self.name), ('Auto-connect', self.auto),
                                  ('Priority', self.priority), ('Data use', self.metered), ('Access point', self.pin)):
-                form.addRow(title, field)
-                field.setAccessibleName(title)
+                if self.native or field is (self.priority if self.manager == 'wpa_supplicant' else self.auto):
+                    form.addRow(title, field)
+                    field.setAccessibleName(title)
             self.body.addLayout(form)
             self.body.addWidget(_label('Higher priority wins among automatic connections. Restricting a profile to '
-                                       'one BSSID can prevent roaming. Use system settings for passwords, IP and DNS.'))
+                                       'one BSSID can prevent roaming. Use General for IP and DNS.' if self.native else
+                                       'wpa_supplicant priority changes affect this session only.' if self.manager == 'wpa_supplicant'
+                                       else 'This setting applies to the entire saved network.'))
         if action == 'Connect':
             self.remember = Check('Save a personal profile for future use')
             self.pin = Check('Restrict the saved profile to this BSSID')
@@ -183,13 +191,15 @@ class WifiEditor(WifiDialog):
             self.body.addWidget(self.pin)
             self.remember.toggled.connect(self._remember)
             self.body.addWidget(_label('NetworkManager handles credentials through the desktop Wi-Fi agent. '
-                                       'LinkWatch never asks for or stores your password.'))
+                                       'LinkWatch never asks for or stores your password.' if self.native else
+                                       f'{self.manager} chooses the BSSID and handles credentials. It may save the '
+                                       'connection. LinkWatch will check the resulting access point.'))
         self.body.addStretch()
         self.status = _label('', 'settingsStatus')
         self.body.addWidget(self.status)
         self.profiles.currentIndexChanged.connect(self._load)
         self.next.clicked.connect(self._review)
-        if action == 'Connect':
+        if action == 'Connect' and self.native:
             best = next((i for i, p in enumerate(target.profiles)
                          if p.matches(point) and not p.active_elsewhere), -1)
             self.profiles.setCurrentIndex(self.profiles.findData(best))
@@ -208,8 +218,8 @@ class WifiEditor(WifiDialog):
     def _load(self):
         p = self.profile
         if self.action == 'Connect':
-            self.remember.setVisible(not p)
-            self.pin.setVisible(not p)
+            self.remember.setVisible(self.native and not p)
+            self.pin.setVisible(self.native and not p)
             self._remember()
         if self.action == 'Edit':
             for control in (self.name, self.auto, self.priority, self.metered, self.pin):
@@ -229,6 +239,9 @@ class WifiEditor(WifiDialog):
                 if c.pin and c.pin != self.target.point.bssid:
                     self.pin.addItem('Keep  ' + c.pin, c.pin)
                 self.pin.setCurrentIndex(self.pin.findData(c.pin))
+        elif self.action == 'Connect' and not self.native:
+            self.info.setText('Use a configured network.' if self.manager == 'wpa_supplicant'
+                              else 'The service may prompt through its registered agent.')
         elif self.action == 'Connect':
             self.info.setText('Temporary by default. The new profile will be removed on disconnect. '
                               'A saved profile starts with automatic connection off.')
@@ -276,11 +289,12 @@ def _summary(choice):
                 ('Profile ID', profile.uuid, '—'))
     current = radio.current
     after = point if choice.action == 'Connect' else None
+    manager_choice = after and radio.manager != 'NetworkManager'
     return (('SSID', current.name if current else 'Disconnected', after.name if after else 'Disconnected'),
-            ('BSSID', current.bssid if current else '—', after.bssid if after else '—'),
+            ('BSSID', current.bssid if current else '—', 'Service chooses' if manager_choice else after.bssid if after else '—'),
             ('Security', current.security if current else '—', after.security if after else '—'),
             ('Channel', str(channel(current.freq)[1] or '—') if current else '—',
-             str(channel(after.freq)[1] or '—') if after else '—'))
+             'Service chooses' if manager_choice else str(channel(after.freq)[1] or '—') if after else '—'))
 
 
 class WifiReview(WifiDialog):
@@ -312,11 +326,29 @@ class WifiReview(WifiDialog):
         else:
             message = ('This changes the saved profile for every access point and user that shares it. '
                        'It takes effect on the next connection.')
+        manager = target.radio.manager
+        if manager != 'NetworkManager':
+            if action == 'Connect':
+                message = (f'{manager} chooses the access point for this network. This can interrupt remote access. '
+                           + ('Selecting it temporarily disables other networks in this session.'
+                              if manager == 'wpa_supplicant' else 'The service can save the connection and reconnect automatically.'))
+            elif manager == 'wpa_supplicant' and action in ('Edit', 'Forget'):
+                message = 'Only the running wpa_supplicant session changes. The on-disk profile stays as it is.'
+                self.next.setText('Remove for session' if action == 'Forget' else 'Apply for session')
+            elif action == 'Edit':
+                message = 'Change automatic connection for this saved network across all its access points.'
+            elif action == 'Forget':
+                message = (f'Remove this entire {manager} network, including its saved settings. '
+                           'Other access points and users may be affected. There is no undo.')
+            elif action == 'Disconnect':
+                message = (f'Ask {manager} to disconnect this interface. This can interrupt remote access. '
+                           'You may need to reconnect manually.')
         self.body.addWidget(_label(message, 'settingsNote'))
         self.body.addStretch()
         self.ack = None
         if action == 'Forget' or action == 'Connect' and target.point.security in ('Open', 'Enhanced open'):
-            self.ack = Check('Remove this saved profile permanently' if action == 'Forget'
+            self.ack = Check('Remove this network from the running session' if action == 'Forget' and manager == 'wpa_supplicant'
+                             else 'Remove this saved profile permanently' if action == 'Forget'
                              else 'I understand this network does not authenticate the access point')
             self.body.addWidget(self.ack)
             self.next.setEnabled(False)

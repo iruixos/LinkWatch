@@ -19,6 +19,7 @@ from .tracegraph import TraceTraffic, clock
 from .tracepages import AdapterDetails, Facts, HardwareCards, OutageSummary
 from .tracewidgets import AdapterTitle, Inspector, badge, icon, mark, mono, paint_tools, spark, text, tint, tool
 from .trafficgraph import _readout
+from .eventinfo import event_message
 
 PAGES = ('General', 'Events', 'Outages && stability', 'Hardware diagnostics', 'Network activity', 'Adapters && VPN', 'Firewall')
 SHORT = ('General', 'Events', 'Stability', 'Hardware', 'Activity', 'Adapters', 'Firewall')
@@ -359,7 +360,8 @@ class EventModel(HistoryModel):
         if column == 3:
             return LABELS.get(row['kind'], row['kind'])
         if column == 4:
-            return f'{row["adapter"]}  ·  {row["message"]}' if self.combined and not self.trace else row['message']
+            message = event_message(row)
+            return f'{row["adapter"]}  ·  {message}' if self.combined and not self.trace else message
         return row['adapter']
 
     def data(self, index, role=Qt.ItemDataRole.DisplayRole):
@@ -369,7 +371,8 @@ class EventModel(HistoryModel):
         if role == Qt.ItemDataRole.DisplayRole:
             return self._text(row, column)
         if role == Qt.ItemDataRole.ToolTipRole:
-            return '<span>' + escape(self._text(row, column)) + '</span>'
+            tip = event_message(row, details=True) if column == 4 else self._text(row, column)
+            return '<span>' + escape(tip).replace('\n', '<br>') + '</span>'
         if role == Qt.ItemDataRole.ForegroundRole:
             if column == 1:
                 return self.inks.get(row['severity'])
@@ -459,8 +462,8 @@ class RecentEvents(traceaxi.TracePanel):
             else:
                 glyph, ink = 'info', c.meta or c.rx or c.accent
             name = LABELS.get(kind, kind)
-            tip = f'<span>{escape(local_time(row["timestamp"]))} · {escape(row["source"])}<br>{escape(row["message"])}</span>'
-            for j, value in enumerate((clock(row['timestamp']), name, row['message'].replace('\n', ' '), '')):
+            tip = f'<span>{escape(local_time(row["timestamp"]))} · {escape(row["source"])}<br>{escape(event_message(row, details=True)).replace(chr(10), "<br>")}</span>'
+            for j, value in enumerate((clock(row['timestamp']), name, event_message(row).replace('\n', ' '), '')):
                 item = QTableWidgetItem(value)
                 item.setToolTip(tip)
                 if j == 0:
@@ -495,13 +498,19 @@ class LinkInspector(traceaxi.TracePanel):
         outer.setSpacing(3)
         head = QHBoxLayout()
         head.setSpacing(3)
-        self.heading = text('Link inspector', 'traceTitle')
+        self.heading = text('Link inspector', 'traceTitle', stretch=True)
+        self.heading.setAccessibleName('Link inspector')
         head.addWidget(self.heading, 1)
         self.copy = tool('copy', 'Copy network details', window.general.copy_details)
         self.reload = tool('refresh', 'Refresh network details', window.refresh_network)
         self.expand = tool('expand', 'Open complete link details', self.show_details)
-        for b in (self.copy, self.reload, self.expand):
+        self.wifi = tool('wifi', 'Open Wi-Fi networks', window.general.wifi.click)
+        self.router = tool('router', 'Open router administration', window.general.router.click)
+        self.edit_ip = tool('ip', 'Edit IP settings', window.general.edit_ip.click)
+        for b in (self.wifi, self.router, self.edit_ip, self.copy, self.reload, self.expand):
             head.addWidget(b)
+        self.router.setEnabled(False)
+        self.edit_ip.setEnabled(False)
         outer.addLayout(head)
         self.identity = identity = QHBoxLayout()
         self.symbol = QLabel()
@@ -553,6 +562,9 @@ class LinkInspector(traceaxi.TracePanel):
     def sync_fields(self):
         g = self.w.general
         self.copy.setEnabled(g.copy.isEnabled())
+        for button, source in ((self.router, g.router), (self.edit_ip, g.edit_ip)):
+            button.setEnabled(source.isEnabled())
+            button.setToolTip(escape(source.toolTip()))
         self.status.setText(g.status.text())
         self.reload.setToolTip('Refresh network details · ' + escape(g.status.text()))
         for name, value in g.fields.items():
@@ -575,6 +587,9 @@ class LinkInspector(traceaxi.TracePanel):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self._fit_rows(event.size().height())
+        width = event.size().width() - 219
+        self.heading.setText('Link inspector' if width >= self.heading.fontMetrics().horizontalAdvance('Link inspector')
+                             else 'Link')
 
     def _fit_rows(self, height):
         if self.scroll.widget().line:
@@ -975,6 +990,7 @@ class TraceDashboard(QObject):
         tunnel = w.tunnels.get(w.settings.interface) if self.enabled else None
         for item in (w.outage_scope, w.outage_export, w.outage_chart, w.outage_table, w.stability):
             item.setVisible(not tunnel)
+        w.outage_reset.sync(visible=not tunnel)
         self.tunnel_info.setVisible(bool(tunnel))
         w.outage_title.setText(('Tunnel interruptions' if tunnel else 'Kernel outages') if self.enabled
                                else 'KERNEL OUTAGES  ·  RELATED OBSERVATIONS')
@@ -1096,6 +1112,7 @@ class TraceDashboard(QObject):
         menu.addAction('Preferences…', w.open_preferences)
         menu.addAction('Select adapters…', lambda: w.open_preferences(adapters=True))
         menu.addAction('Wi-Fi networks…', lambda: w.open_wifi())
+        w.list_menu(menu)
         menu.addAction('Compact monitor', lambda: self.set_compact(True))
         if w.tabs.currentWidget() is not w.general:
             menu.addAction('Hide live graph' if self.pin.isChecked() else 'Pin live graph', self.pin.click)
@@ -1165,7 +1182,9 @@ class TraceDashboard(QObject):
     def access_label(self):
         w = self.w
         axi = self.enabled and bool(w.colors.ink)
-        if w.wifi_window and w.wifi_window.mutating:
+        if getattr(w.link_dialog, 'mutating', False):
+            label = 'Changing IP settings'
+        elif w.wifi_window and w.wifi_window.mutating:
             label = 'Changing Wi-Fi'
         elif w.firewall_page.writing:
             label = 'Applying firewall change'
@@ -1343,6 +1362,7 @@ class TraceDashboard(QObject):
         for i, name in enumerate(captions):
             if w.tabs.tabText(i) != name:
                 w.tabs.setTabText(i, name)
+        w.lists_button.setVisible(not self.enabled or not small or w.tabs.currentWidget() is w.general)
         self.clock_icon.setVisible(self.enabled and not small)
         self.clock.setVisible(self.enabled and not small)
         if self.enabled:
@@ -1498,15 +1518,7 @@ class TraceDashboard(QObject):
         w = self.w
         if self.compact:
             self.set_compact(False)
-        filters = (w.all_events, w.scope, w.severity, w.source, w.search)
-        for control in filters:
-            control.blockSignals(True)
-        w.all_events.setChecked(False)
-        for choice in (w.scope, w.severity, w.source):
-            choice.setCurrentIndex(0)
-        w.search.clear()
-        for control in filters:
-            control.blockSignals(False)
+        w.event_reset.clear()
         w.table.clearSelection()
         w.history_delay.stop()
         if w.tabs.currentWidget() is w.events_page:
@@ -1541,7 +1553,7 @@ class TraceDashboard(QObject):
         self.open_pair.setVisible(pair)
         self.events.present(name, [('Local time', local_time(row['timestamp'])), ('Adapter', row['adapter']),
                                    ('Severity', row['severity'].capitalize()), ('Source', row['source']),
-                                   ('Boot', row['boot'])], row['message'], changed=True)
+                                   ('Boot', row['boot'])], event_message(row, details=True), changed=True)
         return True
 
     def _event_outage(self):

@@ -28,7 +28,7 @@ from .appearance import ACCENTS, DEFAULT_HIGHLIGHT, THEME_NAMES, UI_STYLES, vali
 if TYPE_CHECKING:
     from .neighbors import NeighborSnapshot
 
-VERSION = '1.1.0-beta.17'
+VERSION = '1.1.0-beta.18'
 IS_BETA = '-beta.' in VERSION
 APP = 'iruixos LinkWatch Beta' if IS_BETA else 'iruixos LinkWatch'
 # A separate beta download has its own settings, event database and login
@@ -176,6 +176,7 @@ class Settings:
     wifi_distance: str = 'm'
     custom_lists: tuple[CustomList, ...] = ()
     trusted_feeds: tuple[str, ...] = ()
+    log_wifi: bool = True
 
     @property
     def domain_checks(self):
@@ -348,6 +349,7 @@ class Settings:
                    threat_blocked=data.get('threat_blocked', False),
                    custom_lists=from_settings(data.get('custom_lists', [])),
                    trusted_feeds=trusted_feeds(data.get('trusted_feeds', [])),
+                   log_wifi=data.get('log_wifi', defaults.log_wifi) is True,
                    wifi_signal=data.get('wifi_signal') if data.get('wifi_signal') in WIFI_SIGNAL_MODES
                    else defaults.wifi_signal,
                    wifi_distance=data.get('wifi_distance') if data.get('wifi_distance') in WIFI_DISTANCE_UNITS
@@ -448,6 +450,7 @@ class Event:
     message: str
     cursor: str | None = None
     monotonic: float | None = None
+    ap_info: str = ''
 
 
 LABELS = {
@@ -465,6 +468,8 @@ LABELS = {
     'vpn_connected': 'VPN connected', 'vpn_reconnecting': 'VPN reconnecting',
     'vpn_disconnected': 'VPN disconnected', 'vpn_restored': 'VPN restored',
     'tunnel_up': 'Tunnel interface up', 'tunnel_down': 'Tunnel interface down',
+    'wifi_connected': 'Wi-Fi connected', 'wifi_disconnected': 'Wi-Fi disconnected',
+    'wifi_roam': 'Wi-Fi access point changed', 'wifi_action': 'Wi-Fi action',
     'neighbor_discovered': 'Neighbor discovered', 'neighbor_changed': 'Neighbor changed',
 }
 
@@ -664,8 +669,9 @@ def _event_rows(db, adapter: str | tuple[str, ...], boot: str | None = None, sev
             conditions.append("NOT (source='kernel' AND kind='kernel_info' AND instr(casefold(message),?)>0)")
             args.append(term.casefold())
     if search:
-        conditions.append('(instr(casefold(message), ?) > 0 OR instr(casefold(kind), ?) > 0)')
-        args += [search.casefold(), search.casefold()]
+        conditions.append('(instr(casefold(message), ?) > 0 OR instr(casefold(kind), ?) > 0 '
+                          'OR (ap_info != \'\' AND instr(casefold(ap_info), ?) > 0))')
+        args += [search.casefold()] * 3
     sql = 'SELECT * FROM events WHERE ' + ' AND '.join(conditions) + ' ORDER BY timestamp DESC, id DESC'
     if limit is not None:
         sql += ' LIMIT ?'
@@ -711,6 +717,7 @@ class Store:
             id INTEGER PRIMARY KEY, adapter TEXT NOT NULL, boot TEXT NOT NULL,
             timestamp REAL NOT NULL, source TEXT NOT NULL, severity TEXT NOT NULL,
             kind TEXT NOT NULL, message TEXT NOT NULL, cursor TEXT, monotonic REAL,
+            ap_info TEXT NOT NULL DEFAULT '',
             UNIQUE(adapter, cursor)
         );
         CREATE INDEX IF NOT EXISTS events_adapter_time ON events(adapter, timestamp DESC, id DESC);
@@ -730,6 +737,8 @@ class Store:
             PRIMARY KEY(adapter, device_id)
         );
         ''')
+        if 'ap_info' not in {col[1] for col in self.db.execute('PRAGMA table_info(events)')}:
+            self.db.execute("ALTER TABLE events ADD COLUMN ap_info TEXT NOT NULL DEFAULT ''")
         path.chmod(0o600)
         self.revision = 0
 
@@ -742,10 +751,10 @@ class Store:
 
     def _insert_event(self, event: Event) -> bool:
         cur = self.db.execute('''INSERT OR IGNORE INTO events
-          (adapter, boot, timestamp, source, severity, kind, message, cursor, monotonic)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+          (adapter, boot, timestamp, source, severity, kind, message, cursor, monotonic, ap_info)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
           (event.adapter, event.boot, event.timestamp, event.source, event.severity,
-           event.kind, event.message, event.cursor, event.monotonic))
+           event.kind, event.message, event.cursor, event.monotonic, event.ap_info))
         return bool(cur.rowcount)
 
     def last_neighbors(self, adapter: str, device_id: str):
@@ -871,12 +880,12 @@ def export_csv(path: Path, rows: Iterable[sqlite3.Row]) -> int:
     with path.open('w', newline='', encoding='utf-8') as stream:
         writer = csv.writer(stream)
         writer.writerow(['timestamp_local', 'timestamp_utc', 'adapter', 'boot_id', 'source',
-                         'severity', 'event', 'monotonic_seconds', 'message'])
+                         'severity', 'event', 'monotonic_seconds', 'message', 'access_point'])
         for row in rows:
             writer.writerow([datetime.fromtimestamp(row['timestamp']).astimezone().isoformat(),
                              datetime.fromtimestamp(row['timestamp'], timezone.utc).isoformat(),
                              *(csv_text(row[k]) for k in ('adapter', 'boot', 'source', 'severity', 'kind')),
-                             row['monotonic'], csv_text(row['message'])])
+                             row['monotonic'], csv_text(row['message']), csv_text(row['ap_info'])])
             count += 1
     return count
 

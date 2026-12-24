@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QC
 from .activity import plain
 from .firewall import Draft
 from .trafficgraph import format_rate
+from .controls import FilterReset, list_status
 from .traceaxi import TraceChoice, TracePanel
 from .tracewidgets import Inspector, icon, mono, status_color, tint
 from .activitycontroller import ActivityController, ReverseNames, ViewState
@@ -650,11 +651,18 @@ class ActivityPage(TracePanel):
         footer = QHBoxLayout()
         self.brief = _label('', 'muted')
         self.brief.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.filter_reset = FilterReset(self._filter, ('Adapter', self.scope), ('Search', self.search),
+                                        ('Protocol', self.protocol), ('Address family', self.family),
+                                        ('Hide loopback', self.hide_loopback), ('Matches', self.matches))
+        footer.addWidget(self.filter_reset)
         footer.addWidget(self.brief, 1)
         self.lists_button = QPushButton('Lists…')
-        self.lists_button.setToolTip('Manage shared lists and checks for live sockets')
         self.lists_button.clicked.connect(self.lists_requested)
         footer.addWidget(self.lists_button)
+        self.refresh_lists = QPushButton()
+        self.refresh_lists.clicked.connect(lambda: self.watch.check(True))
+        list_status(self.lists_button, self.refresh_lists, self.watch)
+        footer.addWidget(self.refresh_lists)
         self.history = QPushButton('View history')
         self.history.setToolTip('Choose an application to see its observed TCP usage across all interfaces.')
         self.history.clicked.connect(self._view_history)
@@ -704,6 +712,7 @@ class ActivityPage(TracePanel):
         return previous != findings
 
     def _indicators_changed(self):
+        list_status(self.lists_button, self.refresh_lists, self.watch)
         if self._check_matches() or self.matches.isChecked():
             self._filter()
         else:
@@ -968,7 +977,7 @@ class ActivityPage(TracePanel):
         self.view = index
         self.scope.setItemText(3, 'VPN interfaces' if index == 1 else 'VPN routes')
         for item in (self.scope, self.search, self.protocol, self.family, self.hide_loopback,
-                     self.pause, self.brief, self.lists_button):
+                     self.pause, self.brief, self.lists_button, self.refresh_lists):
             item.setVisible(index != 3)
         for item in (self.table, self.copy, self.details):
             item.setVisible(index < 2)
@@ -1012,6 +1021,7 @@ class ActivityPage(TracePanel):
             self.matches.blockSignals(True)
             self.matches.setChecked(False)
             self.matches.blockSignals(False)
+        self.filter_reset.sync(visible=self.view != 3)
         self.model.matches_only = self.matches.isChecked()
         self.model.all_rows = self.state.rows if self.view < 2 else ()
         if self.view == 2:

@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QHeaderView, QHBoxLayout,
 
 from .activitystore import Query, RETENTION
 from .core import byte_rates
+from .controls import FilterReset
 from .traceaxi import TraceChoice, TraceDate
 from .tracewidgets import icon, tint
 from .usage import DAY, midnight, period_dates
@@ -457,6 +458,7 @@ class UsageView(QWidget):
         for widget in (self.return_to_range, self.period, self.previous, self.next, self.current, self.start_date, self.through,
                        self.end_date, self.span, self.toggle, self.options):
             bar.addWidget(widget, 1 if widget is self.span else 0)
+        self.filter_reset = FilterReset(self.home, ('Period', self.period))
         self._date_controls()
         layout.addLayout(bar)
         self.plot = UsagePlot()
@@ -487,6 +489,7 @@ class UsageView(QWidget):
         self.table.itemSelectionChanged.connect(self._select_source)
         footer = QHBoxLayout()
         self.note = _caption()
+        footer.addWidget(self.filter_reset)
         footer.addWidget(self.note, 1)
         self.back = QPushButton('‹ Apps')
         self.more = QPushButton('More apps ›')
@@ -534,6 +537,7 @@ class UsageView(QWidget):
         self._date_limit = today
 
     def _date_controls(self):
+        self.filter_reset.sync(extra=('Date',) if self.anchor or self._parent_period else ())
         custom = self.period.currentData() == 'custom'
         self.return_to_range.setVisible(self._parent_period is not None)
         for i, (current, past) in enumerate((('Today', 'Day'), ('This week', 'Week'), ('This month', 'Month'))):

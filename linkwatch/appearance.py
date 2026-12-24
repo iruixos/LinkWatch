@@ -247,7 +247,11 @@ def stylesheet(theme: str, p: Palette) -> str:
     QLineEdit:focus, QSpinBox:focus {{ border-color: {p.accent}; }}
     QPushButton:pressed {{ background: {p.border}; }}
     QPushButton:disabled, QCheckBox:disabled, QComboBox:disabled, QSpinBox:disabled {{ color: {p.muted}; }}
+    QComboBox {{ combobox-popup: 0; }}
     QComboBox QAbstractItemView {{ background: {p.card}; color: {p.fg}; }}
+    QComboBox QAbstractItemView::item {{ padding: 4px 7px; }}
+    QPushButton#resetFilters, QWidget#body QPushButton#resetFilters {{
+        background: {p.selected}; color: {p.on_selected}; font-weight: 700; }}
     QTableView, QTreeView {{ background: {p.bg}; alternate-background-color: {p.panel}; color: {p.fg};
         border: 1px solid {p.border}; border-radius: 8px; gridline-color: {p.border}; }}
     QFrame#activityPane QPushButton, QFrame#activityPane QComboBox, QFrame#activityPane QLineEdit {{
@@ -416,7 +420,8 @@ def preferences_style(theme: str, p: Palette, selection: str) -> str:
     QDialog#settingsDialog QPlainTextEdit {{ background: {p.card}; border: 1px solid {control};
         border-radius: 8px; padding: 8px 13px; min-height: 19px; color: {p.fg};
         selection-background-color: {selection}; selection-color: {p.fg}; }}
-    QDialog#settingsDialog QComboBox {{ padding-right: 30px; }}
+    QDialog#settingsDialog QComboBox {{ combobox-popup: 0; padding-right: 30px; }}
+    QDialog#settingsDialog QComboBox QAbstractItemView::item {{ padding: 4px 7px; }}
     QDialog#settingsDialog QComboBox::drop-down {{ width: 0; border: none; }}
     QDialog#settingsDialog QComboBox QAbstractItemView {{ color: {p.fg}; background: {p.card};
         border: 1px solid {control}; selection-background-color: {selection}; selection-color: {p.fg}; }}

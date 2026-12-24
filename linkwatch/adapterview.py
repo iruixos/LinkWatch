@@ -12,6 +12,8 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QFrame, QGridLay
 
 from .tracepages import HistoryDelegate
 from .tracewidgets import icon
+from .controls import FilterReset
+from .linktools import gateways
 from .traceaxi import TraceChoice, TracePanel
 from .trafficgraph import format_rate
 
@@ -49,6 +51,7 @@ class GeneralPage(QFrame):
     def __init__(self):
         super().__init__()
         self.setObjectName('generalHost')
+        self.link = None
         container = QVBoxLayout(self)
         container.setSpacing(0)
         container.setContentsMargins(0, 0, 0, 0)
@@ -64,6 +67,13 @@ class GeneralPage(QFrame):
         self.status = _text('', 'muted')
         self.status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         header.addWidget(self.status, 1)
+        self.wifi = QPushButton('Wi-Fi…')
+        self.router = QPushButton('Router…')
+        self.edit_ip = QPushButton('IP settings…')
+        self.router.setEnabled(False)
+        self.edit_ip.setEnabled(False)
+        for button in (self.wifi, self.router, self.edit_ip):
+            header.addWidget(button)
         self.copy = QPushButton('Copy details')
         self.copy.setToolTip('Copy local addresses and network settings to the clipboard')
         self.copy.clicked.connect(self.copy_details)
@@ -117,6 +127,14 @@ class GeneralPage(QFrame):
     def show_link(self, name, link=None, resolvers=(), status='Reading local network settings…'):
         self.heading.setText(f'GENERAL   ·   {name}')
         present = link is not None and link.state != 'MISSING'
+        self.link = link if present and name == link.name else None
+        hosts = gateways(self.link)
+        self.router.setEnabled(bool(hosts))
+        self.router.setToolTip('Open router administration · ' + ', '.join(hosts) if hosts else
+                               'No usable web gateway on this adapter. Refresh the link details.')
+        self.edit_ip.setEnabled(bool(self.link and self.link.index))
+        self.edit_ip.setToolTip('Edit IP settings for ' + name if self.edit_ip.isEnabled() else
+                                'Refresh the link details before editing IP settings.')
         self.copy.setEnabled(present)
         values = general_values(link, resolvers) if present else {}
         if present and link.dns_source:
@@ -161,6 +179,8 @@ class AdaptersPage(TracePanel):
         self.filter.addItems(('Monitored', 'VPNs and tunnels', 'All adapters'))
         self.filter.currentIndexChanged.connect(self._refilter)
         header.addWidget(self.filter)
+        self.filter_reset = FilterReset(self._refilter, ('Adapters', self.filter))
+        header.addWidget(self.filter_reset)
         self.summary = _text('', 'muted')
         self.summary.setObjectName('adapterNote')
         self.summary.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)

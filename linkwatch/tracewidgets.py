@@ -26,6 +26,8 @@ _SHAPES = {
     'adapters': '<rect x="8" y="3" width="8" height="6" rx="1.3"/><rect x="2" y="15" width="7" height="6" rx="1.3"/><rect x="15" y="15" width="7" height="6" rx="1.3"/><path d="M12 9v3m-7 3v-3h14v3"/>',
     'settings': '<path d="m9.4 3 .6-1h4l.8 2.5 2.4 1.4 2.5-.5 2 3.5-1.7 1.9v2.6l1.7 1.8-2 3.5-2.6-.5-2.4 1.4L14 22h-4l-.8-2.5-2.3-1.4-2.6.5-2-3.5L4 13.3v-2.6L2.3 8.8l2-3.5 2.6.5 2.3-1.4Z"/><circle cx="12" cy="12" r="3.6"/>',
     'ethernet': '<path d="M3 5h18v11h-4v3H7v-3H3zM7 5v4m3.3-4v4m3.4-4v4M17 5v4"/>',
+    'router': '<rect x="2" y="11" width="20" height="9" rx="2"/><path d="M6 11 4 4m14 7 2-7M6 15.5h.1m4 0h.1m5 0h3"/>',
+    'ip': '<path d="M3 5h5m5 0h8M3 12h10m5 0h3M3 19h2m5 0h11"/><circle cx="10" cy="5" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="7" cy="19" r="2"/>',
     'wifi': '<path d="M2 8.6c5.8-5.4 14.2-5.4 20 0M5.2 12c4-3.7 9.6-3.7 13.6 0M8.5 15.4a5.2 5.2 0 0 1 7 0"/><circle cx="12" cy="19" r="1" fill="currentColor"/>',
     'vpn': '<path d="m12 2 8 3v6c0 5.6-4.2 9-8 11-3.8-2-8-5.4-8-11V5z"/><path d="m8.5 11.7 2.4 2.5 4.7-5"/>',
     'tunnel': '<path d="m12 2 8 3v6c0 5.6-4.2 9-8 11-3.8-2-8-5.4-8-11V5zM9 12h6"/>',

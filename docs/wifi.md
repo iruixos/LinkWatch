@@ -1,13 +1,13 @@
 # Wi-Fi networks
 
-Open **Adapters & VPN → Wi-Fi…** or choose **Wi-Fi networks…** from the Trace menu. Leave the window open beside the dashboard while you compare access points. You can use the window in Trace and Legacy without enabling Firewall.
+Choose the Wi-Fi button in **General → Link inspector**, **Adapters & VPN → Wi-Fi…** or **Wi-Fi networks…** from the Trace menu. Leave the window open beside the dashboard while you compare access points. You can use the window in Trace and Legacy without enabling Firewall.
 
 ![LinkWatch Wi-Fi networks showing separate access points, signal percentages, channel, security and a short history](wifi.png)
 
 ## Find a particular access point
 
 1. Choose the wireless interface at the upper left. The adapter selection here is independent of dashboard monitoring. **Refresh** checks the list of interfaces and [NetworkManager’s cached access points](https://networkmanager.dev/docs/api/latest/gdbus-org.freedesktop.NetworkManager.Device.Wireless.html). Opening the window does not request a scan.
-2. Choose **Scan now**. For more readings, pick **Every 5 s**, **Every 15 s**, **Every 30 s** or **Every 60 s** and choose **Start scans**. Each interval starts after the previous scan finishes. NetworkManager may defer or decline scans. **Stop scans** stops subsequent requests. A scan already accepted can still finish.
+2. Choose **Scan now**. For more readings, pick **Every 5 s**, **Every 15 s**, **Every 30 s** or **Every 60 s** and choose **Start scans**. Each interval starts after the previous scan finishes. The service may defer or decline a scan. **Stop scans** stops subsequent requests. A scan already accepted can still finish.
 3. Search by network name (SSID) or access point address (BSSID). You can omit the colons in a BSSID. Click **Same SSID** to compare all matching access points, then narrow by band. Click a column heading to sort. The green dot identifies the active access point.
 4. Select the BSSID you want. Compare its signal with the active row. **Copy BSSID** copies only the address to the system clipboard. Double-click or right-click a row to open its connection options.
 
@@ -15,7 +15,17 @@ Open **Adapters & VPN → Wi-Fi…** or choose **Wi-Fi networks…** from the Tr
 
 A single physical access point can advertise several BSSIDs across radios and networks. The BSSID identifies the advertised network on that radio. It may differ from the MAC address printed on the case. Two networks can share a name without belonging to the same operator. Check that you recognise the network and its security before connecting.
 
+## Highlight shared channels
+
+Select **Overlap**. Tinted rows with a solid edge and ◆ show two or more distinct BSSIDs on one band and primary channel. Select a row to see how many share it. The count on the button is the number of highlighted rows currently visible. Search, band and **Same SSID** filters can hide a neighbour, so LinkWatch checks the full cache for the selected radio first. **Filtered · Reset** clears those filters without changing the highlight, scan schedule or signal units.
+
+![Two pairs sharing channels. Another channel 1 on 6 GHz has no match](wifi-overlap.png)
+
+The connected AP and observations from the last two minutes count. Unknown channels, duplicate observations of one BSSID and older inactive entries cannot create a match. Channel 1 on 2.4 GHz and channel 1 on 6 GHz are separate. Several BSSIDs can share a physical radio. The highlight indicates potential co-channel contention. It does not measure interference, channel utilisation or overlap between different primary channels.
+
 ## Read the signal
+
+On iwd, ConnMan and standalone wpa_supplicant, LinkWatch uses the driver's per-BSSID cache. The table shows measured power when available. Percentages and the **Both** choice require NetworkManager.
 
 The **Signal** menu changes the table, current connection, selected access point, history and connection review. LinkWatch remembers the choice. Switching units does not start a scan.
 
@@ -77,6 +87,8 @@ LinkWatch quotes CSV fields and protects formula-like names when opened in a spr
 
 ## Connect or disconnect
 
+Check the manager named in the status line. The workflow below describes NetworkManager. [Other Wi-Fi services](network-settings.md#wi-fi-services) can choose their own BSSID, persist connections automatically or offer session-only changes. Check the active BSSID after connecting.
+
 **Connect…** can interrupt a call, transfer, VPN or remote session on that interface. Check the current and requested SSID, BSSID, security and channel in **Review** before clicking **Connect**.
 
 ![Review showing two BSSIDs sharing an SSID](wifi-review.png)
@@ -98,13 +110,15 @@ Select an access point and choose **Edit configuration…**. Pick a profile by n
 - **Auto-connect** and **Priority** affect future automatic connections. Higher priority is preferred among eligible profiles. **Data use** controls the metered hint to the system.
 - Choose **Allow roaming**, keep an existing restriction, or restrict this profile to the selected BSSID. A [BSSID restriction](https://networkmanager.dev/docs/api/latest/settings-802-11-wireless.html) can prevent roaming and background scans. Support depends on the driver.
 
-Choose **Review…** and **Save configuration**. LinkWatch checks the saved fields after writing. Reconnect to use the changed settings. For addresses, DNS, credentials and advanced security use the desktop’s network settings.
+Choose **Review…** and **Save configuration**. LinkWatch checks the saved fields after writing. Reconnect to use the changed settings. For addresses and DNS, open [IP settings](network-settings.md#edit-a-connection) on General. Use your desktop’s credential agent and network settings for passwords and advanced security.
 
 **Forget…** removes an entire saved profile, including its connection configuration. Disconnect it first. Check the full profile ID and acknowledge permanent removal. Other profiles for the same SSID remain. There is no undo for profile deletion. Firewall snapshots cover firewall settings only.
 
 ## Requirements and privacy
 
-Use NetworkManager, the system bus and `busctl` with JSON support. Editing a saved profile also needs `nmcli`. LinkWatch runs these controls as the desktop user. Policy decisions and any authentication prompts belong to the system. LinkWatch never enables a radio, starts NetworkManager or switches an unmanaged interface to managed mode.
+Use the system bus and `busctl` with JSON support. Editing a NetworkManager profile also needs `nmcli`. A standalone wpa_supplicant session needs `wpa_cli` and permission on its control socket. LinkWatch runs these controls as the desktop user. Policy decisions and any authentication prompts belong to the system. LinkWatch never enables a radio, starts NetworkManager or switches an unmanaged interface to managed mode.
+
+[Events](monitoring.md#interpret-an-event) can store details of monitored associations and submitted actions independently of the scan history. Check **Preferences → Events → Log Wi-Fi access point details** and review exported files for private details.
 
 The window holds scan observations in memory for up to 512 access points. Closing it clears that history. Minimising, switching interfaces, starting a connection review or encountering a scan error stops repeat scans. NetworkManager manages its own cache and stored profiles separately. LinkWatch does not send nearby network names, BSSIDs or profiles to a web service. [GetSettings](https://networkmanager.dev/docs/api/latest/gdbus-org.freedesktop.NetworkManager.Settings.Connection.html) supplies non-secret profile settings.
 

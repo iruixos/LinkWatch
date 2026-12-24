@@ -491,6 +491,10 @@ class SettingsDialog(QDialog):
         self.notify.toggled.connect(self.vpn_notify.setEnabled)
         self.drops = _check(alerts, 'Log RX/TX drops', self.draft.log_drops,
                             'Record increases in dropped packet counters. Busy adapters can generate many events.')
+        self.log_wifi = _check(alerts, 'Log Wi-Fi access point details', self.draft.log_wifi,
+                               'Store SSID, BSSID and signal for monitored Wi-Fi connections and actions. '
+                               'These details can appear in exports. Turning this off preserves earlier records '
+                               'and original kernel messages.')
         filters = _card(page)
         self.firewall = _check(filters, 'Hide routine UFW messages', self.draft.exclude_firewall,
                                'Also hide these firewall messages in existing history.')
@@ -716,6 +720,7 @@ class SettingsDialog(QDialog):
             else:
                 message = 'Save preferences to start'
             status.setText(label + ' · ' + message)
+            status.setToolTip(status.text())
             toggle.setAccessibleDescription(status.text())
             available = bool(active and saved and key not in watch.waiting and not watch.requests[key].isActive())
             refresh.setEnabled(available)
@@ -860,6 +865,7 @@ class SettingsDialog(QDialog):
         self.notify.setChecked(defaults.notifications)
         self.vpn_notify.setChecked(defaults.vpn_notifications)
         self.drops.setChecked(defaults.log_drops)
+        self.log_wifi.setChecked(defaults.log_wifi)
         self.firewall.setChecked(defaults.exclude_firewall)
         self.module.setChecked(False)
         self.manager.setCurrentIndex(self.manager.findData(defaults.firewall_backend))
@@ -1000,6 +1006,7 @@ class SettingsDialog(QDialog):
                        table_density=self.density.currentText(), reduce_motion=self.reduce_motion.isChecked(),
                        startup_mode=self.startup_mode.currentData(),
                        notifications=self.notify.isChecked(), log_drops=self.drops.isChecked(),
+                       log_wifi=self.log_wifi.isChecked(),
                        exclude_firewall=self.firewall.isChecked(), journal_exclusions=self.exclusion_terms(),
                        firewall_enabled=enabled, firewall_backend=self.manager.currentData(),
                        firewall_snapshot_days=self.retention.currentData(),

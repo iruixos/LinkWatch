@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QGridLayout, QHBoxLayout,
 
 from .core import duration, local_time
 from .hardware import SUMMARY
+from .controls import FilterReset
 from .traceaxi import TracePanel
 from .tracewidgets import icon, mono, spark, status_color, text
 from .tracegraph import clock
@@ -93,6 +94,8 @@ class HardwareCards(QWidget):
         self.search.setClearButtonEnabled(True)
         self.search.setMaximumWidth(210)
         self.search.setMinimumWidth(80)
+        self.filter_reset = FilterReset(self._filter, ('Counters', self.search))
+        self.counters.head.addWidget(self.filter_reset)
         self.counters.head.addWidget(self.search)
         self.search.textChanged.connect(self._filter)
         self.data = ()

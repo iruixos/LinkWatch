@@ -2,6 +2,7 @@
 from hashlib import file_digest
 from importlib.metadata import distribution
 from pathlib import Path
+import argparse
 import os
 import platform
 import shutil
@@ -12,6 +13,7 @@ from tempfile import TemporaryDirectory
 from build import HERE, PROGRAM_FILES, ROOT, VERSION, copy, stage_shared_files, stage_updates
 from image import build_image, _glibc_requirement
 from linkwatch.firewall_session import HELPER_FILES, helper_code
+from linkwatch.profile_access import PROFILE_FILES, profile_code
 
 
 def collect_notices(appdir):
@@ -55,10 +57,13 @@ def stage_counter(appdir):
     installer.write_text(original.replace(marker, f"binary_sha256='{digest}'"))
 
 
-def build():
+def build(revision=1):
     if platform.machine() != 'x86_64' or platform.freedesktop_os_release().get('VERSION_CODENAME') != 'bookworm':
         raise SystemExit('Use the Debian bookworm amd64 build environment in .github/workflows/appimage.yml.')
-    destination = ROOT / 'dist' / f'LinkWatch-{VERSION}-x86_64.AppImage'
+    if not 1 <= revision < 10**9:
+        raise ValueError('Invalid AppImage revision')
+    suffix = '' if revision == 1 else f'-r{revision}'
+    destination = ROOT / 'dist' / f'LinkWatch-{VERSION}-x86_64{suffix}.AppImage'
     with TemporaryDirectory(prefix='linkwatch-portable-') as tmp:
         work = Path(tmp)
         appdir = work / 'LinkWatch.AppDir'
@@ -70,19 +75,24 @@ def build():
             '--paths', str(ROOT / 'packaging/updater'), '--noupx',
         ]
         helper_code()  # Verify the pinned resources before freezing the application.
+        profile_code()
         for name in PROGRAM_FILES:
-            if name in HELPER_FILES or name.endswith(('.svg', '.png')):
+            if name in HELPER_FILES + PROFILE_FILES or name.endswith(('.svg', '.png')):
                 args.extend(['--add-data', f'{ROOT / "linkwatch" / name}:linkwatch'])
         subprocess.run([*args, str(HERE / 'portable_entry.py')], cwd=ROOT, check=True)
         (appdir / 'run-linkwatch').symlink_to('usr/lib/linkwatch/linkwatch')
         stage_shared_files(appdir)
         stage_counter(appdir)
-        stage_updates(appdir, 'x86_64')
+        stage_updates(appdir, 'x86_64', revision)
         contents = library / 'linkwatch/_internal'
-        # Use the desktop's parser for its font configuration and its C++
-        # runtime for GPU drivers. Old private copies can shadow newer host
-        # libraries, particularly on rolling systems.
-        for soname in ('libfontconfig.so.1', 'libfreetype.so.6', 'libstdc++.so.6', 'libgcc_s.so.1'):
+        # Keep the host's GLib family together. A bundled older GLib can
+        # prevent Qt's GTK platform theme from loading newer host libraries.
+        # Host GIO also needs its matching libmount and dependencies.
+        # Use the host's font parser and C++ runtime for GPU drivers too.
+        for soname in ('libfontconfig.so.1', 'libfreetype.so.6', 'libstdc++.so.6', 'libgcc_s.so.1',
+                       'libglib-2.0.so.0', 'libgobject-2.0.so.0', 'libgthread-2.0.so.0',
+                       'libgio-2.0.so.0', 'libgmodule-2.0.so.0',
+                       'libmount.so.1', 'libblkid.so.1', 'libselinux.so.1'):
             (contents / soname).unlink(missing_ok=True)
         # The same Debian OpenSSL used by Python's ssl module verifies signed
         # manifests, even on hosts without the openssl command.
@@ -112,4 +122,6 @@ def build():
 
 
 if __name__ == '__main__':
-    build()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--revision', type=int, default=1)
+    build(parser.parse_args().revision)

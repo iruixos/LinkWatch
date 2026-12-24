@@ -136,7 +136,7 @@ To restore, choose a snapshot and **Review restore…**. Read the differences in
 
 ## Manage lists
 
-Open **Preferences → Lists** or choose **Lists…** from Network activity or Firewall Alerts. All lists start off. Each list has an on/off checkbox and a separate treatment. You can monitor lists without enabling Firewall.
+Choose **Lists…** on the dashboard, in the tray or Trace menu, on Network activity or on any Firewall view. **Preferences → Lists** opens the same controls. **Refresh lists** in the menus, on Network activity or on Firewall checks the enabled, saved sources. All lists start off. Each list has an on/off checkbox and a separate treatment. You can monitor lists without enabling Firewall.
 
 | Treatment | What a match does |
 | --- | --- |
@@ -165,6 +165,10 @@ Use UTF-8 text. Blank lines and comments starting with `#` are allowed. LinkWatc
 You can keep up to 16 custom lists. Pasted and imported copies are limited to 512 KiB per list and 1 MiB combined. LinkWatch stores their contents and any list URLs in the local settings file. The original file is never changed or watched. Custom downloads are limited to 4 MiB and 100,000 unique entries per list.
 
 Use a direct public HTTPS text URL on port 443 without credentials, query parameters, fragments or redirects. **Check URL** contacts the source immediately without activating it. Saving an enabled URL schedules a validated download. Private or mixed public/private address results, compressed content and unexpected file types are rejected. With a failed refresh, a previous valid download can continue to highlight matches until its original expiry. Refresh it successfully before using it for a new rule.
+
+## Troubleshoot a failed refresh
+
+Read the reason beside the source or hover over **Lists…**. For a DNS error, check the link and resolver. For certificate verification errors, check the clock and the system's CA certificates. A corporate proxy can require a trusted local root. The portable edition uses host trust roots and respects explicit `SSL_CERT_FILE` and `SSL_CERT_DIR` settings. Keep verification enabled. A timeout may indicate a connectivity problem. An HTTP status or format error can mean that the provider changed its URL or data. Refresh after correcting the cause.
 
 ## Threat alerts
 

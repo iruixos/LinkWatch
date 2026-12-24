@@ -3,7 +3,9 @@ from __future__ import annotations
 
 from PySide6.QtCore import QPointF, QRect, Qt
 from PySide6.QtGui import QColor, QCursor, QFont, QFontMetrics, QIcon, QPainter, QPolygonF
-from PySide6.QtWidgets import QComboBox, QDateEdit, QFrame, QStyle, QStyledItemDelegate, QTabBar, QWidget
+from PySide6.QtWidgets import QDateEdit, QFrame, QStyle, QStyledItemDelegate, QTabBar, QWidget
+
+from .controls import FitComboBox
 
 from .appearance import (AXI_CONTROL, AXI_CONTROL_HOVER, AXI_CONTROL_OFFSET,
                          AXI_OFFSET, AXI_PANEL, AXI_RULE)
@@ -45,6 +47,8 @@ SHAPES = {
     'activity': '<path d="M4.5 18V9M9.5 21V3M14.5 18V6M19.5 16V10"/>',
     'adapters': '<path d="M8.5 3.5h7v5h-7zM3.5 15.5h6v5h-6zM14.5 15.5h6v5h-6zM12 9v3M5.5 16v-4h13v4"/>',
     'ethernet': '<path d="M3.5 5.5h17v10h-4v3h-9v-3h-4zM8.5 6v4M15.5 6v4"/>',
+    'router': '<path d="M2.5 11.5h19v9h-19zM6 11.5 4 3m14 8.5L20 3M5.5 16h2m2 0h2m3 0h4"/>',
+    'ip': '<path d="M2 5h5m5 0h10M2 12h10m5 0h5M2 19h3m5 0h12M7 3h4v4H7zM13 10h4v4h-4zM6 17h4v4H6z"/>',
     'wifi': '<path d="M2 10l5.5-5.5h9L22 10M5.5 13.5l4-4h5l4 4M9 17l3-3 3 3-3 3z"/>',
     'vpn': '<path d="M4.5 3.5h15v11L12 22l-7.5-7.5zM8.5 10l2.5 2.5 5-5"/>',
     'more': '<path d="M2 12h4M10 12h4M18 12h4"/>',
@@ -126,7 +130,7 @@ class _Caret:
         p.end()
 
 
-class TraceChoice(_Caret, QComboBox):
+class TraceChoice(_Caret, FitComboBox):
     pass
 
 

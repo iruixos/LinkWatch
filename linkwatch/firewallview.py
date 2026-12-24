@@ -19,6 +19,7 @@ from .firewall_editor import PolicyEditor, ReviewDialog, RuleEditor, SnapshotDia
 from .firewall_history import History
 from .firewall_session import AdminSession
 from .threatwatch import ThreatWatch
+from .controls import FilterReset, list_status
 from .traceaxi import TraceChoice, TracePanel
 from .tracewidgets import icon, mono
 
@@ -240,7 +241,10 @@ class FirewallPage(TracePanel):
         self.search.setPlaceholderText('Filter visible entries…')
         self.search.setAccessibleName('Filter visible firewall entries')
         self.search.textChanged.connect(self._populate)
+        self.search.setClearButtonEnabled(True)
         actions.addWidget(self.search, 1)
+        self.filter_reset = FilterReset(self._populate, ('Search', self.search))
+        actions.addWidget(self.filter_reset)
         self.lists_button = _button('Lists…', self.lists_requested.emit)
         actions.addWidget(self.lists_button)
         self.refresh_lists = _button('Refresh lists', lambda: self.watch.check(True))
@@ -594,7 +598,7 @@ class FirewallPage(TracePanel):
         total = len(self.watch.history)
         self.views.button(2).setText(f'Alerts · {total}' if total else 'Alerts')
         self.sources.setText(self.watch.summary())
-        self.refresh_lists.setEnabled(bool(self.watch.selected) and not self.watch.busy)
+        list_status(self.lists_button, self.refresh_lists, self.watch)
         if self.section == 2:
             self._populate()
 
@@ -718,8 +722,6 @@ class FirewallPage(TracePanel):
         for control in (self.view, self.refresh_button, self.preferences_button):
             control.setEnabled(not busy)
         self.sources.setVisible(section == 2)
-        self.lists_button.setVisible(section == 2)
-        self.refresh_lists.setVisible(section == 2)
         draft = self.draft if section == 0 else None
         self.pending.setVisible(bool(draft))
         self.discard.setVisible(bool(draft))

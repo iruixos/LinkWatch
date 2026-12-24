@@ -31,14 +31,23 @@ def session_time():
 
 def installed(name):
     """Never use the caller's PATH, AppDir, or a user-writable system tool."""
-    if name not in ('ufw', 'nft', 'firewall-cmd', 'nmcli', 'pkexec', 'python3', 'systemctl', 'resolvectl', 'busctl'):
+    if name not in ('ufw', 'nft', 'firewall-cmd', 'nmcli', 'pkexec', 'python3', 'systemctl', 'resolvectl', 'busctl',
+                    'networkctl', 'netplan', 'ifquery', 'ifup', 'ifdown', 'dhcpcd', 'wpa_cli'):
         return None
     for folder in SYSTEM_PATH.split(':'):
         try:
-            path = (Path(folder) / name).resolve(strict=True)
+            entry = Path(folder) / name
+            path = entry.resolve(strict=True)
             if not stat.S_ISREG(path.stat().st_mode) or not os.access(path, os.X_OK):
                 continue
             if all(p.stat().st_uid == 0 and not p.stat().st_mode & 0o022 for p in (path, *path.parents)):
+                # Debian implements both commands as links to ifup. argv[0]
+                # selects the operation, including read-only validation!
+                if name in ('ifquery', 'ifdown'):
+                    if entry.lstat().st_uid or any(p.stat().st_uid or p.stat().st_mode & 0o022
+                                                   for p in entry.parents):
+                        continue
+                    return str(entry)
                 return str(path)
         except (OSError, RuntimeError):
             pass

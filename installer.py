@@ -10,7 +10,9 @@ from linkwatch.core import PROFILE, xdg, config_dir, state_dir
 from linkwatch.startup import APP_ID, autostart_enabled, autostart_path, desktop_entry, write_atomic
 from linkwatch.traffic import HELPER
 
-PROGRAM_FILES = ('__init__.py', '__main__.py', 'core.py', 'startup.py', 'updates.py', 'app.py', 'brandcredit.py',
+PROGRAM_FILES = ('__init__.py', '__main__.py', 'core.py', 'controls.py', 'ipsettings.py', 'linktools.py',
+                 'eventinfo.py', 'managerbus.py', 'wireless.py', 'startup.py', 'updates.py', 'app.py', 'brandcredit.py',
+                 'ipprofiles.py', 'networkfiles.py', 'profile_access.py', 'profile_helper.py',
                  'activity.py', 'socketdiag.py', 'activitycontroller.py', 'activityview.py',
                  'monitor.py', 'adapterview.py', 'networkinfo.py', 'tunnels.py', 'routes.py', 'usage.py', 'activitystore.py',
                  'usageview.py', 'usageplot.py',
@@ -25,7 +27,9 @@ PROGRAM_FILES = ('__init__.py', '__main__.py', 'core.py', 'startup.py', 'updates
                  'brand-cube.svg', 'brand-wordmark.svg', 'network-hardware.svg', 'skyline.png')
 SUPPORT_FILES = ('README.md', 'CHANGELOG.md', 'RELEASE_NOTES.md', 'TESTING.md', 'LICENSE',
                  'docs/axi-design.txt', 'docs/dashboard.png', 'docs/readme-header.png', 'docs/preferences.png',
-                 'docs/monitoring.md', 'docs/general.png', 'docs/preferences-adapters.png',
+                 'docs/monitoring.md', 'docs/network-settings.md', 'docs/event-explanation.png',
+                 'docs/ip-settings.png', 'docs/ip-review.png', 'docs/router.png', 'docs/wifi-overlap.png',
+                 'docs/general.png', 'docs/preferences-adapters.png',
                  'docs/firewall.md', 'docs/firewall.png', 'docs/firewall-review.png', 'docs/firewall-alerts.png',
                  'docs/firewall-snapshots.png', 'docs/firewall-restore.png', 'docs/preferences-firewall.png',
                  'docs/firewall-admin.png', 'docs/firewall-profiles.png', 'docs/firewall-profile-review.png',

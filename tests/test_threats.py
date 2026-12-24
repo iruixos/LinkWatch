@@ -74,7 +74,10 @@ class Lists(unittest.TestCase):
             request.getresponse.return_value.__enter__.return_value=response
             with self.assertRaises(FirewallError):
                 threats.download('hagezi_ips',Event())
-            connection.assert_called_once_with('raw.githubusercontent.com',timeout=10)
+            context = connection.call_args.kwargs['context']
+            connection.assert_called_once_with('raw.githubusercontent.com',timeout=10,context=context)
+            self.assertTrue(context.check_hostname)
+            self.assertEqual(context.verify_mode, threats.ssl.CERT_REQUIRED)
             args=request.request.call_args
             self.assertEqual(args.args,('GET','/hagezi/dns-blocklists/main/ips/tif.txt'))
             self.assertEqual(args.kwargs['headers'],{'User-Agent':'LinkWatch','Accept-Encoding':'identity'})

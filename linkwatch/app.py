@@ -36,13 +36,17 @@ from .adapterview import AdaptersPage, GeneralPage
 from .networkinfo import LinkInfo
 from .tunnels import Interruptions, Timeline, collect_network, identify_tunnel
 from .preferences import SettingsDialog
-from .startup import APP_ID, save_preferences
+from .startup import APP_ID, desktop_id, save_preferences
 from .monitor import DeviceWatch
 from .traffic import TrafficClassifier
 from .trafficgraph import TrafficGraph
 from .jobs import Request
+from .linktools import IPDialog, RouterDialog
+from .eventinfo import Association, event_message, kernel_peer
+from .systemtools import session_time
 from .trace import EventModel, OutageModel, TraceDashboard
 from .tracewidgets import AdapterTitle, trace_style
+from .controls import FilterReset, list_status
 from .traceaxi import TraceChoice, TracePanel, TraceTabBar
 from .brandcredit import BrandCredit, VersionButton
 from .brandheader import BrandHeader
@@ -502,6 +506,9 @@ class MainWindow(QMainWindow):
         toolbar.addWidget(self.focus_choice)
         self.adapter_title = AdapterTitle()
         toolbar.addWidget(self.adapter_title, 1)
+        self.lists_button = QPushButton('Lists…')
+        self.lists_button.clicked.connect(lambda: self.open_preferences(lists=True))
+        toolbar.addWidget(self.lists_button)
         self.prefs = QPushButton('Preferences')
         self.prefs.clicked.connect(self.open_preferences)
         toolbar.addWidget(self.prefs)
@@ -603,7 +610,7 @@ class MainWindow(QMainWindow):
         self.severity = TraceChoice()
         self.severity.addItems(['All severities', 'Critical', 'Warning', 'Info'])
         self.source = TraceChoice()
-        self.source.addItems(['All sources', 'Kernel', 'Sampled', 'Monitor', 'Hardware', 'LLDP', 'VPN'])
+        self.source.addItems(['All sources', 'Kernel', 'Sampled', 'Monitor', 'Hardware', 'LLDP', 'VPN', 'Wi-Fi'])
         self.search = QLineEdit()
         self.search.setPlaceholderText('Search events…')
         self.search.setClearButtonEnabled(True)
@@ -643,12 +650,15 @@ class MainWindow(QMainWindow):
         history_box.addLayout(self.event_content, 1)
         self.detail = QPlainTextEdit()
         self.detail.setReadOnly(True)
-        self.detail.setMaximumHeight(78)
+        self.detail.setMaximumHeight(128)
         self.detail.setAccessibleName('Selected event details')
         self.detail.hide()
         history_box.addWidget(self.detail)
         bottom = QHBoxLayout()
         self.history_count = label('Newest 500 matching records shown.', 'muted')
+        self.event_reset = FilterReset(self.invalidate_history, ('Adapters', self.all_events), ('Boot', self.scope),
+                                       ('Severity', self.severity), ('Source', self.source), ('Search', self.search))
+        bottom.addWidget(self.event_reset)
         bottom.addWidget(self.history_count)
         bottom.addStretch()
         open_logs = QPushButton('Open data folder')
@@ -656,7 +666,11 @@ class MainWindow(QMainWindow):
         bottom.addWidget(open_logs)
         history_box.addLayout(bottom)
         self.tabs = DashboardTabs()
+        self.link_dialog = None
         self.general = GeneralPage()
+        self.general.wifi.clicked.connect(lambda: self.open_wifi())
+        self.general.router.clicked.connect(lambda: self._link_tool(RouterDialog))
+        self.general.edit_ip.clicked.connect(lambda: self._link_tool(IPDialog))
         self.general.refresh_requested.connect(self.refresh_network)
         self.tabs.addTab(self.general, 'General')
         self.events_page = history
@@ -687,6 +701,8 @@ class MainWindow(QMainWindow):
         self.firewall_page.notify.connect(self._threat_notice)
         self.activity.firewall_requested.connect(self._firewall_draft)
         self.activity.set_watch(self.firewall_page.watch)
+        self.firewall_page.watch.changed.connect(self._list_status)
+        self._list_status()
         self.activity.controller.observed.connect(self.firewall_page.watch.observe)
         for resolver in (self.activity.resolver, self.activity.inspector.resolver):
             resolver.resolved.connect(self.firewall_page.watch.reverse)
@@ -743,6 +759,8 @@ class MainWindow(QMainWindow):
         self.outage_scope = TraceChoice()
         self.outage_scope.addItems(['24 hours', '7 days', 'This boot', 'All retained'])
         self.outage_scope.currentIndexChanged.connect(self.invalidate_outages)
+        self.outage_reset = FilterReset(self.invalidate_outages, ('Period', self.outage_scope))
+        row.addWidget(self.outage_reset)
         row.addWidget(self.outage_scope)
         self.outage_export = export = QPushButton('Export outages CSV')
         export.clicked.connect(self.export_outages)
@@ -1054,11 +1072,21 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self,APP,f'Diagnostic report exported to:\n{path}')
         except (OSError,ValueError) as e: QMessageBox.warning(self,APP,str(e))
 
+    def _list_status(self):
+        list_status(self.lists_button, None, self.firewall_page.watch)
+
+    def list_menu(self, menu):
+        watch = self.firewall_page.watch
+        menu.addAction('Lists…', lambda: self.open_preferences(lists=True))
+        refresh = menu.addAction('Refresh lists', lambda: watch.check(True))
+        menu.aboutToShow.connect(lambda: list_status(None, refresh, watch))
+
     def _setup_tray(self):
         self.tray = QSystemTrayIcon(icon_for(self.colors.warn, self.tray_palette), self)
         self.menu = QMenu()
         self.menu.addAction('Open LinkWatch', self.show_window)
         self.menu.addAction('Preferences', self.open_preferences)
+        self.list_menu(self.menu)
         self.updates.attach_tray(self.menu)
         self.menu.addAction('Open data folder', self.open_data)
         self.menu.addAction('Export diagnostic report', self.export_diagnostics)
@@ -1073,7 +1101,7 @@ class MainWindow(QMainWindow):
 
     def apply_theme(self, theme=None, accent=None, ui_style=None):
         # Preview a preference without changing the monitor's saved settings.
-        theme = theme or self.settings.theme
+        self.theme = theme = theme or self.settings.theme
         self.ui_style = ui_style or self.settings.ui_style
         saved = self.settings.highlight_for(self.ui_style) if theme == 'The Developer' else self.settings.accent
         self.colors = appearance(theme, accent or saved, self.ui_style)
@@ -1103,7 +1131,9 @@ class MainWindow(QMainWindow):
             card.ground = QColor(colors.bg)
             card.update()
         self.tray_palette = colors if theme in ('Skyline', 'The Developer') else None
-        self.setWindowIcon(brand_icon(self.colors))
+        icon = brand_icon(self.colors)
+        app.setWindowIcon(icon)
+        self.setWindowIcon(icon)
         self.version_label.set_appearance(self.colors)
         self.banner.set_appearance(theme, self.colors)
         self.brand_credit.set_appearance(self.colors)
@@ -1146,10 +1176,30 @@ class MainWindow(QMainWindow):
     def _focus_changed(self, index):
         self.show_adapter(self.focus_choice.itemData(index))
 
+    def _link_tool(self, dialog_type):
+        link = self.general.link
+        if not link or self.link_dialog or self.firewall_page.writing or self.wifi_window and self.wifi_window.mutating:
+            return
+        self.link_dialog = dialog = dialog_type(self, link)
+        if isinstance(dialog, IPDialog):
+            dialog.access_changed.connect(self._ip_access)
+        try:
+            dialog.exec()
+        finally:
+            self.link_dialog = None
+            dialog.deleteLater()
+            self.trace.access_label()
+
+    def _ip_access(self):
+        if self.link_dialog.mutating and self.firewall_page.session:
+            self.firewall_page.lock()
+        self.trace.access_label()
+
     def open_wifi(self, interface=''):
         if self.wifi_window is None:
             self.wifi_window = WifiWindow(self, self.settings.theme, self.colors)
             self.wifi_window.access_changed.connect(self._wifi_access)
+            self.wifi_window.operation.connect(self._wifi_action)
             self.wifi_window.signal_changed.connect(
                 lambda mode: self.persist_settings(replace(self.settings, wifi_signal=mode)))
             self.wifi_window.distance_changed.connect(
@@ -1160,6 +1210,45 @@ class MainWindow(QMainWindow):
         if self.wifi_window.mutating and self.firewall_page.session:
             self.firewall_page.lock()
         self.trace.access_label()
+
+    def _wifi_action(self, proposal, message, error, current=None):
+        target = proposal.target
+        name = target.radio.name
+        if not self.settings.log_wifi or name not in self.watches:
+            return
+        # Log only submitted actions, never all scanned networks or credentials.
+        info = 'Selected · ' + Association.point(target.point).describe()
+        if current and proposal.action == 'Connect':
+            peer = Association.point(current)
+            info = (('Observed after request · ' + peer.describe()) if current.bssid == target.point.bssid
+                    else info + '  ·  Observed after request · ' + peer.describe())
+        if proposal.action == 'Connect' and target.radio.current:
+            info += '  ·  Previous · ' + Association.point(target.radio.current).describe()
+        self.store.add(Event(name, self.boot, time.time(), 'wifi', 'warning' if error else 'info',
+                             'wifi_action', f'{proposal.action} · {error or message}',
+                             monotonic=time.monotonic(), ap_info=info))
+        self.watches[name].wifi_at = 0.
+
+    def _recent_ap(self, watch):
+        if self.settings.log_wifi and watch.association:
+            seen, point = watch.association
+            if 0 <= session_time() - seen <= max(8, self.settings.interval * 2):
+                return point
+        return None
+
+    def _wifi_seen(self, watch, point):
+        old = self._recent_ap(watch)
+        previous = watch.association
+        watch.association = (watch.wifi_started, point)
+        if previous and previous[1].bssid == point.bssid:
+            return
+        info = point.describe()
+        if old:
+            info += '  ·  Previous · ' + old.describe()
+        self.store.add(Event(watch.name, self.boot, time.time(), 'wifi', 'info',
+                             'wifi_roam' if old else 'wifi_connected',
+                             'Access point changed.' if old else 'Observed an active Wi-Fi connection.',
+                             monotonic=time.monotonic(), ap_info=info))
 
     def _overview_focus(self, name):
         self.show_adapter(name)
@@ -1319,6 +1408,15 @@ class MainWindow(QMainWindow):
             self.firewall_page.watch.journal(record, self.boot, self.journal_live_after)
         for watch in self.watches.values():
             event = journal_event(record, watch.name, watch.current.pci, self.boot, self.settings)
+            if event and watch.current.wireless and self.settings.log_wifi:
+                live = (event.boot == self.boot and event.monotonic is not None
+                        and event.monotonic >= self.journal_live_after and abs(time.time() - event.timestamp) < 10)
+                ap = self._recent_ap(watch) if live else None
+                info = kernel_peer(event.message, ap)
+                if not info and event.kind in ('link_down', 'link_up') and ap:
+                    info = ap.describe()
+                if info:
+                    event = replace(event, ap_info=info)
             if event and self.store.add(event):
                 # On boot replay, do not send desktop alerts for earlier events.
                 if (event.boot == self.boot and event.monotonic is not None
@@ -1377,7 +1475,14 @@ class MainWindow(QMainWindow):
                 except Exception:
                     LOG.exception('Wi-Fi rate query failed')
                     value = None
+                if isinstance(value, tuple):
+                    value, point = value
+                    if (point and self.settings.log_wifi and now - watch.wifi_started <= max(8, self.settings.interval * 2)
+                            and watch.current.ifindex == current.ifindex):
+                        self._wifi_seen(watch, point)
                 watch.wifi_cached = (watch.wifi_started, value)
+        if not self.settings.log_wifi:
+            watch.association = None
         if not connected:
             watch.wifi_cached = None
             watch.wifi_at = 0.0
@@ -1387,7 +1492,7 @@ class MainWindow(QMainWindow):
         if watch.wifi_future is None and now >= watch.wifi_at:
             watch.wifi_future_generation = watch.wifi_generation
             watch.wifi_started = now
-            watch.wifi_future = self.wifi_pool.submit(wireless_rate, current.interface)
+            watch.wifi_future = self.wifi_pool.submit(wireless_rate, current.interface, self.settings.log_wifi)
             watch.wifi_at = now + max(2, self.settings.interval)
         if watch.wifi_cached and now - watch.wifi_cached[0] <= max(8, self.settings.interval * 2):
             return replace(current, speed=watch.wifi_cached[1] or current.speed)
@@ -1522,8 +1627,16 @@ class MainWindow(QMainWindow):
                     and watch.physical):
                 self.timeline.note_drop(watch.name, new.mono)
             for event in changes(old, new, self._profile(watch), self.boot):
+                if (old.wireless or new.wireless) and (point := self._recent_ap(watch)):
+                    event = replace(event, ap_info=('Last observed · ' if new.state != 'UP' else '') + point.describe())
                 self.store.add(event)
                 self.notify(event)
+            if old.wireless and new.state != 'UP' and watch.association:
+                if point := self._recent_ap(watch):
+                    self.store.add(Event(watch.name, self.boot, new.wall, 'wifi', 'info',
+                                         'wifi_disconnected', 'The Wi-Fi link went down.',
+                                         monotonic=new.mono, ap_info='Last observed · ' + point.describe()))
+                watch.association = None
         delta = counter_delta(old, new, self.settings.interval)
         sample = byte_rates(delta, new.mono - old.mono) if delta is not None else None
         self.activity.record_adapter(old, new, delta, watch.identity, self.boot)
@@ -1608,6 +1721,7 @@ class MainWindow(QMainWindow):
         self.search.clear()
         for control in filters:
             control.blockSignals(False)
+        self.event_reset.sync()
         self.history_delay.stop()
         if self.tabs.currentWidget() is self.events_page:
             self.refresh_table()
@@ -1877,7 +1991,7 @@ class MainWindow(QMainWindow):
         return (self.settings.interfaces if self.all_events.isChecked() else self.settings.interface,
                 self.boot if self.scope.currentIndex() == 0 else None,
                 [None, 'critical', 'warning', 'info'][self.severity.currentIndex()],
-                [None, 'kernel', 'sysfs', 'monitor', 'ethtool', 'lldp', 'vpn'][self.source.currentIndex()], self.search.text().strip())
+                [None, 'kernel', 'sysfs', 'monitor', 'ethtool', 'lldp', 'vpn', 'wifi'][self.source.currentIndex()], self.search.text().strip())
 
     def _history_search(self, text):
         if text and self.search.hasFocus():
@@ -1959,7 +2073,7 @@ class MainWindow(QMainWindow):
         self.detail.setVisible(bool(selected) and not inline)
         if selected:
             row = self.displayed_rows[selected[0].row()]
-            self.detail.setPlainText(f'{local_time(row["timestamp"])} · {row["adapter"]} · {row["source"]} · boot {row["boot"]}\n{row["message"]}')
+            self.detail.setPlainText(f'{local_time(row["timestamp"])} · {row["adapter"]} · {row["source"]} · boot {row["boot"]}\n{event_message(row, details=True)}')
         else:
             self.detail.clear()
 
@@ -2200,6 +2314,8 @@ class MainWindow(QMainWindow):
         self.uptime_job.done = None
         self.uptime_stop.set()
         self.history_delay.stop()
+        if self.link_dialog:
+            self.link_dialog.close()
         if self.wifi_window:
             self.wifi_window.close()
         self.firewall_page.shutdown()
@@ -2247,7 +2363,8 @@ def main() -> int:
     app = QApplication([sys.argv[0]])
     app.setApplicationName(APP)
     app.setOrganizationName('iruixos')
-    app.setDesktopFileName(APP_ID)
+    app.setDesktopFileName(desktop_id())
+    app.setWindowIcon(QIcon(str(Path(__file__).with_name('icon.svg'))))
     app.setStyle('Fusion')
     app.setQuitOnLastWindowClosed(False)
     sys.excepthook = fatal_error_hook(app, handler)

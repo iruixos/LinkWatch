@@ -90,7 +90,7 @@ class Point:
     path: str
     ssid: bytes
     bssid: str
-    signal: int
+    signal: int | None
     freq: int
     seen: int
     flags: int = 0
@@ -101,9 +101,9 @@ class Point:
     dbm: float | None = None
 
     def strength(self, mode):
-        percent = f'{self.signal}%'
+        percent = f'{self.signal}%' if self.signal is not None else '—%'
         power = f'{self.dbm:.0f} dBm' if self.dbm is not None else '— dBm'
-        return power if mode == 'dbm' else (percent + ' · ' + power if mode == 'both' else percent)
+        return power if mode == 'dbm' or self.signal is None else (percent + ' · ' + power if mode == 'both' else percent)
 
     @property
     def name(self):
@@ -163,6 +163,8 @@ class Radio:
     profiles: tuple[str, ...]
     points: tuple[Point, ...]
     skipped: int = 0
+    manager: str = 'NetworkManager'
+    unmanaged: bool = False
 
     @property
     def current(self):
@@ -170,13 +172,29 @@ class Radio:
 
     @property
     def identity(self):
-        return (self.path, self.name, self.connection, self.profile, self.active_ap,
+        return (self.manager, self.path, self.name, self.connection, self.profile, self.active_ap,
                 self.current.identity if self.current else None, self.state)
 
     def select(self, point):
         same = [p for p in self.points if p.bssid == point.bssid]
         require(len(same) == 1 and same[0].identity == point.identity, CHANGED)
         return same[0]
+
+    def shared_channels(self, now):
+        """Count distinct BSSIDs on the same known band and primary channel.
+
+        Use the full radio inventory, so searching for one AP won't hide a
+        neighbour. An active association is evidence even with an old scan.
+        """
+        groups, keys = {}, {}
+        for point in self.points:
+            if not point.recent(now) and not (self.state == 100 and point.path == self.active_ap):
+                continue
+            key = channel(point.freq)
+            if key[1]:
+                keys[point.path] = key
+                groups.setdefault(key, set()).add(point.bssid)
+        return {path: len(groups[key]) for path, key in keys.items() if len(groups[key]) > 1}
 
 
 @dataclass(frozen=True)
@@ -233,6 +251,7 @@ class Target:
     point: Point
     profiles: tuple[Profile, ...]
     incomplete: bool = False
+    service: str = ''
 
     @property
     def connected(self):
@@ -243,9 +262,26 @@ class Target:
         require(not self.radio.unavailable, self.radio.unavailable)
         self.radio.select(self.point)
         if action == 'Disconnect':
-            require(self.connected and valid_path(self.radio.connection, 'ActiveConnection'), CHANGED)
+            require(self.connected and (self.radio.manager != 'NetworkManager' or
+                                        valid_path(self.radio.connection, 'ActiveConnection')), CHANGED)
             return
         require(profile is None or profile in self.profiles, CHANGED)
+        if self.radio.manager != 'NetworkManager':
+            require(self.service, 'The manager has no matching network with this name and security. Refresh first.')
+            if action == 'Connect':
+                require(not self.connected and self.radio.state in (30, 100), CHANGED)
+                require(self.point.mode == 2 and any(self.point.ssid) and self.point.recent(now),
+                        'Choose a recently seen named access point.')
+                require(self.radio.manager != 'wpa_supplicant' or profile,
+                        'Configure the network in wpa_supplicant first.')
+                require(not self.radio.current or self.radio.current.ssid != self.point.ssid,
+                        'This manager already has the network connected and chooses the access point itself.')
+            else:
+                require(profile, 'Choose a saved network.')
+                if action == 'Forget':
+                    require(not profile.active_elsewhere and self.radio.profile != profile.path,
+                            'Disconnect this network on all adapters first.')
+            return
         if action == 'Connect':
             require(not self.connected, 'This access point is already connected.')
             require(self.radio.state in (30, 100, 120), 'Wait for the current connection attempt to finish.')
@@ -315,8 +351,10 @@ def radios(objects):
             except WifiError:
                 skipped += 1
         require(type(state) is int and type(w.get('LastScan', -1)) is int)
+        unmanaged = d.get('Managed') is False or ('Managed' not in d and state == 10)
         result.append(Radio(path, name, state, reason, w.get('LastScan', -1), active, connection,
-                            profile, tuple(s for s in profiles if valid_path(s, 'Settings')), tuple(points), skipped))
+                            profile, tuple(s for s in profiles if valid_path(s, 'Settings')), tuple(points), skipped,
+                            unmanaged=unmanaged))
     return tuple(sorted(result, key=lambda r: r.name))
 
 

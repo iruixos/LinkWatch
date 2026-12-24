@@ -21,7 +21,21 @@ Select a marked loss to open its kernel record, or select a row in **Recent even
 
 In **Network activity**, choose a connection or listening port to inspect its endpoints. A wide window opens the [side inspector](socket-inspector.png). Use **Details…** for a separate snapshot. **Ctrl+M** opens the [compact monitor](monitor.png) and clears the displayed network details. Returning to General requests fresh readings.
 
+## Interpret an event
+
+Select a row to see the original message and any available explanation. **Filtered · Reset** clears the view’s search, boot, source, severity and adapter filters. Export includes all matching rows, including those beyond the display limit.
+
+For example, `fdir_overflow: +1 (total 6)` means that the driver counted one new occurrence since the previous sample and six since the counter baseline began. On Intel ixgbe hardware the [driver increments the counter](https://github.com/torvalds/linux/blob/master/drivers/net/ethernet/intel/ixgbe/ixgbe_main.c#L7428-L7456) as it begins rebuilding the Flow Director filter table. [Flow Director](https://docs.kernel.org/networking/device_drivers/ethernet/intel/ixgbe.html#intel-r-ethernet-flow-director) steers incoming traffic to receive queues. The count alone cannot establish packet loss or a link outage. Compare RX drops, missed packets, queue pressure and link messages around the same time.
+
+![An Events row with the active filter indicator and the Flow Director explanation](event-explanation.png)
+
+Choose the **Wi-Fi** source for observed connections, changes of access point, disconnects and submitted Wi-Fi actions on monitored links. Details include SSID, BSSID, RSSI in dBm, frequency, channel, security or rate where reported. The observed destination can differ from the chosen BSSID. A missing value appears as unavailable. Historical kernel rows retain their original text and use only evidence in that message. A fresh reading can supply additional context for a live event.
+
+**Preferences → Events → Log Wi-Fi access point details** is on by default. Switch it off to stop recording additional AP information. This preserves prior records and does not redact the kernel journal. SSIDs and BSSIDs can reveal location. Check the `access_point` column in event CSV files and the event section of diagnostic reports before sharing them.
+
 ## Read the local configuration
+
+Use the [Link inspector shortcuts](network-settings.md) to compare wireless networks, open a gateway web interface or review changes to the selected adapter’s IP profile.
 
 ![General with sample local addresses in the Skyline theme](general.png)
 
@@ -120,7 +134,7 @@ The VPN routes filter requires a route estimate. A binding or local address alon
 
 ## Permissions and privacy
 
-The monitoring features in this guide run as the desktop user. Additional [Wi-Fi controls](wifi.md) can change NetworkManager connections after Review. The optional [Firewall](firewall.md) tab and list downloads start off. Firewall changes require Review and system authorisation. Ordinary monitoring never prompts for firewall access.
+The monitoring features in this guide run as the desktop user. [Wi-Fi controls](wifi.md) and [IP settings](network-settings.md) can change supported connections after Review. Reading a protected file or saving file-based settings requires separate system authorization. The optional [Firewall](firewall.md) tab and list downloads start off. Firewall changes require Review and system authorisation. Ordinary monitoring never prompts for firewall access.
 
 Monitoring uses local data. Basic monitoring works without the optional traffic helper. Missing tools or permissions leave some fields empty. Installing the Local/Internet counter does not grant WireGuard access.
 
