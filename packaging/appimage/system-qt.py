@@ -9,8 +9,8 @@ import sys
 
 def missing_runtime(reason):
     message = (f'{reason}\n\nLinkWatch needs system Python 3.10+ and PySide6 6.4+ '
-               'with Qt Widgets, Network, and SVG. On CachyOS or Arch, install them with:\n\n'
-               'sudo pacman -S --needed python pyside6 qt6-svg')
+               'with Qt Widgets, Network, and SVG. You can also download the portable x86_64 '
+               'AppImage, which includes Python and Qt.')
     print(message, file=sys.stderr)
     if not sys.stderr.isatty() and (os.getenv('DISPLAY') or os.getenv('WAYLAND_DISPLAY')):
         if shutil.which('kdialog'):

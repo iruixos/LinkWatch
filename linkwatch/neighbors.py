@@ -6,8 +6,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 import time
 
-from .core import SYS_NET, read_text, valid_iface
-from .discovery import wireless_device
+from .core import SYS_NET, read_text, valid_iface, wireless_device
 from .hardware import run_read
 
 

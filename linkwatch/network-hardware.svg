@@ -8,17 +8,17 @@
     <linearGradient id="light" x1="100" y1="0" x2="930" y2="0" gradientUnits="userSpaceOnUse">
       <stop stop-color="#ff81d5"/><stop offset=".52" stop-color="#ff9b9b"/><stop offset="1" stop-color="#ffcf8c"/>
     </linearGradient>
-    <radialGradient id="pinkBloom">
+    <radialGradient id="pinkBloom" cx="50%" cy="50%" r="50%">
       <stop stop-color="#fc299a" stop-opacity=".85"/><stop offset=".16" stop-color="#fc299a" stop-opacity=".49"/>
       <stop offset=".42" stop-color="#fc299a" stop-opacity=".19"/><stop offset=".72" stop-color="#fc299a" stop-opacity=".046"/>
       <stop offset="1" stop-color="#fc299a" stop-opacity="0"/>
     </radialGradient>
-    <radialGradient id="coralBloom">
+    <radialGradient id="coralBloom" cx="50%" cy="50%" r="50%">
       <stop stop-color="#ff536f" stop-opacity=".85"/><stop offset=".16" stop-color="#ff536f" stop-opacity=".49"/>
       <stop offset=".42" stop-color="#ff536f" stop-opacity=".19"/><stop offset=".72" stop-color="#ff536f" stop-opacity=".046"/>
       <stop offset="1" stop-color="#ff536f" stop-opacity="0"/>
     </radialGradient>
-    <radialGradient id="amberBloom">
+    <radialGradient id="amberBloom" cx="50%" cy="50%" r="50%">
       <stop stop-color="#ff903c" stop-opacity=".85"/><stop offset=".16" stop-color="#ff903c" stop-opacity=".49"/>
       <stop offset=".42" stop-color="#ff903c" stop-opacity=".19"/><stop offset=".72" stop-color="#ff903c" stop-opacity=".046"/>
       <stop offset="1" stop-color="#ff903c" stop-opacity="0"/>

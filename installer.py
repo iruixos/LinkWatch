@@ -6,18 +6,47 @@ import shlex
 import subprocess
 import sys
 
-from linkwatch.core import xdg, config_dir, state_dir
+from linkwatch.core import PROFILE, xdg, config_dir, state_dir
 from linkwatch.startup import APP_ID, autostart_enabled, autostart_path, desktop_entry, write_atomic
 from linkwatch.traffic import HELPER
 
-PROGRAM_FILES = ('__init__.py', '__main__.py', 'core.py', 'startup.py', 'updates.py', 'app.py', 'brandcredit.py',
+PROGRAM_FILES = ('__init__.py', '__main__.py', 'core.py', 'controls.py', 'ipsettings.py', 'linktools.py',
+                 'eventinfo.py', 'managerbus.py', 'wireless.py', 'startup.py', 'updates.py', 'app.py', 'brandcredit.py',
+                 'ipprofiles.py', 'networkfiles.py', 'profile_access.py', 'profile_helper.py',
+                 'activity.py', 'socketdiag.py', 'activitycontroller.py', 'activityview.py',
+                 'monitor.py', 'adapterview.py', 'networkinfo.py', 'tunnels.py', 'routes.py', 'usage.py', 'activitystore.py',
+                 'usageview.py', 'usageplot.py',
+                 'systemtools.py', 'system_dialog.py', 'jobs.py', 'wifi.py', 'wifi_signal.py', 'wifi_access.py',
+                 'wifiview.py', 'wifi_editor.py', 'wifi_export.py', 'wifi_distance.py',
+                 'wifi_channels.py', 'wifi_vendor.py',
+                 'firewall.py', 'firewall_parse.py', 'firewall_access.py', 'firewallview.py',
+                 'firewall_editor.py', 'firewall_history.py', 'firewall_session.py', 'firewall_helper.py', 'threats.py', 'threatwatch.py',
+                 'list_sources.py', 'list_editor.py', 'list_rules.py',
                  'brandheader.py', 'header_art.py', 'appearance.py', 'preferences.py', 'preference_widgets.py',
+                 'trace.py', 'traceaxi.py', 'tracegraph.py', 'tracewidgets.py', 'tracepages.py',
                  'traffic.py', 'trafficgraph.py', 'discovery.py', 'hardware.py', 'neighbors.py', 'icon.svg',
-                 'brand-cube.svg', 'brand-wordmark.svg', 'network-hardware.svg')
+                 'brand-cube.svg', 'brand-wordmark.svg', 'network-hardware.svg', 'skyline.png')
 SUPPORT_FILES = ('README.md', 'CHANGELOG.md', 'RELEASE_NOTES.md', 'TESTING.md', 'LICENSE',
-                 'docs/dashboard.png', 'docs/readme-header.png', 'docs/preferences.png',
+                 'docs/axi-design.txt', 'docs/dashboard.png', 'docs/readme-header.png', 'docs/preferences.png',
+                 'docs/monitoring.md', 'docs/network-settings.md', 'docs/event-explanation.png',
+                 'docs/ip-settings.png', 'docs/ip-review.png', 'docs/router.png', 'docs/wifi-overlap.png',
+                 'docs/general.png', 'docs/preferences-adapters.png',
+                 'docs/firewall.md', 'docs/firewall.png', 'docs/firewall-review.png', 'docs/firewall-alerts.png',
+                 'docs/firewall-snapshots.png', 'docs/firewall-restore.png', 'docs/preferences-firewall.png',
+                 'docs/firewall-admin.png', 'docs/firewall-profiles.png', 'docs/firewall-profile-review.png',
+                 'docs/firewall-adapter-list.png', 'docs/firewall-custom.png',
+                 'docs/rule-traffic.png', 'docs/rule-endpoints.png', 'docs/rule-review.png',
+                 'docs/rule-lists.png', 'docs/rule-lists-review.png', 'docs/garnet-picker.png',
+                 'docs/lists.png', 'docs/list-editor.png', 'docs/activity-trusted.png',
+                 'docs/activity-matches.png', 'docs/activity-related-port.png', 'docs/activity-app-matches.png',
+                 'docs/wifi.md', 'docs/wifi.png', 'docs/wifi-both.png', 'docs/wifi-compare.png', 'docs/wifi-review.png', 'docs/wifi-edit.png',
+                 'docs/wifi-feet.png', 'docs/wifi-distance.png', 'docs/wifi-calibrate.png',
+                 'docs/legacy.png', 'docs/monitor.png', 'docs/socket-inspector.png',
+                 'docs/adapters.png', 'docs/connections.png', 'docs/applications.png', 'docs/usage.png',
+                 'docs/skyline-dashboard.png', 'docs/developer-dashboard.png', 'docs/highlights.png',
                  'docs/theme-headers.png', 'docs/update-ready.png',
-                 'docs/update-installed.png', 'docs/update-reminder.gif', 'UPDATES.md',
+                 'docs/update-installed.png', 'docs/update-home.png', 'docs/update-versions.png',
+                 'UPDATES.md',
                  'uninstall.sh', 'installer.py',
                  'install-traffic-helper.sh', 'native/traffic-counter.c')
 
@@ -63,7 +92,7 @@ def setup_traffic_helper(requested):
 
 def locations():
     data = xdg('XDG_DATA_HOME', '.local/share')
-    return (data / 'iruixos-linkwatch', data / 'applications' / f'{APP_ID}.desktop',
+    return (data / PROFILE, data / 'applications' / f'{APP_ID}.desktop',
             autostart_path())
 
 
@@ -80,7 +109,7 @@ def install(autostart):
     menu_entry = desktop_entry(root)
     for path, mode in files.items():
         write_atomic(root / path, contents[path], mode)
-    launcher = '#!/bin/sh\ncd ' + shlex.quote(str(root)) + ' || exit 1\nexec /usr/bin/python -m linkwatch "$@"\n'
+    launcher = '#!/bin/sh\ncd ' + shlex.quote(str(root)) + ' || exit 1\nexec /usr/bin/python3 -m linkwatch "$@"\n'
     write_atomic(root / 'linkwatch-launch', launcher, 0o755)
     write_atomic(menu, menu_entry)
     if autostart == '--no-autostart':
@@ -93,7 +122,7 @@ def install(autostart):
         if autostart == '--autostart' or (startup.is_file() and startup.read_bytes() == legacy.encode()):
             write_atomic(startup, entry)
     print(f'Installed to: {root}\nApplication menu: {menu}\nLogin autostart: {"enabled" if autostart_enabled() else "disabled"}')
-    print(f'Launch from the KDE application menu, or run:\n  {shlex.quote(str(root / "linkwatch-launch"))}')
+    print(f'Launch from your application menu, or run:\n  {shlex.quote(str(root / "linkwatch-launch"))}')
     print('Existing settings and event history were preserved. Quit and relaunch any running LinkWatch instance.')
 
 

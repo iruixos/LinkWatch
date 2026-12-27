@@ -20,7 +20,7 @@ class StartupTests(unittest.TestCase):
         env = patch.dict(os.environ, XDG_CONFIG_HOME=str(self.root), APPIMAGE='')
         env.start()
         self.addCleanup(env.stop)
-        self.path = self.root / 'autostart/org.iruixos.linkwatch.desktop'
+        self.path = self.root / 'autostart' / f'{startup.APP_ID}.desktop'
 
     def test_old_profile_and_explicit_modes(self):
         path = self.root / 'settings.json'
@@ -72,6 +72,14 @@ class StartupTests(unittest.TestCase):
         with patch.dict(os.environ, APPIMAGE=str(self.root / 'missing.AppImage')):
             with self.assertRaises(ValueError):
                 startup.save_preferences(Settings(), Settings(startup_mode='tray'), True)
+
+    def test_restricted_autostart_and_fuse_free_desktop(self):
+        with patch.object(Path, 'open', side_effect=PermissionError):
+            self.assertFalse(startup.autostart_enabled())
+        with patch.dict(os.environ, APPDIR='', APPIMAGE_EXTRACT_AND_RUN='1'):
+            text = startup.desktop_entry(None, True, appimage=self.root / 'LinkWatch.AppImage')
+            self.assertIn('" --appimage-extract-and-run --login\n', text)
+            self.assertEqual(text.count('--appimage-extract-and-run'), 1)
         self.assertFalse(self.path.exists())
 
     def test_failed_updates_do_not_change_other_setting(self):

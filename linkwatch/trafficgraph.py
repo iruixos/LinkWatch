@@ -37,17 +37,19 @@ def _helper_instructions():
             + command)
 
 
+def format_rate(mbps):
+    if mbps is None:
+        return '—'
+    if 0 < mbps < .001:
+        return f'{mbps * 1_000_000:,.0f} b/s'
+    if 0 < mbps < 1:
+        return f'{mbps * 1000:,.1f} kb/s'
+    return f'{mbps:,.1f} Mb/s'
+
+
 def _readout(pair):
     if pair is None:
         return 'RX —   TX —'
-
-    def format_rate(mbps):
-        if mbps == 0 or mbps >= 1:
-            return f'{mbps:,.1f} Mb/s'
-        if mbps >= .001:
-            return f'{mbps * 1000:,.1f} kb/s'
-        return f'{mbps * 1_000_000:,.0f} b/s'
-
     return f'RX {format_rate(pair[0])}   TX {format_rate(pair[1])}'
 
 
@@ -62,7 +64,7 @@ class _Plot(QWidget):
         self.setAccessibleName('Traffic over time')
 
     def series_color(self, group):
-        return (self.colors.muted, self.colors.accent, self.colors.tx)[group]
+        return (self.colors.traffic_total or self.colors.muted, self.colors.rx or self.colors.accent, self.colors.tx)[group]
 
     def paintEvent(self, _event):
         painter = QPainter(self)
@@ -90,7 +92,8 @@ class _Plot(QWidget):
                       max(1, self.height() - 2 * pad))
         for fraction, label in ticks:
             y = rect.bottom() - fraction * rect.height()
-            painter.setPen(QPen(QColor(self.colors.border), 1, Qt.PenStyle.DotLine))
+            painter.setPen(QPen(QColor(self.colors.border), 2) if self.colors.ink else
+                           QPen(QColor(self.colors.border), 1, Qt.PenStyle.DotLine))
             painter.drawLine(QPointF(rect.left(), y), QPointF(rect.right(), y))
             painter.setPen(QColor(self.colors.muted))
             painter.drawText(QRectF(rect.right() + 6, y - pad, label_width + 2, 2 * pad),
@@ -117,13 +120,13 @@ class _Plot(QWidget):
                     last = point
                 style = Qt.PenStyle.DashLine if direction else Qt.PenStyle.SolidLine
                 overlay = len(self.groups) > 1
-                direction_ink = self.colors.tx if direction else self.colors.accent
+                direction_ink = self.colors.tx if direction else (self.colors.rx or self.colors.accent)
                 color = QColor(self.series_color(group) if overlay else direction_ink)
                 # A wider total remains visible when a component exactly matches it.
                 width = 3.6 if group == 0 and overlay else 2.0
                 if direction:
-                    if overlay:
-                        color = color.lighter(130)
+                    if overlay and not self.colors.ink:
+                        color = color.darker(125) if self.colors.light else color.lighter(130)
                     width = max(1.4, width - .5)
                 pen = QPen(color, width, style)
                 pen.setCapStyle(Qt.PenCapStyle.FlatCap)
@@ -234,7 +237,7 @@ class TrafficGraph(QWidget):
         self.plot.colors = colors
         for group, key in enumerate(self.keys):
             key.setStyleSheet(f'color: {self.plot.series_color(group)};')
-        for key, color in zip(self.directions, (colors.accent, colors.tx)):
+        for key, color in zip(self.directions, (colors.rx or colors.accent, colors.tx)):
             key.setStyleSheet(f'color: {color if self.mode == "tabs" else colors.muted};')
         self.plot.update()
 

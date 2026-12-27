@@ -4,6 +4,7 @@ from importlib.util import find_spec
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
+import os
 import unittest
 from unittest.mock import Mock, patch
 
@@ -11,7 +12,7 @@ from linkwatch.core import Settings, Snapshot
 from linkwatch.discovery import (
     Adapter, bind_adapter, default_routes, learn_speed, startup_selection, wireless_rate,
 )
-from linkwatch.hardware import collect
+from linkwatch.hardware import collect, run_read
 
 
 class DeviceAuditTests(unittest.TestCase):
@@ -63,6 +64,20 @@ class DeviceAuditTests(unittest.TestCase):
             self.assertEqual(wireless_rate('wlp2s0'), 867)
             self.assertEqual(query.call_args.kwargs['env']['LC_ALL'], 'C')
 
+    def test_desktop_tool_paths_are_local_to_the_diagnostic(self):
+        with (patch.dict(os.environ, PATH='/usr/bin:.::/custom/bin'),
+              patch('subprocess.run') as query):
+            query.return_value.returncode = 0
+            query.return_value.stdout = ''
+            run_read(['ethtool', '-i', 'eth0'])
+            wireless_rate('wlan0')
+            self.assertEqual(query.call_count, 2)
+            for call in query.call_args_list:
+                env = call.kwargs['env']
+                self.assertEqual(env['PATH'], '/usr/bin:/custom/bin:/usr/sbin:/sbin:/bin')
+                self.assertEqual(env['LC_ALL'], 'C')
+            self.assertEqual(os.environ['PATH'], '/usr/bin:.::/custom/bin')
+
     def test_wireless_startup_waits_for_live_rate(self):
         wlan = Adapter('wlan0', 'radio', 'Wireless', True, True)
         with patch('linkwatch.discovery.discover', return_value={wlan.name: wlan}), \
@@ -83,6 +98,8 @@ class DeviceAuditTests(unittest.TestCase):
                                         adapters={wifi.name: wifi}, previous=None,
                                         wifi_future=None, wifi_generation=0, wifi_cached=None,
                                         wifi_at=0, wifi_pool=Mock())
+                state.name = wifi.name
+                state.focus = state  # Exercise the per-adapter Wi-Fi cache.
                 state.wifi_pool.submit.side_effect = [first, late, unplugged, fresh]
                 with patch('linkwatch.app.snapshot', return_value=sample) as snapshot, \
                      patch('linkwatch.app.time.clock_gettime', return_value=10) as clock:

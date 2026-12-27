@@ -2,11 +2,11 @@
 from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
-import os
 import re
 import subprocess
 import time
-from .core import SYS_NET, Event, valid_iface, read_text
+from .core import SYS_NET, Event, diagnostic_env, valid_iface, read_text, wireless_device
+from .discovery import usb_parent
 
 # Do not alert twice for counters already monitored via sysfs, or treat normal
 # queue/flow-director traffic counters as failures.
@@ -16,6 +16,12 @@ WATCH = ('tx_timeout_count', 'rx_no_buffer_count',
          'fdir_overflow', 'tx_hwtstamp_timeouts')
 PRESSURE = ('tx_busy', 'tx_restart_queue')
 FLOW = ('tx_flow_control_xon', 'rx_flow_control_xon', 'tx_flow_control_xoff', 'rx_flow_control_xoff')
+# Presentation only. A Wi-Fi retry or a driver-specific statistic is not a
+# carrier transition. Keep alerting limited to the existing exact names.
+SUMMARY = ('lsc_int', 'rx_crc_errors', 'rx_errors', 'tx_errors', 'rx_dropped', 'tx_dropped',
+           'rx_missed', 'align_errors', 'tx_aborted', 'tx_underrun', 'tx_timeouts',
+           'rx_duplicates', 'rx_fragments', 'tx_retry_failed', 'tx_retries', 'tx_filtered',
+           'tx_handlers_drop') + WATCH + FLOW + PRESSURE
 
 @dataclass(frozen=True)
 class Hardware:
@@ -29,7 +35,16 @@ class Hardware:
 
 
 def parse_stats(text: str) -> dict[str, int]:
-    return {k: int(v) for k,v in re.findall(r'^\s*([\w.-]+):\s*(\d+)\s*$', text, re.M)}
+    # Driver labels are not standardised. Preserve spaces, queue brackets
+    # and colons inside a label, while rejecting headers and malformed values.
+    result = {}
+    for line in text.splitlines():
+        label, _, value = line.rpartition(':')
+        label, value = label.strip(), value.strip()
+        if (0 < len(label) <= 128 and label.isprintable() and 0 < len(value) <= 20
+                and value.isascii() and value.isdecimal() and (number := int(value)) < 1 << 64):
+            result[label] = number
+    return result
 
 
 def parse_info(text: str) -> dict[str, str]:
@@ -46,7 +61,7 @@ def parse_module(text: str) -> dict[str, str]:
 def run_read(args: list[str]) -> tuple[str, str]:
     try:
         p = subprocess.run(args, capture_output=True, text=True, errors='replace', timeout=3,
-                           env={**os.environ, 'LC_ALL': 'C'})
+                           env=diagnostic_env())
         return (p.stdout, 'Available') if p.returncode == 0 else ('', (p.stderr.strip() or f'Exit {p.returncode}')[:240])
     except (OSError, subprocess.TimeoutExpired) as e:
         return '', str(e)[:240]
@@ -64,11 +79,25 @@ def collect(iface: str, metadata: bool = True, root: Path = SYS_NET) -> Hardware
         info = parse_info(text)
         if not info and statuses['driver'] == 'Available':
             statuses['driver'] = 'No driver information returned'
-        text, statuses['module'] = run_read(['ethtool','-m',iface])
-        module = parse_module(text)
-        if not module and statuses['module'] == 'Available': statuses['module'] = 'No decoded module diagnostics'
+        if wireless_device(root / iface):
+            statuses['module'] = 'Not applicable to Wi-Fi'
+        else:
+            text, statuses['module'] = run_read(['ethtool','-m',iface])
+            module = parse_module(text)
+            if not module and statuses['module'] == 'Available': statuses['module'] = 'No decoded module diagnostics'
         device = root / iface / 'device'
-        if (device / 'subsystem').resolve().name == 'pci':
+        if not info.get('driver') and (device / 'driver').exists():
+            info['driver'] = (device / 'driver').resolve().name
+        usb = usb_parent(device.resolve()) if device.exists() else None
+        if usb:
+            vendor = read_text(usb / 'idVendor') or ''
+            product = read_text(usb / 'idProduct') or ''
+            if re.fullmatch('[a-fA-F0-9]{4}:[a-fA-F0-9]{4}', f'{vendor}:{product}'):
+                info['USB ID'] = f'{vendor}:{product}'
+            speed = read_text(usb / 'speed') or ''
+            if re.fullmatch(r'[0-9]+(?:\.[0-9]+)?', speed):
+                info['USB bus speed'] = f'{speed} Mb/s'
+        elif (device / 'subsystem').resolve().name == 'pci':
             for name in ('vendor', 'device', 'subsystem_vendor', 'subsystem_device', 'current_link_speed',
                          'current_link_width', 'max_link_speed', 'max_link_width'):
                 value = read_text(device / name)

@@ -43,6 +43,8 @@ class BrandHeader(QWidget):
         terminal = self.theme == 'Retro Terminal'
         font = QFont('monospace' if terminal else self.title_family)
         font.setWeight(QFont.Weight.Medium if terminal else QFont.Weight.Light)
+        if self.theme == 'The Developer':
+            font.setWeight(QFont.Weight.Bold)
         font.setPixelSize(round(40 * scale))
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -72,5 +74,6 @@ class BrandHeader(QWidget):
                               19 * scale, 3 * scale), self.accent)
         p.setPen(QColor(self.colors.fg))
         p.drawText(box, flags, self.title)
-        p.fillRect(QRectF(0, h, w, 3), spectrum(self.colors, w))
+        rule = QColor('#ff1701') if self.theme == 'Skyline' else spectrum(self.colors, w)
+        p.fillRect(QRectF(0, h, w, 3), rule)
         p.end()
