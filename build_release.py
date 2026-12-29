@@ -18,6 +18,7 @@ def build(dist=None):
     dist.mkdir(exist_ok=True)
     paths = {Path('linkwatch') / name for name in PROGRAM_FILES}
     paths.update(map(Path, SUPPORT_FILES))
+    paths.add(Path(f'docs/readme-header-{VERSION}.png'))
     paths.update(map(Path, ('install.sh', 'build_release.py', 'sign_updates.py', '.gitignore', '.gitattributes')))
     paths.update(p.relative_to(root) for p in (root / 'tests').iterdir()
                  if p.is_file() and p.suffix in {'.py', '.c'})
@@ -27,7 +28,7 @@ def build(dist=None):
                                                'portable-runtime-x86_64'))
     paths.add(Path('.github/workflows/appimage.yml'))
     paths.update(Path('packaging/updater') / name for name in
-                 ('supervisor.py', 'installation.py', 'releases.py', 'public.pem'))
+                 ('coordination.py', 'supervisor.py', 'installation.py', 'releases.py', 'public.pem'))
     paths.update(p.relative_to(root) for p in (root / packaging / 'runtime-licenses').iterdir() if p.is_file())
 
     with TemporaryDirectory(dir=dist) as temp:

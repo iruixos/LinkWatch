@@ -27,6 +27,7 @@ class SourceReleaseTests(unittest.TestCase):
                     ('packaging/appimage/portable-runtime-x86_64', 0o755),
                     ('.github/workflows/appimage.yml', 0o644),
                     ('packaging/updater/public.pem', 0o644),
+                    ('packaging/updater/coordination.py', 0o644),
                     ('packaging/updater/releases.py', 0o644),
                     ('packaging/updater/supervisor.py', 0o644),
                     ('linkwatch/updates.py', 0o644), ('sign_updates.py', 0o644), ('.gitattributes', 0o644),

@@ -23,6 +23,8 @@ EXIT_UPDATE = 42
 RELEASES = 'https://github.com/iruixos/LinkWatch/releases'
 RETRY_MINUTES = (1, 5, 15)
 ERRORS = {
+    'sync': 'Review the latest Verity choices. Save any changes before checking again.',
+    'held': 'This copy is on hold. Clear Keep this version and save, or choose a version.',
     'offline': 'Could not reach GitHub. Check your internet connection.',
     'missing': 'GitHub could not find updates-v1.json on the latest release.',
     'signature_missing': 'GitHub could not find updates-v1.json.sig on the latest release.',
@@ -451,6 +453,7 @@ class UpdatesPage(QWidget):
         self.channel = None
         self.supported = False
         self.state = 'idle'
+        self.verity = {}
         self.confirmation = None
         self.notice_pending = False
         self.restart = False
@@ -534,8 +537,20 @@ class UpdatesPage(QWidget):
         self.include_prereleases.clicked.connect(self.channel_changed)
         self.include_prereleases.setToolTip('Include early builds from GitHub. These may be less stable.')
         options.addWidget(self.include_prereleases)
+        self.hold = Check('Keep this version')
+        self.hold.setObjectName('keepVersion')
+        self.hold.setToolTip('Pause routine updates in both applications for this copy. Choose version remains available.')
+        self.hold.hide()
+        options.addWidget(self.hold)
+        self.pause = Choice()
+        self.pause.setAccessibleName('Pause scheduled checks in Verity')
+        self.pause.setObjectName('pauseChecks')
+        self.pause.hide()
+        options.addWidget(self.pause)
         note = QLabel('Manual checks use this selection right away. Save preferences to keep it. '
                       'LinkWatch verifies each download and waits for you to restart.')
+        self.update_note = note
+        self.independent_note = note.text()
         note.setObjectName('updateDescription')
         note.setWordWrap(True)
         options.addWidget(note)
@@ -610,7 +625,69 @@ class UpdatesPage(QWidget):
                     update_interval_hours=self.update_interval.currentData(),
                     include_prereleases=self.include_prereleases.isChecked())
 
+    def local_choices(self):
+        if not self.verity:
+            return self.choices()
+        return {name: getattr(self.owner.settings, name) for name in self.choices()}
+
+    def shared_edits(self):
+        return bool(self.verity.get('generation') and (
+            self.choices() != self.saved_choices or self.hold.isChecked() != self.verity['held']
+            or self.pause.currentIndex() > 0))
+
+    def save_shared(self):
+        if self.shared_edits():
+            self.send(type='sync_preferences', generation=self.verity['generation'], held=self.hold.isChecked(),
+                      pause=self.pause.currentData(),
+                      preferences=dict(automatic=self.automatic_updates.isChecked(),
+                                       interval=self.update_interval.currentData(),
+                                       include_prereleases=self.include_prereleases.isChecked()))
+
+    def apply_sync(self, msg):
+        self.verity = msg.get('verity', {})
+        if not isinstance(self.verity, dict):
+            raise ValueError
+        if self.verity:
+            self.auto.stop()
+            self.periodic.stop()
+            self.resume_startup = False
+        self.load_controls(self.owner.settings)
+        self.saved_choices = self.choices()
+
     def load_controls(self, settings):
+        linked = bool(self.verity.get('generation'))
+        self.hold.setVisible(linked)
+        self.pause.setVisible(linked)
+        self.pause.clear()
+        if linked:
+            def pause_label(stamp):
+                if stamp == 1:
+                    return 'Paused until resumed'
+                if stamp <= QDateTime.currentSecsSinceEpoch():
+                    return ''
+                return 'Paused until ' + QDateTime.fromSecsSinceEpoch(stamp).toString('dd MMM yyyy hh:mm')
+            current = pause_label(self.verity.get('pause_until', 0))
+            global_pause = pause_label(self.verity.get('pause_all', 0))
+            self.pause.addItem('All apps · ' + global_pause if global_pause else current or 'Pause checks…', 'keep')
+            if current:
+                self.pause.addItem('Resume checks', 'resume')
+            for text, key in [('6 hours', '6h'), ('12 hours', '12h'), ('1 day', 'day'), ('1 week', 'week'),
+                              ('2 weeks', 'fortnight'), ('1 month', 'month'), ('Indefinitely', 'indefinite')]:
+                self.pause.addItem(text, key)
+            self.pause.setToolTip('Resume all in Verity. Individual pauses are kept.' if global_pause
+                                  else 'A manual check does not end the pause.')
+        self.hold.setChecked(self.verity.get('held', False))
+        self.automatic_updates.setText('Check at Verity startup' if linked else 'Check and download at startup')
+        self.automatic_updates.setToolTip('Verity handles scheduled checks while linked.' if linked else
+                                          'Download verified updates automatically. You choose when LinkWatch restarts.')
+        note = 'Synced with Verity. Save preferences before checking a different channel.' if linked else self.independent_note
+        if self.verity.get('error'):
+            note = 'Verity settings are unavailable. Check their permissions and restart LinkWatch.'
+        self.update_note.setText(note)
+        if linked:
+            values = self.verity['preferences']
+            settings = replace(settings, automatic_updates=values['automatic'], update_interval_hours=values['interval'],
+                               include_prereleases=values['include_prereleases'])
         self.automatic_updates.setChecked(settings.automatic_updates)
         self.include_prereleases.setChecked(settings.include_prereleases)
         with QSignalBlocker(self.update_interval):
@@ -647,7 +724,7 @@ class UpdatesPage(QWidget):
 
     def automatic_allowed(self):
         settings = self.owner.settings
-        return (settings.automatic_updates and self.automatic_updates.isChecked()
+        return (not self.verity and settings.automatic_updates and self.automatic_updates.isChecked()
                 and self.include_prereleases.isChecked() == settings.include_prereleases)
 
     def schedule_changed(self):
@@ -744,6 +821,8 @@ class UpdatesPage(QWidget):
         if self.channel is None:
             return
         try:
+            if self.verity.get('generation') and message['type'] not in ('sync_preferences', 'started'):
+                message['verity_generation'] = self.verity['generation']
             os.write(self.channel[1], (json.dumps(message) + '\n').encode())
         except OSError:
             self.disconnect_parent()
@@ -818,12 +897,16 @@ class UpdatesPage(QWidget):
         self.description.setText(description)
         self.progress.setVisible(state == 'progress')
         self.options.setVisible(self.supported)
+        self.options.setEnabled(not self.verity.get('error'))
+        self.hold.setEnabled(state not in ('checking', 'progress', 'installing'))
+        self.pause.setEnabled(self.hold.isEnabled())
         self.automatic_updates.setEnabled(state != 'installing')
         self.update_interval.setEnabled(self.automatic_updates.isChecked() and state != 'installing')
         self.include_prereleases.setEnabled(state not in ('checking', 'progress', 'installing'))
         self.choose_version.setVisible(self.supported and state in ('idle', 'current', 'ready', 'error'))
         self.choose_version.setEnabled(not self.loading_versions)
         self.check_updates.setVisible(self.supported and state in ('idle', 'current', 'error'))
+        self.check_updates.setEnabled(not self.verity.get('held') and not self.verity.get('error') and not self.loading_versions)
         self.check_updates.setText('Retry' if state == 'error' else 'Check for updates')
         self.install.setVisible(state == 'ready')
         downgrade = self.selection and self.selection['downgrade']
@@ -968,7 +1051,7 @@ class UpdatesPage(QWidget):
                     or not self.isVisible()):
                 return
         # Browsing, downloading and choosing Later leave the saved channel untouched.
-        if self.leave_previews and self.owner.settings.include_prereleases:
+        if not self.verity and self.leave_previews and self.owner.settings.include_prereleases:
             if not self.set_saved_channel(False):
                 return
             self.restore_previews = True
@@ -986,7 +1069,18 @@ class UpdatesPage(QWidget):
 
     def receive(self, msg):
         kind = msg['type']
-        if kind == 'hello':
+        if kind == 'coordination':
+            self.loading_versions = False
+            self.leave_picker()
+            self.pending = ''
+            self.selection = self.previous_offer = None
+            self.apply_sync(msg)
+            changed = 'Review the latest choices before trying again.' if msg.get('conflict') else (
+                'Shared update choices saved.' if msg.get('saved') else 'The update controls now show the latest choices.')
+            self.show_status('idle', 'Update settings changed', changed)
+            self.schedule_next()
+        elif kind == 'hello':
+            self.apply_sync(msg)
             self.supported = msg.get('supported') is True
             result = msg.get('result')
             if result in ('restored', 'unchanged'):
@@ -1002,7 +1096,7 @@ class UpdatesPage(QWidget):
                     self.installed_pending = True
                     self.notice_pending = True
                     self.show_pending()
-                elif self.supported and self.owner.settings.automatic_updates:
+                elif self.supported and not self.verity and self.owner.settings.automatic_updates:
                     # Queue the check as soon as the primary AppImage GUI has
                     # its launcher handshake. A restart already checked this build.
                     self.auto.start(0)

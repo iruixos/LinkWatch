@@ -135,7 +135,7 @@ def stage_updates(appdir, edition, revision=1):
     der = subprocess.check_output(['openssl', 'pkey', '-pubin', '-in', key, '-outform', 'DER'])
     if len(der) != 44 or der[:12] != bytes.fromhex('302a300506032b6570032100'):
         raise ValueError('Expected an Ed25519 update public key')
-    for name in ('installation.py', 'releases.py', 'supervisor.py'):
+    for name in ('coordination.py', 'installation.py', 'releases.py', 'supervisor.py'):
         copy(source / name, target / name)
     # Only export the public portion, even if a local PEM has other data.
     (target / 'public.pem').write_bytes(subprocess.check_output(

@@ -2180,13 +2180,14 @@ class MainWindow(QMainWindow):
                 if dialog.only_update_edits():
                     # Updating the schedule must not acknowledge adapter changes
                     # or restart a sampler just because a device disappeared.
-                    new = replace(self.settings, **self.updates.choices())
+                    new = replace(self.settings, **self.updates.local_choices())
                     try:
                         save_preferences(self.settings, new, None)
                     except (OSError, ValueError) as exc:
                         QMessageBox.warning(self, APP, f'Could not save preferences: {exc}')
                     else:
                         self.settings = new
+                        self.updates.save_shared()
                 else:
                     self._save_editor_settings(dialog.settings(), dialog.login_change(), dialog.clear_requested)
         finally:
@@ -2216,6 +2217,7 @@ class MainWindow(QMainWindow):
         except (OSError, ValueError) as exc:
             QMessageBox.warning(self, APP, f'Could not save preferences: {exc}')
             return
+        self.updates.save_shared()
         self.activity.configure(new, clear_usage)
         if not new.auto_select or new.interface in self.adapters:
             self.waiting_for_adapter = False

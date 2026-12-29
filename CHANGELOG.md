@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.2 · December 29, 2026
+
+- **Optional Verity sync.** Link LinkWatch in Verity and change the schedule or release channel in either app. Verity runs scheduled checks. Manual checks and the signed version picker remain in Preferences.
+- **Keep this version** pauses routine upgrades for this copy. An approved downgrade sets the hold while linked. Resume updates in either app.
+
 ## 1.1.1 · December 29, 2026
 
 - **Portable AppImage startup.** Fixed a crash after some Linux updates, including on CachyOS. LinkWatch now uses the system's Expat library alongside Fontconfig. This resolves the missing `XML_GetCurrentLineNumber64` error.

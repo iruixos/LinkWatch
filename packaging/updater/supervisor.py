@@ -24,6 +24,7 @@ EXIT_UPDATE = 42
 # under Python -I and load only from the packaged updater directory.
 if not FROZEN:
     sys.path.insert(0, str(HERE))
+from coordination import Link, preferences
 from installation import Installation, clean_env, command, digest, regular
 from releases import PICKER_CACHE_SECONDS, UpdateError, publication_dates, require
 
@@ -98,9 +99,9 @@ def launch(install, visible, result):
         os.close(read)
 
 
-def restart(install, visible):
+def restart(install, visible, link=None):
     try:
-        install.swap()
+        link.swap(install) if link is not None else install.swap()
         status = launch(install, visible, 'updated')
         if status == 'started':
             install.finish()
@@ -129,6 +130,7 @@ class Session:
     def __init__(self, channel, install, info):
         self.channel = channel
         self.install = install
+        self.link = None
         self.info = info
         self.confirmed = None
         self.visible = True
@@ -165,11 +167,24 @@ class Session:
                     prerelease=early, latest=item.source_tag is None,
                     downgrade=item.number < self.install.current)
 
+    def share(self, *, saved=False, conflict=False):
+        """Invalidate every offer and picker selection tied to an old generation."""
+        if self.install:
+            self.install.release = self.install.selected = None
+            self.install.choices.clear()
+        self.send('coordination', verity=self.link.describe(), saved=saved, conflict=conflict)
+
     def serve(self):
         try:
             with os.fdopen(self.channel[0], 'rb') as stream:
                 started = False
-                while line := stream.readline(4097):
+                self.link = Link('LinkWatch', self.install)
+                for line in self.link.messages(stream):
+                    if line is None:
+                        changed = self.link.refresh()
+                        if started and changed:
+                            self.share()
+                        continue
                     if len(line) > 4096 or not line.endswith(b'\n'):
                         break
                     msg = json.loads(line)
@@ -181,11 +196,30 @@ class Session:
                             break
                         started = True
                         acknowledge(self.info)
-                        self.send('hello', supported=self.install is not None,
+                        self.send('hello', supported=self.install is not None, verity=self.link.describe(),
                                   result=os.environ.get('LINKWATCH_UPDATE_RESULT', ''))
                         continue
                     try:
                         require(self.install, 'manual')
+                        if self.link.refresh():
+                            self.share(conflict=True)
+                            continue
+                        if kind == 'sync_preferences':
+                            try:
+                                self.link.save(msg)
+                            except (UpdateError, OSError, ValueError, RecursionError):
+                                self.link.refresh()
+                                self.share(conflict=True)
+                            else:
+                                self.share(saved=True)
+                            continue
+                        generation = msg.pop('verity_generation', None)
+                        if ((self.link.linked and (type(generation) is not int
+                                                  or generation != self.link.data['generation']))
+                                or (not self.link.linked and generation is not None)):
+                            self.share(conflict=True)
+                            continue
+                        self.link.validate_request(msg)
                         if kind == 'versions':
                             previews = msg.get('include_prereleases', False)
                             refresh = msg.get('refresh', False)
@@ -215,6 +249,9 @@ class Session:
                             # The normal update handshake cannot authorize a version switch.
                             require((kind == 'switch') == (self.install.selected is not None), 'selection')
                             require(kind == 'switch' or item.number > self.install.current, 'downgrade')
+                            if self.link.refresh():
+                                self.share(conflict=True)
+                                continue
                             self.install.prepare()
                             self.visible = msg['visible']
                             self.confirmed = time.monotonic()
@@ -275,7 +312,7 @@ def main():
     result = proc.wait()
     if result == EXIT_UPDATE and session.confirmed is not None and time.monotonic() - session.confirmed < 60:
         worker.join(timeout=1)
-        return restart(install, session.visible)
+        return restart(install, session.visible, session.link)
     return result if result >= 0 else 128 - result
 
 

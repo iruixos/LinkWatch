@@ -209,6 +209,41 @@ class DashboardTests(unittest.TestCase):
         next_version = f'{prefix}.{int(patch_number) + 1}'
         return {'type': 'ready', 'version': next_version, 'revision': revision, 'id': 'a'*64}
 
+    def test_linked_settings_share_choices_without_local_schedule_or_stale_offer(self):
+        page = self.start_updates()
+        independent = self.window.settings
+        options = dict(automatic=True, interval=12, include_prereleases=False)
+        shared = dict(generation=1, preferences=options, pause_until=0, pause_all=0, held=False)
+        with patch.object(page, 'send') as send, patch.object(app, 'save_preferences'):
+            page.receive(dict(type='coordination', verity=shared))
+            self.assertFalse(page.auto.isActive() or page.periodic.isActive())
+            page.present()
+            self.assertTrue(page.hold.isVisible() and page.pause.isVisible())
+            self.assertEqual(page.update_interval.currentData(), 12)
+            self.assertFalse(page.include_prereleases.isChecked())
+            page.include_prereleases.click()
+            page.hold.click()
+            page.pause.setCurrentIndex(page.pause.findData('month'))
+            page.update_interval.setCurrentIndex(page.update_interval.findData(24))
+            page.editor.save_button.click()
+            new = dict(options, include_prereleases=True, interval=24)
+            send.assert_called_once_with(type='sync_preferences', generation=1, held=True, pause='month',
+                                         preferences=new)
+            self.assertEqual(self.window.settings.include_prereleases, independent.include_prereleases)
+            self.assertEqual(self.window.settings.update_interval_hours, independent.update_interval_hours)
+            page.receive(dict(type='coordination', saved=True, verity=dict(
+                shared, generation=2, preferences=new, held=True, pause_until=1)))
+            page.present()
+            self.assertTrue(page.hold.isChecked() and page.include_prereleases.isChecked())
+            self.assertFalse(page.check_updates.isEnabled())
+            self.assertGreater(page.pause.findData('resume'), 0)
+            page.receive(dict(type='coordination', verity=dict(shared, generation=3)))
+            self.assertFalse(page.hold.isChecked() or page.include_prereleases.isChecked())
+            self.assertEqual(page.update_interval.currentData(), 12)
+            self.assertTrue(page.check_updates.isEnabled())
+            page.editor.reject()
+            self.assertFalse(page.periodic.isActive())
+
     def test_all_update_shortcuts_reuse_preferences_and_keep_edits(self):
         w = self.window
         page = self.start_updates()

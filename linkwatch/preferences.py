@@ -174,13 +174,13 @@ class SettingsDialog(QDialog):
             self.draft = draft
 
     def has_edits(self):
-        return (self.clear_requested or self.login_change() is not None or self.original is None
+        return (self.clear_requested or self.updates.shared_edits() or self.login_change() is not None or self.original is None
                 or self.snapshot_edits() != self.original)
 
     def only_update_edits(self):
         if self.clear_requested or self.login_change() is not None or self.original is None:
             return False
-        updated = replace(self.original, **self.updates.choices())
+        updated = replace(self.original, **self.updates.local_choices())
         return (updated != self.original or self.pages.currentIndex() == self.updates_index) and (
             self.snapshot_edits() == updated)
 
@@ -382,7 +382,7 @@ class SettingsDialog(QDialog):
         icon = brand_icon(colors)
         self.mark.setPixmap(icon.pixmap(QSize(28, 28), self.devicePixelRatioF()))
         self.setWindowIcon(icon)
-        for check in (self.updates.automatic_updates, self.updates.include_prereleases):
+        for check in (self.updates.automatic_updates, self.updates.include_prereleases, self.updates.hold):
             check.setProperty('checkInk', '#ffffff' if theme == 'Aero' else '')
         for mark in (self.updates.icon, self.updates.picker.icon):
             mark.setPixmap(icon.pixmap(mark.size(), self.devicePixelRatioF()))
@@ -1062,7 +1062,7 @@ class SettingsDialog(QDialog):
         enabled = self.module.isChecked() and self.acknowledge.isChecked()
         selected = {name: adapter_identity(self.draft, name, self.adapters)
                     for name, check in self.checks.items() if check.isChecked()}
-        return replace(self.draft, **self.updates.choices(), interval=self.interval.value(), theme=self.theme.currentText(),
+        return replace(self.draft, **self.updates.local_choices(), interval=self.interval.value(), theme=self.theme.currentText(),
                        ui_style=self.ui_style.currentText(),
                        monitored=selected if len(selected) > 1 else {}, vpn_notifications=self.vpn_notify.isChecked(),
                        activity_mode=self.activity_mode.currentData(), activity_interval=self.activity_interval.value(),
