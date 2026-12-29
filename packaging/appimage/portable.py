@@ -88,8 +88,10 @@ def build(revision=1):
         # Keep the host's GLib family together. A bundled older GLib can
         # prevent Qt's GTK platform theme from loading newer host libraries.
         # Host GIO also needs its matching libmount and dependencies.
-        # Use the host's font parser and C++ runtime for GPU drivers too.
-        for soname in ('libfontconfig.so.1', 'libfreetype.so.6', 'libstdc++.so.6', 'libgcc_s.so.1',
+        # Host Fontconfig can require newer Expat symbols than Debian supplies
+        # (e.g. XML_GetCurrentLineNumber64). Keep the font stack together.
+        for soname in ('libfontconfig.so.1', 'libexpat.so.1', 'libfreetype.so.6',
+                       'libstdc++.so.6', 'libgcc_s.so.1',
                        'libglib-2.0.so.0', 'libgobject-2.0.so.0', 'libgthread-2.0.so.0',
                        'libgio-2.0.so.0', 'libgmodule-2.0.so.0',
                        'libmount.so.1', 'libblkid.so.1', 'libselinux.so.1'):

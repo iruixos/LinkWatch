@@ -1,4 +1,4 @@
-# Verifying LinkWatch 1.1.0
+# Verifying LinkWatch 1.1.1
 
 ## Automated checks
 
@@ -11,9 +11,18 @@ QT_QPA_PLATFORM=offscreen /usr/bin/python3 -m unittest discover -s tests -v
 (cd dist && sha256sum -c SHA256SUMS)
 ```
 
-The version command should print `1.1.0`. The suite exercises the Qt dashboard, adapter discovery, journal parsing, outage timing, SQLite storage, CSV export, installer and traffic counters. LLDP fixtures include multiple neighbors, escaped fields, a port move, repeated observations and missing discovery data.
+The version command should print `1.1.1`. The suite exercises the Qt dashboard, adapter discovery, journal parsing, outage timing, SQLite storage, CSV export, installer and traffic counters. LLDP fixtures include multiple neighbors, escaped fields, a port move, repeated observations and missing discovery data.
 
-## 1.1.0 connection and display checks
+## Portable startup after a Fontconfig update
+
+Use disposable profiles with automatic checks disabled. Run the portable 1.1.0 and 1.1.1 AppImages on a host whose Fontconfig requires `XML_GetCurrentLineNumber64`. Use the normal library search path without a preload override.
+
+1. Confirm the older copy reports the missing symbol on `--version`. Check that 1.1.1 prints its version and opens the dashboard with both FUSE and `--appimage-extract-and-run`.
+2. Extract 1.1.1 with `--appimage-extract` into an empty directory. Check that `find squashfs-root/usr/lib -name 'libexpat.so*'` prints nothing. Verify the running GUI loads both Fontconfig and Expat from the host.
+3. Test [manual replacement](README.md#upgrade-to-111) at an existing login path. Check the saved preferences, earlier events, a new monitor event and a second activation.
+4. On Debian 12, run the portable image on X11 and the version probe on an emulated Nehalem CPU. Rehearse the signed 1.1.0 upgrade and rollback there.
+
+## Connection and display checks
 
 ```sh
 QT_QPA_PLATFORM=offscreen PYTHONPATH=.:tests python3 -B -m unittest -v test_wifi_channels test_wifi_ui test_theme_settings test_trace
@@ -155,7 +164,7 @@ QT_QPA_PLATFORM=offscreen PYTHONPATH=tests python3 -B -m unittest -v test_activi
 5. At 840 × 680 and on a wide display at 135%, switch between all four Network activity views in both layouts. Check that the active table or date controls start just below the filters or tabs. Exercise the pinned chart and confirm that a hidden inspector reserves no space.
 6. Start from an identified executable, child PID and socket. Choose **View history** and verify the same app stays selected across periods, including when two labels match. Check the filtered rates and socket count with expanded rows. Verify that unowned, shared and loopback rows have no history shortcut.
 7. In **Custom dates**, select one day and then 90 days, including the last date. Select individual apps, the focused adapter, observed TCP and loopback. Compare the chart totals to the table. Exercise hover, arrow keys, **Enter**, **Back to range**, **Hide chart** and **Show chart**. Distinguish a measured 0 B from a missing observation.
-8. Open a disposable Beta 11 ledger in 1.1.0. Verify daily totals remain intact and old hours stay unknown. Add observations spanning midnight, a skipped hour and a repeated hour. Check byte conservation. Reopen in Beta 11 and verify that clearing and retention remove hourly records too.
+8. Open a disposable Beta 11 ledger in 1.1.1. Verify daily totals remain intact and old hours stay unknown. Add observations spanning midnight, a skipped hour and a repeated hour. Check byte conservation. Reopen in Beta 11 and verify that clearing and retention remove hourly records too.
 
 ## Preferences and header themes
 
@@ -179,7 +188,7 @@ python3 -B tests/upgrade_pilot.py
 python3 -B tests/upgrade_pilot.py --bundled
 ```
 
-For the portable edition, use the [Debian builder](.github/workflows/appimage.yml) with its pinned environment and a regular user. Run `/tmp/build-env/bin/python -B tests/upgrade_pilot.py --portable`. This builds the same scenarios with the frozen updater, bundled OpenSSL and a separate GUI. The simulated portable stable builds exercise transitions that will become available once a matching stable release is published.
+For the portable edition, use the [Debian builder](.github/workflows/appimage.yml) with its pinned environment and a regular user. Run `/tmp/build-env/bin/python -B tests/upgrade_pilot.py --portable`. This builds the same scenarios with the frozen updater, bundled OpenSSL and a separate GUI. The simulated stable builds use disposable test keys. Verify the final signed files separately.
 
 The [pilot](tests/upgrade_pilot.py) builds five disposable AppImages with a temporary key. It uses the real signer, Qt event loop, progress and restart controls, file exchange and startup acknowledgement. Its HTTPS connection is replaced **only in the temporary builds** with local responses that exercise redirects and asset requests. All profiles and login entries are temporary. It runs with `--appimage-extract-and-run` and offscreen Qt.
 
@@ -191,7 +200,7 @@ The pilot disconnects its local transport, checks for a silent one-minute retry 
 
 The pilot checks silent background downloads, a restart action in Preferences, opt-out, deferred installation, reuse of the staged file, one startup request pair, version detection, same-path relaunch, settings, SQLite history and the login entry. For each successful restart, it checks that the confirmation shows only the matching changelog entry. Its final signed build passes the version probe and then exits before GUI readiness. Confirm that the previous image restarts, displays the recovery dialog and skips the failed download on the next check.
 
-On disposable copies of Beta 19 in all three editions, confirm that 1.1.0 is offered on the stable channel. Check the same transition from 1.0.10 system Qt and v3. When upgrading a separate beta, quit any running stable copy first. Verify the regular profile opens and the separate beta files are unchanged. Stable 1.0.10 has no portable edition.
+On disposable copies of 1.1.0 and Beta 19 in all three editions, confirm that 1.1.1 is offered on the stable channel. Check the same transition from 1.0.10 system Qt and v3. When upgrading a separate beta, quit any running stable copy first. Verify the regular profile opens and the separate beta files are unchanged. Stable 1.0.10 has no portable edition.
 
 Exercise the integrated page in both Trace and Legacy.
 
@@ -227,7 +236,7 @@ Also check real GitHub downloads after [publishing](UPDATES.md#3-publish-on-gith
 
 ## Checking a release installation
 
-Use a temporary desktop profile or test account. Install with `./install.sh --autostart`, launch from the application menu, and check the detected adapter in Preferences. To exercise an upgrade, first populate an older local installation with a saved preference and an event. Quit it, run the 1.1.0 installer without arguments and confirm that preferences, event history and login autostart survive. Close the dashboard to the tray, restore it and use the tray menu to quit. Uninstall with `./uninstall.sh` and check that the user's settings and state directories remain available.
+Use a temporary desktop profile or test account. Install with `./install.sh --autostart`, launch from the application menu, and check the detected adapter in Preferences. To exercise an upgrade, first populate an older local installation with a saved preference and an event. Quit it, run the 1.1.1 installer without arguments and confirm that preferences, event history and login autostart survive. Close the dashboard to the tray, restore it and use the tray menu to quit. Uninstall with `./uninstall.sh` and check that the user's settings and state directories remain available.
 
 ## Login and tray behaviour
 

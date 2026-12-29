@@ -80,11 +80,14 @@ jobs:
           test -x squashfs-root/usr/lib/linkwatch/openssl
           LD_LIBRARY_PATH="$PWD/squashfs-root/usr/lib/linkwatch/_internal" \
             ./squashfs-root/usr/lib/linkwatch/openssl version
-          for lib in libfontconfig.so.1 libfreetype.so.6 libstdc++.so.6 libgcc_s.so.1 \
+          for lib in libfontconfig.so.1 libexpat.so.1 libfreetype.so.6 libstdc++.so.6 libgcc_s.so.1 \
               libglib-2.0.so.0 libgobject-2.0.so.0 libgthread-2.0.so.0 libgio-2.0.so.0 libgmodule-2.0.so.0 \
               libmount.so.1 libblkid.so.1 libselinux.so.1; do
             test ! -e "squashfs-root/usr/lib/linkwatch/_internal/$lib"
+            test ! -L "squashfs-root/usr/lib/linkwatch/_internal/$lib"
           done
+          # Catch versioned or nested Expat copies even when Debian's Fontconfig still works.
+          test -z "$(find squashfs-root/usr/lib -name 'libexpat.so*' -print -quit)"
           runuser -u smoke -- env HOME=/home/smoke TMPDIR=/home/smoke/tmp \
             xvfb-run -a env QT_QPA_PLATFORM=xcb timeout 15s \
             /tmp/linkwatch-smoke.AppImage --appimage-extract-and-run || test "$?" -eq 124

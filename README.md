@@ -21,25 +21,27 @@
 
 LinkWatch is a Linux desktop monitor for investigating intermittent network links. It shows carrier state, negotiated speed, the connected switch and port when advertised, and a history of link losses and recoveries. Use it to answer questions such as *When did Ethernet go down?*, *How long did recovery take?* and *Which switch port did the adapter see afterward?*
 
-**LinkWatch 1.1.0** brings the Trace dashboard, app-level network activity, Wi-Fi tools and an optional firewall to the stable channel. You can compare [nearby Wi-Fi channels](docs/wifi.md#highlight-shared-channels). Select an access point to see a channel suggestion, check the registered vendor and distinguish likely hidden networks on the same radio. Open [Wi-Fi, router access and IP settings](docs/network-settings.md) from General. [Lists](docs/firewall.md#manage-lists) remains available on Network activity with Firewall disabled.
+**LinkWatch 1.1.1** fixes a portable AppImage startup failure after Linux updates. If 1.1.0 reports `XML_GetCurrentLineNumber64` or closes before the window opens, [replace the AppImage manually](#upgrade-to-111).
+
+The Trace dashboard brings together app-level network activity, Wi-Fi tools and an optional firewall. You can compare [nearby Wi-Fi channels](docs/wifi.md#highlight-shared-channels). Select an access point to see a channel suggestion, check the registered vendor and distinguish likely hidden networks on the same radio. Open [Wi-Fi, router access and IP settings](docs/network-settings.md) from General. [Lists](docs/firewall.md#manage-lists) remains available on Network activity with Firewall disabled.
 
 New profiles open in [Trace](#using-trace) with **iruixos Dark**. Existing profiles keep their colours and layout. To return to the earlier dashboard, select **Preferences → Appearance → UI Style → Legacy**. [Release notes](RELEASE_NOTES.md) · [Monitoring guide](docs/monitoring.md)
 
 ## Run the AppImage
 
-For most Linux desktops, download **LinkWatch-1.1.0-x86_64.AppImage** and its matching `.sha256` from [LinkWatch 1.1.0](https://github.com/iruixos/LinkWatch/releases/tag/release-1.1.0). This edition includes Python, Qt 6.12.1 and the tools for signed updates. Save it in a folder you own and run it as your desktop user.
+For most Linux desktops, download **LinkWatch-1.1.1-x86_64.AppImage** and its matching `.sha256` from [LinkWatch 1.1.1](https://github.com/iruixos/LinkWatch/releases/tag/release-1.1.1). This edition includes Python, Qt 6.12.1 and the tools for signed updates. Save it in a folder you own and run it as your desktop user.
 
 ```sh
-sha256sum -c LinkWatch-1.1.0-x86_64.AppImage.sha256
-chmod +x LinkWatch-1.1.0-x86_64.AppImage
-./LinkWatch-1.1.0-x86_64.AppImage
+sha256sum -c LinkWatch-1.1.1-x86_64.AppImage.sha256
+chmod +x LinkWatch-1.1.1-x86_64.AppImage
+./LinkWatch-1.1.1-x86_64.AppImage
 ```
 
 Run one stable edition at a time. All three editions share your regular LinkWatch profile. For a login shortcut, open **Preferences → Startup**. If you integrate a copy with Gear Lever, replace an existing entry only when you intend to update that installation.
 
 ### Linux compatibility
 
-The portable **x86_64** edition targets 64-bit Intel and AMD desktops with glibc 2.36+, GLib 2.74+, Fontconfig, standard C++ and OpenGL/EGL libraries, and an X11 or Wayland session. It does not require AVX. If FUSE is unavailable, append `--appimage-extract-and-run`. Use `--version` to print the build number or `--minimized` to start in the tray when available.
+The portable **x86_64** edition targets 64-bit Intel and AMD desktops with glibc 2.36+, GLib 2.74+, Fontconfig, Expat (`libexpat.so.1`), standard C++ and OpenGL/EGL libraries, and an X11 or Wayland session. It does not require AVX. If FUSE is unavailable, append `--appimage-extract-and-run`. Use `--version` to print the build number or `--minimized` to start in the tray when available.
 
 | Desktop target | Compatibility checks during the 1.1 series |
 | --- | --- |
@@ -68,12 +70,18 @@ Select **Preferences → Updates**, click the **version number** in the footer o
 
 ![Update controls in Preferences with automatic checks and the release channel](docs/update-home.png)
 
-### Upgrade to 1.1.0
+### Upgrade to 1.1.1
 
-- **Stable 1.0.6 to 1.0.10** can use the built-in update check with pre-releases off. For 1.0.5 or earlier, [download an AppImage](#run-the-appimage) manually.
-- **1.1 beta installed over stable** keeps its path, login entry and regular profile. A normal check offers 1.1.0 before looking for other previews. Approving the transition to stable turns off pre-release checks for that profile.
+If **1.1.0 fails to start** after a system update, the in-app updater cannot complete the upgrade. The portable edition now uses the system's matching Fontconfig and Expat libraries.
+
+1. [Download the 1.1.1 portable AppImage and checksum](#run-the-appimage) into a separate folder. Verify the checksum there before renaming the download.
+2. Quit any running LinkWatch copy. Keep a backup of the old AppImage and replace it with the verified executable at the same path, including the filename used by your menu and login shortcuts. If an AppImage manager owns the entry, use its replacement option.
+3. Launch LinkWatch from your usual shortcut. The stable profile holds your settings and event history separately from the executable.
+
+- **Stable 1.0.6 through 1.1.0** can use the built-in update check when LinkWatch opens. Leave pre-releases off. For 1.0.5 or earlier, [download an AppImage](#run-the-appimage) manually.
+- **1.1 beta installed over stable** keeps its path, login entry and regular profile. A normal check offers 1.1.1 before looking for other previews. Approving the transition to stable turns off pre-release checks for that profile.
 - **Separate beta installation** has its own profile. Quit the beta and open the stable copy to use your regular settings and history. Updating a separate beta AppImage to stable replaces that file and opens the regular profile. Quit other stable copies first. The beta profile stays separate.
-- **Portable x86_64** is available on stable for the first time. Portable betas from Beta 7 onward can update to the matching stable edition. Earlier stable downloads such as 1.0.10 only support the system Qt and v3 editions.
+- **Portable x86_64** joined stable in 1.1.0. Portable betas from Beta 7 onward can update to the matching stable edition. Earlier stable downloads such as 1.0.10 only support the system Qt and v3 editions.
 
 ### Choose a version or return to stable
 
@@ -119,14 +127,14 @@ The supplied installer needs Bash, `/usr/bin/python3` 3.10+ and PySide6 6.4+ wit
 sudo pacman -S --needed python pyside6 qt6-svg unzip
 ```
 
-Download **Source code (zip)** from the [1.1.0 release](https://github.com/iruixos/LinkWatch/releases/tag/release-1.1.0), extract the archive and run `./install.sh` inside the extracted folder as your regular desktop user. The repository root contains the full source.
+Download **Source code (zip)** from the [1.1.1 release](https://github.com/iruixos/LinkWatch/releases/tag/release-1.1.1), extract the archive and run `./install.sh` inside the extracted folder as your regular desktop user. The repository root contains the full source.
 
 If you have the separate maintainer archive and its matching `SHA256SUMS`, you can use these commands. The checksum applies only to that archive. GitHub generates its own source archives with different filenames and bytes.
 
 ```sh
 sha256sum -c SHA256SUMS
-unzip iruixos-linkwatch-1.1.0.zip
-cd iruixos-linkwatch-1.1.0
+unzip iruixos-linkwatch-1.1.1.zip
+cd iruixos-linkwatch-1.1.1
 ./install.sh
 ```
 
@@ -407,7 +415,7 @@ The portable AppImage includes a prebuilt counter. Its installer checks the extr
 **AppImage install.** An existing helper works across upgrades. For a first installation, extract the helper files and their license to a new directory. Use the path to your AppImage, including its Gear Lever filename if you integrated it.
 
 ```sh
-./LinkWatch-1.1.0-x86_64.AppImage --appimage-extract-and-run --extract-traffic-helper ./LinkWatch-helper && sudo ./LinkWatch-helper/install-traffic-helper.sh
+./LinkWatch-1.1.1-x86_64.AppImage --appimage-extract-and-run --extract-traffic-helper ./LinkWatch-helper && sudo ./LinkWatch-helper/install-traffic-helper.sh
 ```
 
 LinkWatch retries automatically and starts drawing the split graphs after a complete sampling interval. Earlier gaps stay blank.
@@ -448,7 +456,7 @@ QT_QPA_PLATFORM=offscreen /usr/bin/python3 -m unittest discover -s tests -v
 /usr/bin/python3 build_release.py
 ```
 
-The build writes `dist/iruixos-linkwatch-1.1.0.zip` and `dist/SHA256SUMS`. The repository root contains the official source. Archived development builds and generated release artifacts are excluded from the release payload. [Verification guide](TESTING.md) · [Release notes](RELEASE_NOTES.md) · [Sign and publish an AppImage update](UPDATES.md)
+The build writes `dist/iruixos-linkwatch-1.1.1.zip` and `dist/SHA256SUMS`. The repository root contains the official source. Archived development builds and generated release artifacts are excluded from the release payload. [Verification guide](TESTING.md) · [Release notes](RELEASE_NOTES.md) · [Sign and publish an AppImage update](UPDATES.md)
 
 Build AppImages using Python 3.11+ and OpenSSL 3+. Each image includes the public verification key. Run `--update-info` on the finished AppImage to inspect its edition, version, revision and key fingerprint.
 
@@ -464,4 +472,4 @@ To build the system Qt edition from the same runtime, add `--system-qt`. The app
 /usr/bin/python3 packaging/appimage/build.py --system-qt --runtime /path/to/runtime-x86_64
 ```
 
-For the portable build on standard x86-64 Linux, run **Build portable x86-64 AppImage** in GitHub Actions. Leave the revision at its default of 1 for 1.1.0. The workflow builds inside Debian 12, checks the required glibc symbols, exercises the packaged executable on an emulated CPU without AVX, and launches its dashboard under X11. A successful run provides a **LinkWatch-portable-x86_64** workflow artifact containing the AppImage and its checksum for publication. [Portable build workflow](.github/workflows/appimage.yml)
+For the portable build on standard x86-64 Linux, run **Build portable x86-64 AppImage** in GitHub Actions. Leave the revision at its default of 1 for 1.1.1. The workflow builds inside Debian 12, checks the required glibc symbols, rejects private copies of Expat, exercises the packaged executable on an emulated CPU without AVX, and launches its dashboard under X11. A successful run provides a **LinkWatch-portable-x86_64** workflow artifact containing the AppImage and its checksum for publication. [Portable build workflow](.github/workflows/appimage.yml)

@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.1 · December 29, 2026
+
+- **Portable AppImage startup.** Fixed a crash after some Linux updates, including on CachyOS. LinkWatch now uses the system's Expat library alongside Fontconfig. This resolves the missing `XML_GetCurrentLineNumber64` error.
+
 ## 1.1.0 · December 26, 2026
 
 - **Trace dashboard.** Watch several adapters and VPNs together. Switch to Legacy in Preferences to keep the original layout.

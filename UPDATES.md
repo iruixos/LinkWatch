@@ -2,16 +2,18 @@
 
 [Using automatic updates](README.md#appimage-updates) · [Test a restart and rollback](TESTING.md#exercise-appimage-updates)
 
-**LinkWatch 1.1.0** uses the `stable` channel, revision `1`, tag `release-1.1.0` and folder `dist/release-1.1.0/`. The 1.1 preview series ends at `beta-1.1.0-19`. Prepare the release from the reviewed main source. Publish it as **Latest** only after checking all eight attachments.
+**LinkWatch 1.1.1** uses the `stable` channel, revision `1`, tag `release-1.1.1` and folder `dist/release-1.1.1/`. The 1.1 preview series ends at `beta-1.1.0-19`. Prepare the release from the reviewed main source. Publish it as **Latest** only after checking all eight attachments.
+
+**Startup failure in 1.1.0.** Keep the [manual recovery instructions](README.md#upgrade-to-111) in the release announcement. Users affected by the Fontconfig and Expat conflict cannot finish an in-app upgrade.
 
 **Older clients.** Users on 1.0.5 or earlier need to [install the new AppImage manually](README.md#appimage-updates). Those clients require a tag starting with `v`. Preserve the older releases. Supported updaters from 1.0.6 onward can receive the stable edition in place.
 
 ## 1. Prepare the release
 
 - Keep the same Ed25519 release key. Its public half is [public.pem](packaging/updater/public.pem). Keep the encrypted private key and a separate passphrase backup outside the source tree and release assets. Anyone with both can authorize executable code. Losing the key leaves existing installations without a trusted path to future updates.
-- Set `VERSION` in [core.py](linkwatch/core.py) to a three-part version with an optional numbered pre-release suffix, such as `1.1.0`. Update the changelog, release notes and user-facing references. Build from a clean checkout with the [documented tools](README.md#run-the-tests-and-build-the-release). Test on each supported CPU and library baseline.
-- Write the user-facing changes in [CHANGELOG.md](CHANGELOG.md) **before building**. Use a heading like `## 1.1.0 · December 26, 2026` with the exact version, including any pre-release suffix. The date is optional. The confirmation displays the Markdown below that heading up to the next `##` heading. Keep install instructions in [RELEASE_NOTES.md](RELEASE_NOTES.md). Each signed AppImage includes the changelog, so edits on GitHub after publication do not change the in-app notes.
-- Use new bytes only with a new version or revision. A normal stable release uses revision 1 and a tag such as `release-1.1.0`. A numbered beta defaults to `beta-x.y.z-N`, where `N` is the beta number. For example, `1.1.0-beta.19` maps to `beta-1.1.0-19`. Give each publication a unique tag. Never move a published tag. A packaging-only rebuild can use `--revision 2` in the local AppImage builder, appending `-r2` to the affected asset basename. The default stable label uses the highest revision in the release, for example `release-1.1.0-r2`. Include unchanged editions using the exact previously published files. Start revisions at 1 for each new version.
+- Set `VERSION` in [core.py](linkwatch/core.py) to a three-part version with an optional numbered pre-release suffix, such as `1.1.1`. Update the changelog, release notes and user-facing references. Build from a clean checkout with the [documented tools](README.md#run-the-tests-and-build-the-release). Test on each supported CPU and library baseline.
+- Write the user-facing changes in [CHANGELOG.md](CHANGELOG.md) **before building**. Use a heading like `## 1.1.1 · December 29, 2026` with the exact version, including any pre-release suffix. The date is optional. The confirmation displays the Markdown below that heading up to the next `##` heading. Keep install instructions in [RELEASE_NOTES.md](RELEASE_NOTES.md). Each signed AppImage includes the changelog, so edits on GitHub after publication do not change the in-app notes.
+- Use new bytes only with a new version or revision. A normal stable release uses revision 1 and a tag such as `release-1.1.1`. A numbered beta defaults to `beta-x.y.z-N`, where `N` is the beta number. For example, `1.1.0-beta.19` maps to `beta-1.1.0-19`. Give each publication a unique tag. Never move a published tag. A packaging-only rebuild can use `--revision 2` in the local AppImage builder, appending `-r2` to the affected asset basename. The default stable label uses the highest revision in the release, for example `release-1.1.1-r2`. Include unchanged editions using the exact previously published files. Start revisions at 1 for each new version.
 - Keep each edition’s CPU and library requirements stable. The local builder produces `x86_64-system-qt`. Build `x86_64-v3` in an Arch or CachyOS environment whose bundled dependencies require at most v3 and glibc 2.44. Verify the recorded package tier and glibc floor. A machine with v4 packages may need a separate build environment. Never rename a v4 build to v3. Build `x86_64` from the same source in Debian 12 using the [portable workflow](.github/workflows/appimage.yml). Move its AppImage and checksum into `dist/` alongside the local builds before signing. The portable file is required to keep those installations updating. A missing edition stays on its installed version.
 
 From the project root, use Bash as a regular desktop user. The following commands prepare a three-edition release. Use an empty build directory or a fresh checkout so prior releases remain intact.
@@ -61,13 +63,13 @@ Metadata is valid for 180 days by default. Use `--days N` for 1–365 days. Plan
 
 ## 3. Publish on GitHub
 
-1. In [GitHub Releases](https://github.com/iruixos/LinkWatch/releases), prepare a draft for `release-1.1.0`. Target the exact `main` source you built. Pushing a `beta-*` or `release-*` tag triggers the portable workflow. Paste the [release notes](RELEASE_NOTES.md).
-2. Attach the **eight update assets** separately. Include all three signed AppImages, each matching `.AppImage.sha256`, `updates-v1.json` and `updates-v1.json.sig`. Keep `iruixos-linkwatch-1.1.0.zip` and `SHA256SUMS` together for local source transfer. If you choose to publish this extra ZIP, attach its checksum with it. GitHub also provides its own source archives. Keep names, capitalization and bytes intact. The portable build workflow produces a build artifact only. It does not sign or publish the release.
+1. In [GitHub Releases](https://github.com/iruixos/LinkWatch/releases), prepare a draft for `release-1.1.1`. Target the exact `main` source you built. Pushing a `beta-*` or `release-*` tag triggers the portable workflow. Paste the [release notes](RELEASE_NOTES.md).
+2. Attach the **eight update assets** separately. Include all three signed AppImages, each matching `.AppImage.sha256`, `updates-v1.json` and `updates-v1.json.sig`. Keep `iruixos-linkwatch-1.1.1.zip` and `SHA256SUMS` together for local source transfer. If you choose to publish this extra ZIP, attach its checksum with it. GitHub also provides its own source archives. Keep names, capitalization and bytes intact. The portable build workflow produces a build artifact only. It does not sign or publish the release.
 3. Leave **Set as a pre-release** unchecked. Mark this release **Latest**. The stable updater uses [GitHub’s Latest route](https://docs.github.com/en/repositories/releasing-projects-on-github/linking-to-releases).
 4. Verify the public downloads using the folder whose contents you uploaded. Run the following from the source directory, adjusting `out` if your packages are elsewhere. This needs only the bundled public key. You can also verify an earlier version signed with that key.
 
 ```bash
-out=dist/release-1.1.0
+out=dist/release-1.1.1
 python3 -B sign_updates.py verify --github --out "$out" "$out"/*.AppImage
 ```
 
@@ -82,7 +84,7 @@ The command first verifies the local release. For signed preview builds it disco
 
 ## Test both channels
 
-On disposable copies, use 1.0.10 for system Qt and v3 and 1.1.0-beta.19 for all three editions. Check that Latest offers the matching 1.1.0 file, a deferred download can be reviewed and a failed startup restores the exact previous executable. Verify the profile, login path, signing identity and event history. The first stable portable release is 1.1.0.
+Use disposable copies of 1.1.0 and 1.1.0-beta.19 in all three editions, plus 1.0.10 for system Qt and v3. Run the portable upgrade on a system where 1.1.0 still opens. Test manual replacement separately on an affected system. Check that Latest offers the matching 1.1.1 file, a deferred download can be reviewed and a failed startup restores the exact previous executable. Verify the profile, login path, signing identity and event history. The first stable portable release is 1.1.0.
 
 In **Preferences → Updates**, check both saved and draft channels. A manual check uses the draft immediately. Automatic checks never opt into previews through an unsaved edit. Cancel during a manual download must clear a result that does not match the saved channel. Restart requires explicit approval to discard unsaved changes.
 

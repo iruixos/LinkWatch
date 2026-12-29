@@ -26,10 +26,10 @@ FIRST = VERSION
 NEXT, FINAL, BROKEN = (f'{prefix}.{int(patch) + i}' for i in range(1, 4))
 PREVIEW = FINAL + '-rc.1'
 PREVIEW_TAG = 'early-access'
-if VERSION == '1.1.0':
+if VERSION in ('1.1.0', '1.1.1'):
     # Promote the last beta, using disposable test keys and instrumented copies.
     FIRST, NEXT = '1.0.9', '1.0.10'
-    PREVIEW, FINAL, BROKEN = '1.1.0-beta.19', VERSION, '1.1.1'
+    PREVIEW, FINAL, BROKEN = '1.1.0-beta.19', VERSION, f'{prefix}.{int(patch)+1}'
     PREVIEW_TAG = 'beta-1.1.0-19'
 elif '-beta.' in VERSION:
     # Exercise the actual beta identifier between the two prior stable
